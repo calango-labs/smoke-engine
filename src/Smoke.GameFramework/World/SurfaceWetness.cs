@@ -20,6 +20,7 @@ public sealed class RainOcclusionGrid
     private readonly int[] _cellZ = new int[RainOcclusionLayout.CellCount];
     private readonly bool[] _measured = new bool[RainOcclusionLayout.CellCount];
     private int _refreshCursor;
+    private (int X, int Z)? _completeOrigin;
 
     public RainOcclusionGrid() => Array.Fill(_heights, RainOcclusionLayout.Unknown);
 
@@ -46,7 +47,8 @@ public sealed class RainOcclusionGrid
         var pending = 0;
         const int resolution = RainOcclusionLayout.Resolution;
         // Nearest first: rings of cells outward from the middle of the window, so the ground around the camera fills first.
-        for (var ring = 0; ring < resolution / 2; ring++)
+        var complete = _completeOrigin == (originX, originZ);
+        for (var ring = 0; ring < resolution / 2 && !complete; ring++)
         {
             var low = resolution / 2 - 1 - ring;
             var high = resolution / 2 + ring;
@@ -71,6 +73,7 @@ public sealed class RainOcclusionGrid
             }
         }
         PendingCells = pending;
+        _completeOrigin = pending == 0 ? (originX, originZ) : null;
 
         for (var i = 0; i < refreshBudget && pending == 0; i++)
         {
