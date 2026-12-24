@@ -132,7 +132,7 @@ public sealed class WeatherService : IWeatherController
 /// Steps the selected <see cref="IWeatherController"/> on fixed simulation updates and persists its state
 /// through <see cref="ISaveParticipant"/>.
 /// </summary>
-public sealed class WeatherSubsystem(WeatherOptions options)
+public sealed partial class WeatherSubsystem(WeatherOptions options)
     : GameSubsystem, ISaveParticipant
 {
     private IWeatherController service = null!;
@@ -255,7 +255,7 @@ public sealed class WeatherSubsystem(WeatherOptions options)
 /// Applies <see cref="AtmosphereLightingController"/> to the active <see cref="IViewportRenderer"/>
 /// during <see cref="GameHost.RenderFrame"/> using the registered <see cref="IWeatherState"/>.
 /// </summary>
-public sealed class AtmosphereLightingSubsystem(
+public sealed partial class AtmosphereLightingSubsystem(
     WeatherRegimeProfile[] regimes,
     SolarLightingProfile lightingProfile) : GameSubsystem, IRenderSubsystem
 {

@@ -15,6 +15,7 @@ elif command -v glslangValidator >/dev/null 2>&1; then
         local defines=() output="" source=""
         while (($#)); do
             case "$1" in
+                -O) defines+=("-Os"); shift ;;
                 -D*) defines+=("$1"); shift ;;
                 -o) output="$2"; shift 2 ;;
                 *) source="$1"; shift ;;
@@ -54,6 +55,8 @@ for source in "${shaders[@]}"; do
 done
 
 viewport_dir=src/Smoke.Graphics.Vulkan/Shaders
+compile -O -DSMOKE_LEAN_OPAQUE=1 "$viewport_dir/viewport.frag" -o "$viewport_dir/viewport.simple.frag.spv"
+validate "$viewport_dir/viewport.simple.frag.spv"
 compile -DGPU_INSTANCING "$viewport_dir/viewport.vert" -o "$viewport_dir/viewport.instanced.vert.spv"
 validate "$viewport_dir/viewport.instanced.vert.spv"
 compile -DGPU_SKINNING "$viewport_dir/viewport.vert" -o "$viewport_dir/viewport.skinned.vert.spv"
@@ -98,8 +101,10 @@ compile "$viewport_dir/bloom_upsample.comp" -o "$viewport_dir/bloom_upsample.com
 validate "$viewport_dir/bloom_upsample.comp.spv"
 compile "$viewport_dir/taa.comp" -o "$viewport_dir/taa.comp.spv"
 validate "$viewport_dir/taa.comp.spv"
-compile -DMOTION_READBACK "$viewport_dir/taa.comp" -o tools/Smoke.Graphics.Aot/taa.motion.comp.spv
-validate tools/Smoke.Graphics.Aot/taa.motion.comp.spv
+if [[ -d tools/Smoke.Graphics.Aot ]]; then
+    compile -DMOTION_READBACK "$viewport_dir/taa.comp" -o tools/Smoke.Graphics.Aot/taa.motion.comp.spv
+    validate tools/Smoke.Graphics.Aot/taa.motion.comp.spv
+fi
 compile "$viewport_dir/hiz_downsample.comp" -o "$viewport_dir/hiz_downsample.comp.spv"
 validate "$viewport_dir/hiz_downsample.comp.spv"
 compile "$viewport_dir/gpu_cull.comp" -o "$viewport_dir/gpu_cull.comp.spv"

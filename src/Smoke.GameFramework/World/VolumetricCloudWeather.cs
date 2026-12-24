@@ -106,7 +106,7 @@ public sealed record VolumetricCloudSkyProfile
 /// effectors and cloud lights, and lights the clouds with the scene light, never weaker than <see cref="VolumetricCloudSkyProfile.LeastLight"/>.
 /// Renderers without <see cref="IVolumetricCloudRenderer"/> are left alone.
 /// </summary>
-public sealed class VolumetricCloudSubsystem : GameSubsystem, IRenderSubsystem
+public sealed partial class VolumetricCloudSubsystem : GameSubsystem, IRenderSubsystem
 {
     private readonly VolumetricCloudSkyProfile _profile;
     private readonly Func<VolumetricCloudNoise> _loadNoise;

@@ -1,7 +1,6 @@
 using Smoke.Animation;
 using Smoke.Assets.Gltf;
 using System.Buffers;
-using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Numerics;
 using System.Text;
@@ -27,7 +26,6 @@ public sealed class AnimationPack
     private const uint Magic = 0x50414D53; // "SMAP"
     private const ushort Version = 3;
     private const ushort FlagZstandard = 1;
-    private const int HeaderSize = 16;
 
     private readonly string[] _names;
     private readonly AnimationClip[] _clips;
@@ -169,12 +167,8 @@ public sealed class AnimationPack
                 flags = FlagZstandard;
             }
 
-            Span<byte> header = stackalloc byte[HeaderSize];
-            BinaryPrimitives.WriteUInt32LittleEndian(header, Magic);
-            BinaryPrimitives.WriteUInt16LittleEndian(header[4..], Version);
-            BinaryPrimitives.WriteUInt16LittleEndian(header[6..], flags);
-            BinaryPrimitives.WriteInt32LittleEndian(header[8..], rawBytes.Length);
-            BinaryPrimitives.WriteInt32LittleEndian(header[12..], payload.Length);
+            Span<byte> header = stackalloc byte[AnimationPackHeader.Size];
+            new AnimationPackHeader(Magic, Version, flags, rawBytes.Length, payload.Length).Write(header);
             output.Write(header);
             output.Write(payload);
         }
@@ -193,17 +187,16 @@ public sealed class AnimationPack
 
     public static AnimationPack Read(ReadOnlySpan<byte> file, HumanoidRigProfile? profile = null)
     {
-        if (file.Length < HeaderSize || BinaryPrimitives.ReadUInt32LittleEndian(file) != Magic)
+        if (file.Length < AnimationPackHeader.Size)
             throw new InvalidDataException("Not a Smoke animation pack.");
-        var version = BinaryPrimitives.ReadUInt16LittleEndian(file[4..]);
+        var (magic, version, flags, rawLength, payloadLength) = AnimationPackHeader.Read(file);
+        if (magic != Magic)
+            throw new InvalidDataException("Not a Smoke animation pack.");
         if (version != Version)
             throw new InvalidDataException($"Animation pack version {version} is not supported (expected {Version}).");
-        var flags = BinaryPrimitives.ReadUInt16LittleEndian(file[6..]);
-        var rawLength = BinaryPrimitives.ReadInt32LittleEndian(file[8..]);
-        var payloadLength = BinaryPrimitives.ReadInt32LittleEndian(file[12..]);
-        if (rawLength < 0 || payloadLength < 0 || HeaderSize + (long)payloadLength > file.Length)
+        if (rawLength < 0 || payloadLength < 0 || AnimationPackHeader.Size + (long)payloadLength > file.Length)
             throw new InvalidDataException("Animation pack header is corrupt.");
-        var payload = file.Slice(HeaderSize, payloadLength);
+        var payload = file.Slice(AnimationPackHeader.Size, payloadLength);
 
         byte[] raw;
         if ((flags & FlagZstandard) != 0)

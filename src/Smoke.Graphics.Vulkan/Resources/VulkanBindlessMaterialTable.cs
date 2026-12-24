@@ -1,6 +1,4 @@
 using Silk.NET.Vulkan;
-using System.Numerics;
-using System.Runtime.InteropServices;
 
 namespace Smoke.Graphics.Vulkan;
 
@@ -19,25 +17,6 @@ internal sealed unsafe class VulkanBindlessMaterialTable(IVulkanPassHost host, i
     public const uint DefaultWhiteLinearSlot = 2;
     public const uint DefaultBlackSlot = 3;
     private const int ReservedDefaultTextureCount = 4;
-
-    [StructLayout(LayoutKind.Sequential, Pack = 4)]
-    internal struct GpuBindlessMaterial
-    {
-        public Vector4 BaseColorFactor;
-        public Vector4 EmissiveAlpha;
-        public Vector4 PbrParams;
-        public Vector4 PbrFlags;
-        public Vector4 SurfaceFlags;
-        public Vector4 ExtendedSurface;
-        public uint BaseColorTexIndex;
-        public uint NormalTexIndex;
-        public uint MetallicRoughnessTexIndex;
-        public uint OcclusionTexIndex;
-        public uint EmissiveTexIndex;
-        public uint Flags;
-        public uint Reserved0;
-        public uint Reserved1;
-    }
 
     private readonly int[] _freeTextures = new int[MaxBindlessTextures];
     private int _freeTextureCount;

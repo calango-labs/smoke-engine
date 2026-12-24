@@ -40,16 +40,7 @@ internal static unsafe class VulkanScenePipelines
         ref PipelineLayout pipelineLayout,
         out Pipeline prelimPipeline,
         out Pipeline prelimInstancedPipeline,
-        out Pipeline pipeline,
-        out Pipeline instancedPipeline,
-        out Pipeline depthEqualPipeline,
-        out Pipeline instancedDepthEqualPipeline,
-        out Pipeline depthOnlyPipeline,
-        out Pipeline instancedDepthOnlyPipeline,
-        out Pipeline depthMaskPipeline,
-        out Pipeline instancedDepthMaskPipeline,
-        out Pipeline blendPipeline,
-        out Pipeline instancedBlendPipeline,
+        ref ScenePipelineSet pipelines,
         ref Pipeline shadowPipeline,
         ref Pipeline maskedShadowPipeline,
         ref Pipeline instancedShadowPipeline,
@@ -61,12 +52,14 @@ internal static unsafe class VulkanScenePipelines
         string? shaderOverrideDirectory = null)
     {
         var vertexShader = VulkanShaderLoader.CreateModule(vk, device, "Smoke.Graphics.Vulkan.Shaders.viewport.vert.spv", overrideDirectory: shaderOverrideDirectory);
+        ShaderModule simpleFragmentShader = default;
         ShaderModule fragmentShader = default;
         ShaderModule prelimFragmentShader = default;
         ShaderModule instancedShader = default;
         ShaderModule depthMaskFragmentShader = default;
         try
         {
+            simpleFragmentShader = VulkanShaderLoader.CreateModule(vk, device, VulkanAsyncPipelineCompiler.SimpleFragmentResource, overrideDirectory: shaderOverrideDirectory);
             fragmentShader = VulkanShaderLoader.CreateModule(vk, device, "Smoke.Graphics.Vulkan.Shaders.viewport.frag.spv", overrideDirectory: shaderOverrideDirectory);
             instancedShader = VulkanShaderLoader.CreateModule(vk, device, "Smoke.Graphics.Vulkan.Shaders.viewport.instanced.vert.spv", overrideDirectory: shaderOverrideDirectory);
             depthMaskFragmentShader = VulkanShaderLoader.CreateModule(vk, device, "Smoke.Graphics.Vulkan.Shaders.viewport.depth.mask.frag.spv", overrideDirectory: shaderOverrideDirectory);
@@ -98,29 +91,6 @@ internal static unsafe class VulkanScenePipelines
             var staticOpaque = new AsyncPipelineRecipe(
                 AsyncPipelineSlot.SceneOpaque, PipelineVertexMode.Static, PipelineColorMode.Opaque,
                 hdrFormat, depthFormat, pipelineLayout, msaaSamples);
-            var staticDepthEqual = staticOpaque with
-            {
-                Slot = AsyncPipelineSlot.SceneDepthEqual,
-                ColorMode = PipelineColorMode.DepthEqual
-            };
-            var staticDepthOnly = staticOpaque with
-            {
-                Slot = AsyncPipelineSlot.SceneDepthOnly,
-                ColorMode = PipelineColorMode.DepthOnly,
-                ColorFormat = Format.Undefined
-            };
-            var staticDepthMask = staticOpaque with
-            {
-                Slot = AsyncPipelineSlot.SceneDepthMask,
-                ColorMode = PipelineColorMode.DepthMask,
-                ColorFormat = Format.Undefined
-            };
-            var staticBlend = staticOpaque with
-            {
-                Slot = AsyncPipelineSlot.SceneBlend,
-                ColorMode = PipelineColorMode.Blend
-            };
-
             if (asyncCompiler is not null)
             {
                 var prelimStatic = staticOpaque with { ColorMode = PipelineColorMode.Preliminary };
@@ -135,16 +105,8 @@ internal static unsafe class VulkanScenePipelines
                 prelimPipeline = default;
             }
 
-            VulkanAsyncPipelineCompiler.CreateOrDispatch(vk, device, pipelineCache, asyncCompiler, generation,
-                in staticOpaque, vertexShader, fragmentShader, "vkCreateGraphicsPipelines", out pipeline);
-            VulkanAsyncPipelineCompiler.CreateOrDispatch(vk, device, pipelineCache, asyncCompiler, generation,
-                in staticDepthEqual, vertexShader, fragmentShader, "vkCreateGraphicsPipelines(depth equal)", out depthEqualPipeline);
-            VulkanAsyncPipelineCompiler.CreateOrDispatch(vk, device, pipelineCache, asyncCompiler, generation,
-                in staticDepthOnly, vertexShader, default, "vkCreateGraphicsPipelines(depth pre-pass)", out depthOnlyPipeline);
-            VulkanAsyncPipelineCompiler.CreateOrDispatch(vk, device, pipelineCache, asyncCompiler, generation,
-                in staticDepthMask, vertexShader, depthMaskFragmentShader, "vkCreateGraphicsPipelines(depth pre-pass mask)", out depthMaskPipeline);
-            VulkanAsyncPipelineCompiler.CreateOrDispatch(vk, device, pipelineCache, asyncCompiler, generation,
-                in staticBlend, vertexShader, fragmentShader, "vkCreateGraphicsPipelines(blend)", out blendPipeline);
+            pipelines.CreateVariants(new SceneVariantFactory(vk, device, pipelineCache, asyncCompiler, generation,
+                staticOpaque, vertexShader, instancedShader, fragmentShader, simpleFragmentShader, depthMaskFragmentShader));
 
             var vertexBindings = stackalloc VertexInputBindingDescription[3];
             var vertexAttributes = stackalloc VertexInputAttributeDescription[12];
@@ -166,27 +128,6 @@ internal static unsafe class VulkanScenePipelines
                 Slot = AsyncPipelineSlot.SceneInstancedOpaque,
                 VertexMode = PipelineVertexMode.Instanced
             };
-            var instancedDepthEqual = staticDepthEqual with
-            {
-                Slot = AsyncPipelineSlot.SceneInstancedDepthEqual,
-                VertexMode = PipelineVertexMode.Instanced
-            };
-            var instancedDepthOnly = staticDepthOnly with
-            {
-                Slot = AsyncPipelineSlot.SceneInstancedDepthOnly,
-                VertexMode = PipelineVertexMode.Instanced
-            };
-            var instancedDepthMask = staticDepthMask with
-            {
-                Slot = AsyncPipelineSlot.SceneInstancedDepthMask,
-                VertexMode = PipelineVertexMode.Instanced
-            };
-            var instancedBlend = staticBlend with
-            {
-                Slot = AsyncPipelineSlot.SceneInstancedBlend,
-                VertexMode = PipelineVertexMode.Instanced
-            };
-
             if (asyncCompiler is not null)
             {
                 var prelimInstanced = instancedOpaque with { ColorMode = PipelineColorMode.Preliminary };
@@ -200,17 +141,6 @@ internal static unsafe class VulkanScenePipelines
             {
                 prelimInstancedPipeline = default;
             }
-
-            VulkanAsyncPipelineCompiler.CreateOrDispatch(vk, device, pipelineCache, asyncCompiler, generation,
-                in instancedOpaque, instancedShader, fragmentShader, "vkCreateGraphicsPipelines(instanced)", out instancedPipeline);
-            VulkanAsyncPipelineCompiler.CreateOrDispatch(vk, device, pipelineCache, asyncCompiler, generation,
-                in instancedDepthEqual, instancedShader, fragmentShader, "vkCreateGraphicsPipelines(instanced depth equal)", out instancedDepthEqualPipeline);
-            VulkanAsyncPipelineCompiler.CreateOrDispatch(vk, device, pipelineCache, asyncCompiler, generation,
-                in instancedDepthOnly, instancedShader, default, "vkCreateGraphicsPipelines(instanced depth pre-pass)", out instancedDepthOnlyPipeline);
-            VulkanAsyncPipelineCompiler.CreateOrDispatch(vk, device, pipelineCache, asyncCompiler, generation,
-                in instancedDepthMask, instancedShader, depthMaskFragmentShader, "vkCreateGraphicsPipelines(instanced depth pre-pass mask)", out instancedDepthMaskPipeline);
-            VulkanAsyncPipelineCompiler.CreateOrDispatch(vk, device, pipelineCache, asyncCompiler, generation,
-                in instancedBlend, instancedShader, fragmentShader, "vkCreateGraphicsPipelines(instanced blend)", out instancedBlendPipeline);
 
             VulkanAsyncPipelineCompiler.PopulateVertexInput(PipelineVertexMode.Instanced, 0, vertexBindings, vertexAttributes, out var instancedVertexInput);
             if (instancedShadowPipeline.Handle == 0)
@@ -287,6 +217,8 @@ internal static unsafe class VulkanScenePipelines
         finally
         {
             vk.DestroyShaderModule(device, vertexShader, null);
+            if (simpleFragmentShader.Handle != 0)
+                vk.DestroyShaderModule(device, simpleFragmentShader, null);
             if (fragmentShader.Handle != 0)
                 vk.DestroyShaderModule(device, fragmentShader, null);
             if (prelimFragmentShader.Handle != 0)

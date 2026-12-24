@@ -8,7 +8,7 @@ namespace Smoke.Mathematics;
 /// (<c>x'' + 2ζω_n x' + ω_n² (x - target) = 0</c>), supporting underdamped, critically damped,
 /// and overdamped regimes for arbitrary positive time steps.
 /// </summary>
-public static class SpringDamper
+public static partial class SpringDamper
 {
     private const float CriticalEpsilon = 1e-4f;
 
@@ -112,31 +112,11 @@ public static class SpringDamper
 
     /// <summary>Steps a 2D vector spring defined by stiffness <c>k</c> and damping <c>c</c>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static void Step(ref Vector2 value, ref Vector2 velocity, Vector2 target, float stiffness, float damping, float dt)
-    {
-        if (dt <= 0f || !float.IsFinite(dt) || !TryFromStiffnessDamping(stiffness, damping, out var omega, out var zeta))
-            return;
-
-        ComputeTransition(omega, zeta, dt, out var pp, out var pv, out var vp, out var vv);
-        var dx = value - target;
-        var v = velocity;
-        value = target + dx * pp + v * pv;
-        velocity = dx * vp + v * vv;
-    }
+    public static partial void Step(ref Vector2 value, ref Vector2 velocity, Vector2 target, float stiffness, float damping, float dt);
 
     /// <summary>Steps a 3D vector spring defined by stiffness <c>k</c> and damping <c>c</c>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static void Step(ref Vector3 value, ref Vector3 velocity, Vector3 target, float stiffness, float damping, float dt)
-    {
-        if (dt <= 0f || !float.IsFinite(dt) || !TryFromStiffnessDamping(stiffness, damping, out var omega, out var zeta))
-            return;
-
-        ComputeTransition(omega, zeta, dt, out var pp, out var pv, out var vp, out var vv);
-        var dx = value - target;
-        var v = velocity;
-        value = target + dx * pp + v * pv;
-        velocity = dx * vp + v * vv;
-    }
+    public static partial void Step(ref Vector3 value, ref Vector3 velocity, Vector3 target, float stiffness, float damping, float dt);
 
     /// <summary>Steps a scalar spring defined by angular frequency <paramref name="angularFrequency"/> and <paramref name="dampingRatio"/>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -154,17 +134,7 @@ public static class SpringDamper
 
     /// <summary>Steps a 3D vector spring defined by angular frequency and damping ratio.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static void StepDampingRatio(ref Vector3 value, ref Vector3 velocity, Vector3 target, float angularFrequency, float dampingRatio, float dt)
-    {
-        if (dt <= 0f || !float.IsFinite(dt) || angularFrequency <= 0f)
-            return;
-
-        ComputeTransition(angularFrequency, dampingRatio, dt, out var pp, out var pv, out var vp, out var vv);
-        var dx = value - target;
-        var v = velocity;
-        value = target + dx * pp + v * pv;
-        velocity = dx * vp + v * vv;
-    }
+    public static partial void StepDampingRatio(ref Vector3 value, ref Vector3 velocity, Vector3 target, float angularFrequency, float dampingRatio, float dt);
 
     /// <summary>
     /// Critically damped scalar smoothing with approximate convergence time <paramref name="smoothTimeSeconds"/>.
@@ -178,7 +148,7 @@ public static class SpringDamper
         if (smoothTimeSeconds <= 1e-5f || !float.IsFinite(smoothTimeSeconds))
         {
             value = target;
-            velocity = 0f;
+            velocity = default;
             return;
         }
 
@@ -192,24 +162,7 @@ public static class SpringDamper
 
     /// <summary>Critically damped 3D vector smoothing with zero overshoot.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static void StepCriticallyDamped(ref Vector3 value, ref Vector3 velocity, Vector3 target, float smoothTimeSeconds, float dt)
-    {
-        if (dt <= 0f || !float.IsFinite(dt))
-            return;
-        if (smoothTimeSeconds <= 1e-5f || !float.IsFinite(smoothTimeSeconds))
-        {
-            value = target;
-            velocity = Vector3.Zero;
-            return;
-        }
-
-        var omega = 2f / smoothTimeSeconds;
-        ComputeTransition(omega, 1f, dt, out var pp, out var pv, out var vp, out var vv);
-        var dx = value - target;
-        var v = velocity;
-        value = target + dx * pp + v * pv;
-        velocity = dx * vp + v * vv;
-    }
+    public static partial void StepCriticallyDamped(ref Vector3 value, ref Vector3 velocity, Vector3 target, float smoothTimeSeconds, float dt);
 
     /// <summary>Critically damped angular smoothing along the shortest arc in radians.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

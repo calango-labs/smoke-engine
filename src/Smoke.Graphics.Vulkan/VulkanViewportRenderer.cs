@@ -80,13 +80,6 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
     private PipelineLayout _pipelineLayout;
     private Pipeline _prelimPipeline;
     private Pipeline _prelimInstancedPipeline;
-    private Pipeline _pipeline;
-    private Pipeline _depthEqualPipeline;
-    private Pipeline _instancedDepthEqualPipeline;
-    private Pipeline _depthOnlyPipeline;
-    private Pipeline _instancedDepthOnlyPipeline;
-    private Pipeline _depthMaskPipeline;
-    private Pipeline _instancedDepthMaskPipeline;
     private const int MaxFramesInFlight = 2;
     public const int MaximumMemoryHeaps = VulkanMemoryBudgetTracker.MaximumMemoryHeaps;
     private readonly VulkanGpuTimer _gpuTimer = new(MaxFramesInFlight);
@@ -292,7 +285,7 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
     public bool ColorGradingLut3DEnabled { get; set; } = true;
     public ToneMapper ToneMapper { get; set; }
     public bool FrontToBackSortingEnabled { get; set; } = true;
-    public bool DepthPrePassEnabled { get; set; } = false;
+    public bool DepthPrePassEnabled { get; set; } = true;
     public bool AsyncPipelineCompilationEnabled { get; set; } = false;
     public bool HostImageCopyEnabled { get; set; } = true;
     public TextureMipStreamingSettings MipStreaming
@@ -330,39 +323,15 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
         _asyncPipelineCompiler.GetStats(_pipelineCreationCacheControlEnabled);
 
     private bool AreDepthPrePassPipelinesReady =>
-        _depthOnlyPipeline.Handle != 0 &&
-        _instancedDepthOnlyPipeline.Handle != 0 &&
-        _depthMaskPipeline.Handle != 0 &&
-        _instancedDepthMaskPipeline.Handle != 0 &&
-        _depthEqualPipeline.Handle != 0 &&
-        _instancedDepthEqualPipeline.Handle != 0 &&
-        _skinnedDepthOnlyPipeline.Handle != 0 &&
-        _skinnedDepthMaskPipeline.Handle != 0 &&
-        _skinnedDepthEqualPipeline.Handle != 0;
-
-    internal void PromoteAsyncPipeline(AsyncPipelineSlot slot, Pipeline pipeline)
-    {
-        switch (slot)
-        {
-            case AsyncPipelineSlot.SceneOpaque: _pipeline = pipeline; break;
-            case AsyncPipelineSlot.SceneInstancedOpaque: _instancedPipeline = pipeline; break;
-            case AsyncPipelineSlot.SceneBlend: _blendPipeline = pipeline; break;
-            case AsyncPipelineSlot.SceneInstancedBlend: _instancedBlendPipeline = pipeline; break;
-            case AsyncPipelineSlot.SceneDepthEqual: _depthEqualPipeline = pipeline; break;
-            case AsyncPipelineSlot.SceneInstancedDepthEqual: _instancedDepthEqualPipeline = pipeline; break;
-            case AsyncPipelineSlot.SceneDepthOnly: _depthOnlyPipeline = pipeline; break;
-            case AsyncPipelineSlot.SceneInstancedDepthOnly: _instancedDepthOnlyPipeline = pipeline; break;
-            case AsyncPipelineSlot.SceneDepthMask: _depthMaskPipeline = pipeline; break;
-            case AsyncPipelineSlot.SceneInstancedDepthMask: _instancedDepthMaskPipeline = pipeline; break;
-            case AsyncPipelineSlot.SkinnedOpaque: _skinnedPipeline = pipeline; break;
-            case AsyncPipelineSlot.SkinnedBlend: _skinnedBlendPipeline = pipeline; break;
-            case AsyncPipelineSlot.SkinnedDepthEqual: _skinnedDepthEqualPipeline = pipeline; break;
-            case AsyncPipelineSlot.SkinnedDepthOnly: _skinnedDepthOnlyPipeline = pipeline; break;
-            case AsyncPipelineSlot.SkinnedDepthMask: _skinnedDepthMaskPipeline = pipeline; break;
-            default:
-                throw new ArgumentOutOfRangeException(nameof(slot), slot, null);
-        }
-    }
+        _pipelines.SceneDepthOnly.Handle != 0 &&
+        _pipelines.SceneInstancedDepthOnly.Handle != 0 &&
+        _pipelines.SceneDepthMask.Handle != 0 &&
+        _pipelines.SceneInstancedDepthMask.Handle != 0 &&
+        _pipelines.SceneDepthEqual.Handle != 0 &&
+        _pipelines.SceneInstancedDepthEqual.Handle != 0 &&
+        _pipelines.SkinnedDepthOnly.Handle != 0 &&
+        _pipelines.SkinnedDepthMask.Handle != 0 &&
+        _pipelines.SkinnedDepthEqual.Handle != 0;
 
     internal uint ReadLastGpuCullIndirectInstanceCount(int batchCommandSlot) =>
         _gpuCuller.ReadLastIndirectInstanceCountForDiagnostics(batchCommandSlot);

@@ -29,6 +29,7 @@
     <Project Path="tests/Integration/Smoke.Platform.Tests/Smoke.Platform.Tests.csproj" />
   </Folder>
   <Folder Name="/Tools/">
+    <Project Path="tools/Smoke.Generators/Smoke.Generators.csproj" />
     <Project Path="tools/Smoke.Audio.Aot/Smoke.Audio.Aot.csproj" />
     <Project Path="tools/Smoke.Physics.Aot/Smoke.Physics.Aot.csproj" />
     <Project Path="tools/Smoke.Platform.Aot/Smoke.Platform.Aot.csproj" />

@@ -224,9 +224,9 @@ public sealed unsafe partial class VulkanViewportRenderer
 
     private DirectionalLight _light = DirectionalLight.Default;
     private readonly LocalLight[] _localLights = new LocalLight[MaxLocalLights];
-    // A single lamp or a pair of headlights can be tested directly without building 3456 cells.
+    // Small light sets can be tested directly without building 3456 cells.
     internal static Vector4 LocalLightParameters(int count, float time, bool specular) =>
-        new(count, time, count > 2 ? 1f : 0f, specular ? 1f : 0f);
+        new(count, time, count > 16 ? 1f : 0f, specular ? 1f : 0f);
 
     private int _localLightCount;
     private readonly ReflectionProbe[] _reflectionProbes = new ReflectionProbe[ReflectionProbe.MaxProbes];

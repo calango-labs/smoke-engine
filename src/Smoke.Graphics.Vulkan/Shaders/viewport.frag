@@ -252,12 +252,16 @@ float temporalAlpha() {
     return unpackHalf2x16(0x8400u + q.x + 31u * (q.y + 31u * q.z)).x;
 }
 
+#ifndef SMOKE_LEAN_OPAQUE
 #include "viewport/water.glsl"
+#endif
 #include "viewport/local-lights.glsl"
 
 void main() {
+#ifndef SMOKE_LEAN_OPAQUE
     // Every sample, unless an impostor's bark narrows it (impostorBarkCoverage).
     gl_SampleMask[0] = -1;
+#endif
     vec3 inViewDirection = vec3(scene.eyeX, scene.eyeY, scene.eyeZ) - worldPosition;
     bool useBindless = inBindlessMaterialId >= 0;
     GpuBindlessMaterial bMat;
@@ -267,8 +271,15 @@ void main() {
     vec4 matEmissiveAlpha = useBindless ? bMat.emissiveAlpha : material.emissiveAlpha;
     vec4 matPbrParams = useBindless ? bMat.pbrParams : material.pbrParams;
     vec4 matPbrFlags = useBindless ? bMat.pbrFlags : material.pbrFlags;
+#ifndef SMOKE_LEAN_OPAQUE
     vec4 matSurfaceFlags = useBindless ? bMat.surfaceFlags : material.surfaceFlags;
     vec4 matExtendedSurface = useBindless ? bMat.extendedSurface : material.extendedSurface;
+#else
+    // The upload classifier and frame state guarantee these constants. glslc -O
+    // removes the unreachable material paths while retaining the shared lighting code.
+    vec4 matSurfaceFlags = vec4(useBindless ? bMat.surfaceFlags.x : material.surfaceFlags.x, 0.0, 0.0, 0.0);
+    const vec4 matExtendedSurface = vec4(0.0);
+#endif
     uint baseTexIdx = useBindless ? bMat.tex0.x : 0u;
     uint normTexIdx = useBindless ? bMat.tex0.y : 0u;
     uint mrTexIdx = useBindless ? bMat.tex0.z : 0u;
@@ -291,12 +302,16 @@ void main() {
     // the crown's surface, so a neighbour's shadow or the tree's own shadow quad does not cut a straight line across it.
     vec3 surfacePosition = worldPosition;
     vec4 surfaceTangent = worldTangent;
+#ifndef SMOKE_LEAN_OPAQUE
     bool impostor = worldTangent.w > 1.5;
     if (impostor) {
         float bakedDepth = sampleImpostor(useBindless, aoTexIdx, 3).r;
         surfacePosition += geomNormal * ((bakedDepth * 2.0 - 1.0) * (worldTangent.w - 2.0));
         surfaceTangent.w = 1.0;
     }
+#else
+    const bool impostor = false;
+#endif
 
     // Terrain materials that repeat past 0..1 blend a second rotated, rescaled sample to hide tiling.
     float tileWeight = matSurfaceFlags.x > 0.5 ? smoothstep(1.0, 2.5, max(abs(texCoord.x), abs(texCoord.y))) : 0.0;
@@ -411,7 +426,11 @@ void main() {
         normal = normalize(mix(normal, normal2, tileMix));
     }
 
+#ifdef SMOKE_LEAN_OPAQUE
+    const int shaderPreset = 0;
+#else
     int shaderPreset = int(matPbrFlags.z + 0.5);
+#endif
     // An impostor's bark keeps the bark's shading: the baker marks foliage in the red channel of its metallic-roughness map.
     bool isTreeFoliage = shaderPreset == 1 || (matSurfaceFlags.w > 0.5 && (!impostor || mrTex.r > 0.5));
     float baseAlpha = baseTex.a * matBaseColorFactor.a;
@@ -423,6 +442,7 @@ void main() {
         float mipApprox = clamp(log2(max(max(uvGrad.x, uvGrad.y) * 1024.0, 1.0)), 0.0, 4.0);
         baseAlpha = clamp(baseAlpha * (1.0 + mipApprox * 0.16), 0.0, 1.0);
     }
+#ifndef SMOKE_LEAN_OPAQUE
     bool isAlphaBlend = matEmissiveAlpha.w < -1.5;
     // An impostor's bark keeps its antialiased coverage: twigs thinner than a texel would break into dots under a fixed
     // cutoff, so it covers as many MSAA samples as its alpha says, as the mesh's twigs do. viewport.depth.mask.frag
@@ -435,6 +455,9 @@ void main() {
     } else if (matEmissiveAlpha.w >= 0.0 && baseAlpha < matEmissiveAlpha.w) {
         discard;
     }
+#else
+    const bool isAlphaBlend = false;
+#endif
     if (!isAlphaBlend && color.a < 0.999) {
         const float bayer4[16] = float[16](
              0.5 / 16.0,  8.5 / 16.0,  2.5 / 16.0, 10.5 / 16.0,
@@ -525,6 +548,7 @@ void main() {
         baseColor *= 1.0 + weather * mix(0.09, 0.18, verticalMask);
         roughness = clamp(roughness + weather * 0.09, 0.04, 1.0);
     }
+#ifndef SMOKE_LEAN_OPAQUE
     if (shaderPreset == 2) {
         float macro = sin(trueWorldPos.x * 0.19 + cos(trueWorldPos.z * 0.17)) * cos(trueWorldPos.z * 0.21);
         float slope = 1.0 - clamp(geomNormal.y, 0.0, 1.0);
@@ -617,6 +641,7 @@ void main() {
         outColor = vec4(max(unlitColor, vec3(0.0)), isAlphaBlend ? outAlphaUnlit : temporalAlpha());
         return;
     }
+#endif
     if (shadow.skyAmbient.w > 0.5 && (matSurfaceFlags.x > 0.5 || splat) && shaderPreset != 2 && roughness > 0.78 &&
         metallic < 0.05) {
         // Dual-tone landscape macro variation (after Terrain3D) + crevice AO + distant grass/wind continuity.
@@ -663,6 +688,7 @@ void main() {
     // The cover map is read 0.35 m out along the surface: the face of an outside wall then looks up through open cells
     // instead of the cell of the wall's own top, while the inside of a room stays under its roof.
     vec3 coverPoint = trueWorldPos + geomNormal * 0.35;
+#ifndef SMOKE_LEAN_OPAQUE
     if (shadow.surfaceWetness.x > 0.0 && shaderPreset != 3 && shaderPreset != 5) {
         float exposure = rainExposure(coverPoint);
         // Floors catch the most rain, walls less, and the undersides of things almost none.
@@ -689,6 +715,7 @@ void main() {
             normal = normalize(mix(normal, geomNormal + vec3(rainRipples(trueWorldPos.xz, elapsedTime), 0.0).xzy, puddle));
         }
     }
+#endif
     vec3 f0 = mix(vec3(shaderPreset == 3 ? 0.02 : 0.04), baseColor, metallic);
     float lit = sampleShadow(surfacePosition, geomNormal, dot(geomNormal, lightDirection)) * cloudShadowFactor(worldPosition);
     vec3 directTerm;
@@ -726,11 +753,13 @@ void main() {
             envColor *= mix(1.0, 0.3 + 0.7 * smoothstep(0.0, 0.45, reflDir.y), puddleMask);
             // What the mirror ray meets on screen replaces the environment map, and is not dimmed by the surface's own shadow.
             float traced = 0.0;
+#ifndef SMOKE_LEAN_OPAQUE
             if (roughness < 0.35 && shadow.reflectionCenter.w >= 0.0) {
                 vec4 reflection = traceScreenReflection(trueWorldPos + geomNormal * 0.05, reflDir, roughness);
                 envColor = mix(envColor, reflection.rgb, reflection.a);
                 traced = reflection.a;
             }
+#endif
             vec3 fEnv = fresnelSchlickRoughness(nDotV, f0, roughness);
             // Sample pre-integrated 2D FP16 BRDF LUT (scale, bias) for energy-conserving split-sum IBL.
             vec2 brdfSample = texture(brdfLut, vec2(nDotV, clamp(roughness, 0.0, 1.0))).rg;
@@ -940,6 +969,7 @@ void main() {
             fogTint += lightColor * (sunInscatter * shadow.fogColor.w * 0.35);
         }
         shaded = mix(shaded, fogTint, fog);
+#ifndef SMOKE_LEAN_OPAQUE
         if (shadow.rainWeather.x > 0.0) {
             // Distance through the footprint between the camera and this fragment. This also veils hills behind a cell.
             vec2 target = (trueWorldPos.xz - shadow.rainRegion.xy) / shadow.rainRegion.zw;
@@ -967,7 +997,9 @@ void main() {
                 shaded = mix(shaded, extraTint, veil);
             }
         }
+#endif
     }
+#ifndef SMOKE_LEAN_OPAQUE
     float outAlpha = isAlphaBlend ? clamp(baseAlpha * color.a, 0.0, 1.0) : 1.0;
     if (shaderPreset == 5 && isAlphaBlend)
         outAlpha = min(outAlpha * (1.0 + 0.18 * smoothstep(0.04, 0.8, rainGlint)), 1.0);
@@ -984,4 +1016,7 @@ void main() {
         outAlpha = edge;
     }
     outColor = vec4(max(shaded, vec3(0.0)), isAlphaBlend ? outAlpha : temporalAlpha());
+#else
+    outColor = vec4(max(shaded, vec3(0.0)), temporalAlpha());
+#endif
 }

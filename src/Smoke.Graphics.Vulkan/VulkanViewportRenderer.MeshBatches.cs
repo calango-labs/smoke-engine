@@ -264,7 +264,7 @@ public sealed unsafe partial class VulkanViewportRenderer
                         batch.Geometry = UploadGeometry(
                             pending.Mesh.Vertices.Span, MemoryMarshal.AsBytes(pending.Mesh.Indices.Span),
                             pending.Mesh.Materials.Span, default, default, sharedMaterials: sourceGeometry);
-                        PrepareBindlessMetadata(batch.Geometry, pending.Mesh.Primitives.Span, pending.Mesh.Materials.Span);
+                        PrepareMeshMetadata(batch.Geometry, pending.Mesh);
                         lods.Add(pending.Mesh, batch.Geometry);
                     }
                 }
@@ -277,7 +277,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         batch.Geometry = UploadGeometry(pending.Mesh.Vertices.Span,
             MemoryMarshal.AsBytes(pending.Mesh.Indices.Span), pending.Mesh.Materials.Span,
             pending.Images.Span, pending.Textures.Span, bounds: batch.Bounds, ownerBatch: batch);
-        PrepareBindlessMetadata(batch.Geometry, pending.Mesh.Primitives.Span, pending.Mesh.Materials.Span);
+        PrepareMeshMetadata(batch.Geometry, pending.Mesh);
         batch.Pending = null;
         if (UseCoarseDistantTerrainShadows)
             UploadDistantShadowMesh(batch);

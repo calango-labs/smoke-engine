@@ -39,6 +39,7 @@ function Invoke-ShaderCompiler([string]$source, [string]$output, [string[]]$defi
         & $glslc --target-env=vulkan1.3 @defines $source -o $output
     }
     else {
+        $defines = $defines -replace "^-O$", "-Os"
         & $glslangValidator --quiet -V --target-env vulkan1.3 @defines -o $output $source
     }
     if ($LASTEXITCODE -ne 0) { throw "GLSL compilation failed: $output" }
@@ -49,6 +50,7 @@ $viewport = 'src/Smoke.Graphics.Vulkan/Shaders'
 $shaders = @(
     @("$viewport/viewport.vert", "$viewport/viewport.vert.spv", @()),
     @("$viewport/viewport.frag", "$viewport/viewport.frag.spv", @()),
+    @("$viewport/viewport.frag", "$viewport/viewport.simple.frag.spv", @("-O", "-DSMOKE_LEAN_OPAQUE=1")),
     @("$viewport/viewport.prelim.frag", "$viewport/viewport.prelim.frag.spv", @()),
     @("$viewport/viewport.depth.mask.frag", "$viewport/viewport.depth.mask.frag.spv", @()),
     @("$viewport/sky.vert", "$viewport/sky.vert.spv", @()),
@@ -97,6 +99,7 @@ try {
     Write-Host "Shader compiler: $(if ($glslc) { 'glslc' } else { 'glslangValidator' })"
     foreach ($shader in $shaders) {
         $source, $output, $defines = $shader
+        if ($output -eq 'tools/Smoke.Graphics.Aot/taa.motion.comp.spv' -and !(Test-Path 'tools/Smoke.Graphics.Aot')) { continue }
         Invoke-ShaderCompiler $source $output $defines
         & $spirvValidator --target-env vulkan1.3 $output
         if ($LASTEXITCODE -ne 0) { throw "SPIR-V validation failed: $output" }

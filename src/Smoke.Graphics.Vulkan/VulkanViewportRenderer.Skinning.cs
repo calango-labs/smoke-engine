@@ -27,11 +27,6 @@ public sealed unsafe partial class VulkanViewportRenderer
     private DescriptorSet _paletteSet => _paletteDescriptors.CurrentSet;
     private PipelineLayout _skinnedPipelineLayout;
     private Pipeline _prelimSkinnedPipeline;
-    private Pipeline _skinnedPipeline;
-    private Pipeline _skinnedBlendPipeline;
-    private Pipeline _skinnedDepthEqualPipeline;
-    private Pipeline _skinnedDepthOnlyPipeline;
-    private Pipeline _skinnedDepthMaskPipeline;
     private Pipeline _skinnedShadowPipeline;
     private Pipeline _skinnedMaskedShadowPipeline;
     private int _skinnedPackFrame;
@@ -216,29 +211,19 @@ public sealed unsafe partial class VulkanViewportRenderer
             _hdrFormat, _depthFormat, _msaaSamples,
             fragmentShader, prelimFragmentShader, depthMaskFragmentShader,
             pushRange, (uint)sizeof(GpuSkinnedInstance),
-            ref _skinnedPipelineLayout, out _prelimSkinnedPipeline, out _skinnedPipeline,
-            out _skinnedBlendPipeline,
-            out _skinnedDepthEqualPipeline, out _skinnedDepthOnlyPipeline, out _skinnedDepthMaskPipeline,
+            ref _skinnedPipelineLayout, out _prelimSkinnedPipeline, out _pipelines.SkinnedOpaque,
+            out _pipelines.SkinnedBlend,
+            out _pipelines.SkinnedDepthEqual, out _pipelines.SkinnedDepthOnly, out _pipelines.SkinnedDepthMask,
             ref _skinnedShadowPipeline, ref _skinnedMaskedShadowPipeline,
             CreateShadowPipeline,
             _shaderOverrideDirectory);
-
-    private void DestroySkinnedColorPipeline()
-    {
-        VulkanShadowPipelines.Destroy(_vk!, _device, ref _prelimSkinnedPipeline);
-        VulkanShadowPipelines.Destroy(_vk!, _device, ref _skinnedPipeline);
-        VulkanShadowPipelines.Destroy(_vk!, _device, ref _skinnedBlendPipeline);
-        VulkanShadowPipelines.Destroy(_vk!, _device, ref _skinnedDepthEqualPipeline);
-        VulkanShadowPipelines.Destroy(_vk!, _device, ref _skinnedDepthOnlyPipeline);
-        VulkanShadowPipelines.Destroy(_vk!, _device, ref _skinnedDepthMaskPipeline);
-    }
 
     private void DestroySkinnedPipeline() =>
         VulkanSkinnedPipelines.DestroyAll(
             _vk!, _device,
             ref _prelimSkinnedPipeline,
-            ref _skinnedPipeline, ref _skinnedBlendPipeline, ref _skinnedDepthEqualPipeline,
-            ref _skinnedDepthOnlyPipeline, ref _skinnedDepthMaskPipeline,
+            ref _pipelines.SkinnedOpaque, ref _pipelines.SkinnedBlend, ref _pipelines.SkinnedDepthEqual,
+            ref _pipelines.SkinnedDepthOnly, ref _pipelines.SkinnedDepthMask,
             ref _skinnedShadowPipeline, ref _skinnedMaskedShadowPipeline,
             ref _skinnedPipelineLayout);
 
@@ -490,8 +475,8 @@ public sealed unsafe partial class VulkanViewportRenderer
         var pushStages = ShaderStageFlags.VertexBit | ShaderStageFlags.FragmentBit;
         var currentCull = (CullModeFlags)(-1);
         var targetPipeline = translucentPass
-            ? _skinnedBlendPipeline
-            : useDepthEqual ? _skinnedDepthEqualPipeline : _skinnedPipeline;
+            ? _pipelines.SkinnedBlend
+            : useDepthEqual ? _pipelines.SkinnedDepthEqual : _pipelines.SkinnedOpaque;
         if (targetPipeline.Handle == 0)
         {
             targetPipeline = _prelimSkinnedPipeline;
@@ -579,7 +564,7 @@ public sealed unsafe partial class VulkanViewportRenderer
                 if (material.AlphaMode == MaterialAlphaMode.Blend)
                     continue;
                 var needsMask = material.AlphaMode == MaterialAlphaMode.Mask || batch.HasPartialOpacity;
-                var targetPipeline = needsMask ? _skinnedDepthMaskPipeline : _skinnedDepthOnlyPipeline;
+                var targetPipeline = needsMask ? _pipelines.SkinnedDepthMask : _pipelines.SkinnedDepthOnly;
                 if (targetPipeline.Handle != boundPipeline.Handle)
                 {
                     _vk.CmdBindPipeline(_commandBuffer, PipelineBindPoint.Graphics, targetPipeline);

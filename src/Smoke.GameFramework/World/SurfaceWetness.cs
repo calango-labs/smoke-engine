@@ -101,7 +101,7 @@ public sealed class RainOcclusionGrid
 /// traction of mud, so what looks wet drives wet. Keeps them dry under cover, and dims the sky light there, with a
 /// <see cref="RainOcclusionGrid"/> measured against the physics of <see cref="IRainEnvironmentSource"/>.
 /// </summary>
-public sealed class SurfaceWetnessSubsystem : GameSubsystem, IRenderSubsystem
+public sealed partial class SurfaceWetnessSubsystem : GameSubsystem, IRenderSubsystem
 {
     private IRainEnvironmentSource environmentSource = null!;
     private IWeatherState _weather = null!;

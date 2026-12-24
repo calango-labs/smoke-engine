@@ -2,7 +2,6 @@ using Silk.NET.Vulkan;
 using Smoke.Graphics.Abstractions;
 using Smoke.Mathematics;
 using System.Numerics;
-using System.Runtime.InteropServices;
 
 namespace Smoke.Graphics.Vulkan;
 
@@ -31,29 +30,6 @@ public sealed unsafe partial class VulkanViewportRenderer
     private bool _bcCompressionEnabled;
     private ulong _minUniformBufferOffsetAlignment = 64;
 
-    // Matches MaterialUniforms (std140) in viewport.frag and viewport.shadow.mask.frag.
-    [StructLayout(LayoutKind.Sequential, Pack = 4)]
-    private struct GpuMaterialParams
-    {
-        public Vector4 BaseColorFactor;
-        public Vector4 EmissiveAlpha;
-        public Vector4 PbrParams;
-        public Vector4 PbrFlags;
-        public Vector4 SurfaceFlags;
-        // Terrain splat arrays: xy = control map world origin (XZ, metres), zw = control map world size (XZ, metres).
-        public Vector4 SplatControl;
-        // Foliage gradient map: shade A, light A, shade B, light B (rgb); FoliagePalette0.w is 1 when the palette is used.
-        public Vector4 FoliagePalette0;
-        public Vector4 FoliagePalette1;
-        public Vector4 FoliagePalette2;
-        public Vector4 FoliagePalette3;
-        // Array splat: tile size in metres of layers 0-3 and 4-7 (0 = shader default).
-        public Vector4 SplatMeters0;
-        public Vector4 SplatMeters1;
-        // Extended surface shading: x = subsurface [0..1], y = clearcoat strength [0..1], z = clearcoat roughness [0.04..1], w = anisotropy [-1..1].
-        public Vector4 ExtendedSurface;
-    }
-
     private sealed class MeshResources(VulkanViewportRenderer owner, int imageCount, int materialCount) : IDisposable
     {
         // Independent pose sets can reference one immutable static mesh.
@@ -70,6 +46,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         public readonly DescriptorSet[] MaterialDescriptors = new DescriptorSet[materialCount];
         public int[] BindlessTextureSlots = [];
         public int[] BindlessMaterialSlots = [];
+        public OpaqueShader OpaqueShader;
         public bool AllOpaqueBindlessReady;
         public CullModeFlags OpaqueCullMode = CullModeFlags.BackBit;
         public bool OpaqueHasVertexNormals = true;
@@ -394,7 +371,7 @@ public sealed unsafe partial class VulkanViewportRenderer
                 continue;
             }
 
-            var gpuMat = new VulkanBindlessMaterialTable.GpuBindlessMaterial
+            var gpuMat = new GpuBindlessMaterial
             {
                 BaseColorFactor = new Vector4(mat.Red, mat.Green, mat.Blue, mat.Alpha),
                 EmissiveAlpha = new Vector4(mat.EmissiveRed, mat.EmissiveGreen, mat.EmissiveBlue,
@@ -415,12 +392,8 @@ public sealed unsafe partial class VulkanViewportRenderer
                     Math.Clamp(mat.ClearcoatStrength, 0f, 1f),
                     Math.Clamp(mat.ClearcoatRoughness, 0.04f, 1f),
                     Math.Clamp(mat.AnisotropyStrength, -1f, 1f)),
-                BaseColorTexIndex = baseSlot,
-                NormalTexIndex = normalSlot,
-                MetallicRoughnessTexIndex = mrSlot,
-                OcclusionTexIndex = aoSlot,
-                EmissiveTexIndex = emissiveSlot,
-                Flags = 0u
+                Tex0 = new(baseSlot, normalSlot, mrSlot, aoSlot),
+                Tex1 = new(emissiveSlot, 0, 0, 0)
             };
             matSlots[i] = _bindlessTable.RegisterMaterial(in gpuMat);
         }
@@ -443,8 +416,43 @@ public sealed unsafe partial class VulkanViewportRenderer
         }
     }
 
-    private void PrepareBindlessMetadata(MeshResources resources, ReadOnlySpan<MeshPrimitive> primitives, ReadOnlySpan<MeshMaterial> materials)
+    internal enum OpaqueShader : byte { Full, LeanWithoutSSR, Lean }
+
+    // Evaluate once per uploaded mesh, including LODs that share materials but have different vertices.
+    internal static OpaqueShader ClassifyOpaqueShader(ReadOnlySpan<MeshVertex> vertices,
+        ReadOnlySpan<MeshPrimitive> primitives, ReadOnlySpan<MeshMaterial> materials)
     {
+        var result = OpaqueShader.Full;
+        foreach (ref readonly var primitive in primitives)
+        {
+            ref readonly var mat = ref materials[(int)primitive.MaterialIndex];
+            if (mat.AlphaMode == MaterialAlphaMode.Blend)
+                continue;
+            if (mat.AlphaMode != MaterialAlphaMode.Opaque || mat.ShaderPreset != MaterialShaderPreset.StandardPbr ||
+                mat.TerrainSplat || mat.FoliageCard || mat.SoftVolume || mat.SubsurfaceStrength != 0f ||
+                mat.ClearcoatStrength != 0f || mat.AnisotropyStrength != 0f)
+                return OpaqueShader.Full;
+
+            // SSR traces below 0.35. Procedural weathering can lower roughness by 0.045.
+            if (mat.MetallicRoughnessTextureIndex.HasValue || mat.Roughness < 0.4f)
+                result = OpaqueShader.LeanWithoutSSR;
+            else if (result == OpaqueShader.Full)
+                result = OpaqueShader.Lean;
+        }
+        if (result != OpaqueShader.Full)
+        {
+            foreach (ref readonly var vertex in vertices)
+                if (vertex.TW < -2.5f || vertex.TW > 1.5f) // viewport.vert impostor encoding
+                    return OpaqueShader.Full;
+        }
+        return result;
+    }
+
+    private void PrepareMeshMetadata(MeshResources resources, MeshData mesh)
+    {
+        var primitives = mesh.Primitives.Span;
+        var materials = mesh.Materials.Span;
+        resources.OpaqueShader = ClassifyOpaqueShader(mesh.Vertices.Span, primitives, materials);
         if (!_bindlessTable.IsReady || resources.BindlessMaterialSlots.Length != materials.Length)
         {
             resources.AllOpaqueBindlessReady = false;

@@ -34,7 +34,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         var start = Stopwatch.GetTimestamp();
         var nextGeometry = UploadGeometry(mesh.Vertices.Span, MemoryMarshal.AsBytes(mesh.Indices.Span),
             mesh.Materials.Span, images, textures, bounds: GetMeshBounds(mesh));
-        PrepareBindlessMetadata(nextGeometry, mesh.Primitives.Span, mesh.Materials.Span);
+        PrepareMeshMetadata(nextGeometry, mesh);
         LastMeshUploadTicks = Stopwatch.GetTimestamp() - start;
         RetireGeometry(_geometry);
         _geometry = nextGeometry;

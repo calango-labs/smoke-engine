@@ -98,6 +98,7 @@ internal static class ShaderCookManifest
             if (Path.GetExtension(source) is ".vert" or ".frag" or ".comp")
                 yield return (source, source + ".spv");
         }
+        yield return (Path.Combine(directory, "viewport.frag"), Path.Combine(directory, "viewport.simple.frag.spv"));
         yield return (Path.Combine(directory, "clouds_march.comp"), Path.Combine(directory, "clouds_shadow.comp.spv"));
         yield return (Path.Combine(directory, "grass_field.vert"), Path.Combine(directory, "grass_field.shadow.vert.spv"));
         foreach (var variant in VertexVariants)

@@ -40,7 +40,7 @@ public abstract class LocalLightingPresenter : GameSubsystem, IRenderSubsystem
 }
 
 /// <summary>Collects contributor lights in order up to the configured capacity.</summary>
-public sealed class LocalLightingSubsystem(int maxLights = 4) : LocalLightingPresenter
+public sealed partial class LocalLightingSubsystem(int maxLights = 4) : LocalLightingPresenter
 {
     private LocalLight[] _localLights = [];
     public int MaxLights { get; } = Math.Max(maxLights, 1);

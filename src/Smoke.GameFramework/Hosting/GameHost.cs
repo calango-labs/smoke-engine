@@ -13,6 +13,9 @@ public class GameHost : IDisposable, IAsyncDisposable
     private readonly GameHostBuilder _builder;
     private GameContext? _context;
     private GameSubsystem[] _subsystems = [];
+    private GameSubsystem[] _fixedUpdates = [];
+    private GameSubsystem[] _updates = [];
+    private GameSubsystem[] _lateUpdates = [];
     private (GameSubsystem Owner, IRenderSubsystem Render)[] _renderSubsystems = [];
     private ISaveParticipant[] _saveParticipants = [];
     private ulong _frameIndex;
@@ -33,6 +36,15 @@ public class GameHost : IDisposable, IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(builder);
         _builder = builder;
+    }
+
+    private void RegisterSubsystems(GameSubsystem[] subsystems)
+    {
+        _subsystems = subsystems;
+        _fixedUpdates = Array.FindAll(subsystems, static s => (s.Phases & UpdatePhases.FixedUpdate) != 0);
+        _updates = Array.FindAll(subsystems, static s => (s.Phases & UpdatePhases.Update) != 0);
+        _lateUpdates = Array.FindAll(subsystems, static s => (s.Phases & UpdatePhases.LateUpdate) != 0);
+        _renderSubsystems = CollectRenderSubsystems(subsystems);
     }
 
     public bool IsInitialized => _initialized;
@@ -83,8 +95,7 @@ public class GameHost : IDisposable, IAsyncDisposable
                 subsystem.InvokeRegisterServices();
             context.Services.Freeze();
             _context = context;
-            _subsystems = subsystems;
-            _renderSubsystems = CollectRenderSubsystems(subsystems);
+            RegisterSubsystems(subsystems);
             _saveParticipants = CollectSaveParticipants(subsystems, context.Services.GetContributors<ISaveParticipant>());
 
             while (_started < _subsystems.Length)
@@ -123,8 +134,7 @@ public class GameHost : IDisposable, IAsyncDisposable
                 subsystem.InvokeRegisterServices();
             context.Services.Freeze();
             _context = context;
-            _subsystems = subsystems;
-            _renderSubsystems = CollectRenderSubsystems(subsystems);
+            RegisterSubsystems(subsystems);
             _saveParticipants = CollectSaveParticipants(subsystems, context.Services.GetContributors<ISaveParticipant>());
 
             while (_started < _subsystems.Length)
@@ -192,7 +202,6 @@ public class GameHost : IDisposable, IAsyncDisposable
 
         var pauseSimulation = pauseOverride ?? ShouldPauseSimulation();
         var step = _context.Clock.Advance(rawDeltaSeconds, pauseSimulation);
-        var subsystems = _subsystems;
 
         if (!step.IsSimulationPaused && step.FixedStepCount > 0)
         {
@@ -210,9 +219,9 @@ public class GameHost : IDisposable, IAsyncDisposable
                     StepIndexInFrame: s,
                     TotalStepsInFrame: totalSteps);
 
-                for (var i = 0; i < subsystems.Length; i++)
+                for (var i = 0; i < _fixedUpdates.Length; i++)
                 {
-                    var subsystem = subsystems[i];
+                    var subsystem = _fixedUpdates[i];
                     if (subsystem.IsEnabled)
                         subsystem.InvokeFixedUpdate(in fixedContext);
                 }
@@ -231,16 +240,16 @@ public class GameHost : IDisposable, IAsyncDisposable
             FixedStepsExecuted: step.FixedStepCount,
             IsSimulationPaused: step.IsSimulationPaused);
 
-        for (var i = 0; i < subsystems.Length; i++)
+        for (var i = 0; i < _updates.Length; i++)
         {
-            var subsystem = subsystems[i];
+            var subsystem = _updates[i];
             if (subsystem.IsEnabled)
                 subsystem.InvokeUpdate(in frameContext);
         }
 
-        for (var i = 0; i < subsystems.Length; i++)
+        for (var i = 0; i < _lateUpdates.Length; i++)
         {
-            var subsystem = subsystems[i];
+            var subsystem = _lateUpdates[i];
             if (subsystem.IsEnabled)
                 subsystem.InvokeLateUpdate(in frameContext);
         }
@@ -302,7 +311,7 @@ public class GameHost : IDisposable, IAsyncDisposable
         _builder.Seal();
         _builder.Services.DisposeOwnedServices(ref errors);
         _initialized = false;
-        _subsystems = [];
+        _subsystems = _fixedUpdates = _updates = _lateUpdates = [];
         _renderSubsystems = [];
         _saveParticipants = [];
         GC.SuppressFinalize(this);
@@ -331,7 +340,7 @@ public class GameHost : IDisposable, IAsyncDisposable
         _builder.Seal();
         errors = await _builder.Services.DisposeOwnedServicesAsync(errors);
         _initialized = false;
-        _subsystems = [];
+        _subsystems = _fixedUpdates = _updates = _lateUpdates = [];
         _renderSubsystems = [];
         _saveParticipants = [];
         GC.SuppressFinalize(this);

@@ -22,9 +22,6 @@ public sealed unsafe partial class VulkanViewportRenderer
     /// <summary>Byte stride of one GPU instance record in the host-visible instance vertex buffer.</summary>
     public const int InstanceStrideBytes = 19 * sizeof(uint);
 
-    private Pipeline _instancedPipeline;
-    private Pipeline _blendPipeline;
-    private Pipeline _instancedBlendPipeline;
     private GpuBuffer _instanceBuffer => _instanceBufferStore.CurrentBuffer;
 
     /// <summary>Batches selected explicit poses into one indexed draw per primitive. Enabled by default.</summary>

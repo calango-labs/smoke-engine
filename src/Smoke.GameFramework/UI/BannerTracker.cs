@@ -78,7 +78,7 @@ public sealed class BannerTracker(int maxCategories = 16)
 /// Advances active <see cref="BannerTracker"/> timers during update and applies any
 /// <see cref="BannerNoticeEvent"/> published during fixed or variable update before the frame ends.
 /// </summary>
-public sealed class BannerTrackerSubsystem : GameSubsystem
+public sealed partial class BannerTrackerSubsystem : GameSubsystem
 {
     private BannerTracker tracker = null!;
     protected override void OnInitialize() => tracker = Services.GetRequired<BannerTracker>();

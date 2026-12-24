@@ -3,7 +3,7 @@ namespace Smoke.Hosting;
 /// <summary>
 /// Tracks smoothed FPS and frame time in milliseconds as a reusable <see cref="GameSubsystem"/>.
 /// </summary>
-public sealed class FpsMetricsSubsystem : GameSubsystem
+public sealed partial class FpsMetricsSubsystem : GameSubsystem
 {
     private float _accumSeconds;
     private int _accumFrames;

@@ -1,6 +1,5 @@
 using Smoke.Graphics.Abstractions;
 using System.Buffers;
-using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
@@ -151,13 +150,12 @@ public static class CookedAssetCache
         try
         {
             using var stream = File.OpenRead(path);
-            Span<byte> header = stackalloc byte[9];
+            Span<byte> header = stackalloc byte[BlobHeader.Size];
             stream.ReadExactly(header);
-            if (BinaryPrimitives.ReadUInt32LittleEndian(header) != BlobMagic ||
-                BinaryPrimitives.ReadInt32LittleEndian(header[5..]) != expectedLength)
+            var (magic, flag, length) = BlobHeader.Read(header);
+            if (magic != BlobMagic || length != expectedLength)
                 throw new InvalidDataException("Invalid blob cache header.");
             var payloadLength = stream.Length - header.Length;
-            var flag = header[4];
             if ((flag == 0 && payloadLength != expectedLength) ||
                 (flag == 1 && (payloadLength <= 0 || payloadLength >= expectedLength)) || flag > 1)
                 throw new InvalidDataException("Invalid blob payload.");
@@ -211,10 +209,8 @@ public static class CookedAssetCache
                 var compressed = data.Length > 0 && ZstandardEncoder.TryCompress(data, rented, out written) && written < data.Length;
                 using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536))
                 {
-                    Span<byte> header = stackalloc byte[9];
-                    BinaryPrimitives.WriteUInt32LittleEndian(header, BlobMagic);
-                    header[4] = compressed ? (byte)1 : (byte)0;
-                    BinaryPrimitives.WriteInt32LittleEndian(header[5..], data.Length);
+                    Span<byte> header = stackalloc byte[BlobHeader.Size];
+                    new BlobHeader(BlobMagic, compressed ? (byte)1 : (byte)0, data.Length).Write(header);
                     stream.Write(header);
                     if (compressed)
                         stream.Write(rented.AsSpan(0, written));
@@ -251,11 +247,9 @@ public static class CookedAssetCache
         try
         {
             using var stream = new FileStream(cachePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536);
-            Span<byte> header = stackalloc byte[8];
+            Span<byte> header = stackalloc byte[LayeredTextureHeader.Size];
             stream.ReadExactly(header);
-            var magic = BinaryPrimitives.ReadUInt32LittleEndian(header[0..]);
-            var version = BinaryPrimitives.ReadUInt16LittleEndian(header[4..]);
-            var count = BinaryPrimitives.ReadUInt16LittleEndian(header[6..]);
+            var (magic, version, count) = LayeredTextureHeader.Read(header);
             if (magic != LayeredMagic || version != LayeredVersion || count != 2)
                 throw new InvalidDataException("Invalid layered texture cache header.");
 
@@ -288,10 +282,8 @@ public static class CookedAssetCache
             Directory.CreateDirectory(dir);
             using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536))
             {
-                Span<byte> header = stackalloc byte[8];
-                BinaryPrimitives.WriteUInt32LittleEndian(header[0..], LayeredMagic);
-                BinaryPrimitives.WriteUInt16LittleEndian(header[4..], LayeredVersion);
-                BinaryPrimitives.WriteUInt16LittleEndian(header[6..], 2);
+                Span<byte> header = stackalloc byte[LayeredTextureHeader.Size];
+                new LayeredTextureHeader(LayeredMagic, LayeredVersion, 2).Write(header);
                 stream.Write(header);
                 WriteLayeredImage(stream, in first);
                 WriteLayeredImage(stream, in second);
@@ -307,16 +299,9 @@ public static class CookedAssetCache
     private static void WriteLayeredImage(Stream stream, in RgbaTextureImage image)
     {
         var pixels = image.Pixels.Span;
-        Span<byte> header = stackalloc byte[28];
-        BinaryPrimitives.WriteInt32LittleEndian(header[0..], image.Width);
-        BinaryPrimitives.WriteInt32LittleEndian(header[4..], image.Height);
-        BinaryPrimitives.WriteInt32LittleEndian(header[8..], image.MipCount);
-        BinaryPrimitives.WriteInt32LittleEndian(header[12..], image.LayerCount);
-        header[16] = (byte)image.ColorSpace;
-        header[17] = (byte)image.PixelFormat;
-        header[18] = 0; // compression flag (filled below)
-        header[19] = 0;
-        BinaryPrimitives.WriteInt32LittleEndian(header[20..], pixels.Length);
+        Span<byte> header = stackalloc byte[LayeredImageHeader.Size];
+        var layout = new LayeredImageHeader(image.Width, image.Height, image.MipCount, image.LayerCount,
+            (byte)image.ColorSpace, (byte)image.PixelFormat, 0, 0, pixels.Length, pixels.Length);
 
         if (pixels.Length > 0)
         {
@@ -326,8 +311,7 @@ public static class CookedAssetCache
             {
                 if (ZstandardEncoder.TryCompress(pixels, rented, out var written) && written < pixels.Length)
                 {
-                    header[18] = 1;
-                    BinaryPrimitives.WriteInt32LittleEndian(header[24..], written);
+                    (layout with { Compression = 1, StoredLength = written }).Write(header);
                     stream.Write(header);
                     stream.Write(rented.AsSpan(0, written));
                     return;
@@ -339,24 +323,19 @@ public static class CookedAssetCache
             }
         }
 
-        BinaryPrimitives.WriteInt32LittleEndian(header[24..], pixels.Length);
+        layout.Write(header);
         stream.Write(header);
         stream.Write(pixels);
     }
 
     private static RgbaTextureImage ReadLayeredImage(Stream stream)
     {
-        Span<byte> header = stackalloc byte[28];
+        Span<byte> header = stackalloc byte[LayeredImageHeader.Size];
         stream.ReadExactly(header);
-        var width = BinaryPrimitives.ReadInt32LittleEndian(header[0..]);
-        var height = BinaryPrimitives.ReadInt32LittleEndian(header[4..]);
-        var mipCount = BinaryPrimitives.ReadInt32LittleEndian(header[8..]);
-        var layerCount = BinaryPrimitives.ReadInt32LittleEndian(header[12..]);
-        var colorSpace = (TextureColorSpace)header[16];
-        var pixelFormat = (TexturePixelFormat)header[17];
-        var compressionFlag = header[18];
-        var uncompressedBytes = BinaryPrimitives.ReadInt32LittleEndian(header[20..]);
-        var storedBytes = BinaryPrimitives.ReadInt32LittleEndian(header[24..]);
+        var (width, height, mipCount, layerCount, color, format, compressionFlag, _, uncompressedBytes, storedBytes)
+            = LayeredImageHeader.Read(header);
+        var colorSpace = (TextureColorSpace)color;
+        var pixelFormat = (TexturePixelFormat)format;
 
         if (width <= 0 || height <= 0 || mipCount <= 0 || mipCount > 16 || layerCount <= 0 || layerCount > 64 ||
             !Enum.IsDefined(colorSpace) || !Enum.IsDefined(pixelFormat) || uncompressedBytes < 0 || storedBytes < 0)

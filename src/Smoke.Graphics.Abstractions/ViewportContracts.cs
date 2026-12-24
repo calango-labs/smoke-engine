@@ -528,7 +528,7 @@ public interface IRenderSettings
     bool OcclusionCullingEnabled { get => false; set { } }
     bool GpuInstancingEnabled { get; set; }
     bool FrontToBackSortingEnabled { get => true; set { } }
-    bool DepthPrePassEnabled { get => false; set { } }
+    bool DepthPrePassEnabled { get => true; set { } }
     bool AsyncPipelineCompilationEnabled { get => false; set { } }
     bool HostImageCopyEnabled { get => true; set { } }
     TextureMipStreamingSettings MipStreaming { get => default; set { } }

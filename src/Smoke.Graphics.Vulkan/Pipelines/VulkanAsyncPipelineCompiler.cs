@@ -28,7 +28,8 @@ internal readonly record struct AsyncPipelineRecipe(
     Format DepthFormat,
     PipelineLayout Layout,
     SampleCountFlags MsaaSamples,
-    uint SkinnedInstanceStride = 0);
+    uint SkinnedInstanceStride = 0,
+    bool SimpleFragment = false);
 
 /// <summary>
 /// Probes the active <see cref="PipelineCache"/> with <see cref="PipelineCreateFlags.CreateFailOnPipelineCompileRequiredBit"/>
@@ -55,6 +56,8 @@ internal sealed unsafe class VulkanAsyncPipelineCompiler : IDisposable
 
     private readonly AsyncPipelineCompilationTracker _tracker = new();
     private readonly Lock _queueLock = new();
+    internal const string SimpleFragmentResource = "Smoke.Graphics.Vulkan.Shaders.viewport.simple.frag.spv";
+
     private readonly Queue<CompletedPipeline> _completed = new(AsyncPipelineCompilationTracker.SlotCount);
     private readonly ManualResetEventSlim _idleEvent = new(initialState: true);
     private int _completedCount;
@@ -390,6 +393,7 @@ internal sealed unsafe class VulkanAsyncPipelineCompiler : IDisposable
 
             string? fragmentResource = recipe.ColorMode switch
             {
+                _ when recipe.SimpleFragment => SimpleFragmentResource,
                 PipelineColorMode.Opaque or PipelineColorMode.Blend or PipelineColorMode.DepthEqual =>
                     "Smoke.Graphics.Vulkan.Shaders.viewport.frag.spv",
                 PipelineColorMode.Preliminary =>

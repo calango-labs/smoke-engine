@@ -655,12 +655,14 @@ public sealed unsafe partial class VulkanViewportRenderer
         long submittedTriangles = 0;
         var hasTranslucent = false;
         sceneConstants.InstanceEnabled = 1f;
+        var minimumShader = MinimumOpaqueShader(refract, uniforms.RainWeather.X, _rainCellCount,
+            uniforms.SurfaceWetness.X, SpecularLightingEnabled && uniforms.SkyAmbient.W > 0.5f && uniforms.ReflectionCenter.W >= 0f);
         var primaryRenderOpacityContext = _meshInstances is null ? default : opacityContext;
         var drawCount = visibleCount == 0 ? 0 : RecordMeshCommands(_geometry!, _meshPrimitives.Span, _meshMaterials.Span,
             instances, visibleInstances, primarySceneConstants, instanced, 0, translucentPass: false, useDepthEqual: useDepthPrePass,
             ref hasTranslucent, ref submittedTriangles,
             in _meshBounds, _meshInstances is null ? default : _primaryInstanceBounds, grassCardCullRange: null,
-            in primaryRenderOpacityContext, primaryGpuCmdStart, primaryGpuBatchIndex, primaryGpuCmdCount);
+            in primaryRenderOpacityContext, primaryGpuCmdStart, primaryGpuBatchIndex, primaryGpuCmdCount, minimumShader);
         var firstInstance = instanced ? visibleCount : 0;
         foreach (var batch in orderedBatches)
         {
@@ -668,7 +670,7 @@ public sealed unsafe partial class VulkanViewportRenderer
                 batch.Instances, batch.Selection.AsSpan(0, batch.VisibleCount), sceneConstants, instancingEnabled, firstInstance,
                 translucentPass: false, useDepthEqual: useDepthPrePass, ref hasTranslucent, ref submittedTriangles,
                 in batch.Bounds, batch.TransformedBounds, CullUnexpandedGrassCards ? batch.GrassCardCullRange : null,
-                in opacityContext, batch.GpuCullCommandIndex, batch.GpuCullBatchIndex, batch.GpuCullCommandCount);
+                in opacityContext, batch.GpuCullCommandIndex, batch.GpuCullBatchIndex, batch.GpuCullCommandCount, minimumShader);
             firstInstance += batch.VisibleCount;
             drawnBatches++;
         }
@@ -901,6 +903,10 @@ public sealed unsafe partial class VulkanViewportRenderer
         }
     }
 
+    internal static OpaqueShader MinimumOpaqueShader(bool refract, float rain, int rainCells, float wetness, bool ssr) =>
+        refract || rain > 0f || rainCells > 0 || wetness > 0f ? OpaqueShader.Full :
+        ssr ? OpaqueShader.Lean : OpaqueShader.LeanWithoutSSR;
+
     /// <summary>
     /// Records the opaque and masked primitives (setting <paramref name="hasTranslucent"/> when it skips a blended one), or with
     /// <paramref name="translucentPass"/> only the blended ones.
@@ -910,7 +916,8 @@ public sealed unsafe partial class VulkanViewportRenderer
         SceneConstants sceneConstants, bool instanced, int firstInstance, bool translucentPass, bool useDepthEqual,
         ref bool hasTranslucent, ref long submittedTriangles,
         in BoundingBox3 bounds, ReadOnlySpan<ViewFrustum.TransformedBox> transformedBounds, MeshDistanceRange? grassCardCullRange,
-        in InstanceOpacityContext opacityContext, int gpuCullCmdStart = -1, int gpuCullBatchIndex = -1, int gpuCullCmdCount = 0)
+        in InstanceOpacityContext opacityContext, int gpuCullCmdStart = -1, int gpuCullBatchIndex = -1, int gpuCullCmdCount = 0,
+        OpaqueShader minimumShader = OpaqueShader.Full)
     {
         var draws = 0;
         var pipelineBound = false;
@@ -922,10 +929,19 @@ public sealed unsafe partial class VulkanViewportRenderer
         var currentCull = (CullModeFlags)(-1);
 
         var targetColorPipeline = translucentPass
-            ? (instanced ? _instancedBlendPipeline : _blendPipeline)
+            ? (instanced ? _pipelines.SceneInstancedBlend : _pipelines.SceneBlend)
             : useDepthEqual
-                ? (instanced ? _instancedDepthEqualPipeline : _depthEqualPipeline)
-                : (instanced ? _instancedPipeline : _pipeline);
+                ? (instanced ? _pipelines.SceneInstancedDepthEqual : _pipelines.SceneDepthEqual)
+                : (instanced ? _pipelines.SceneInstancedOpaque : _pipelines.SceneOpaque);
+
+        if (!translucentPass && minimumShader != OpaqueShader.Full && geometry.OpaqueShader >= minimumShader)
+        {
+            var simple = useDepthEqual
+                ? (instanced ? _pipelines.SceneInstancedSimpleDepthEqual : _pipelines.SceneSimpleDepthEqual)
+                : (instanced ? _pipelines.SceneInstancedSimpleOpaque : _pipelines.SceneSimpleOpaque);
+            if (simple.Handle != 0)
+                targetColorPipeline = simple;
+        }
 
         if (useIndirect && gpuCullBatchIndex >= 0 && gpuCullCmdCount > 0 &&
             _bindlessTable.IsReady && geometry.AllOpaqueBindlessReady && targetColorPipeline.Handle != 0)
@@ -966,11 +982,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             }
             if (!pipelineBound)
             {
-                var targetPipeline = translucentPass
-                    ? (instanced ? _instancedBlendPipeline : _blendPipeline)
-                    : useDepthEqual
-                        ? (instanced ? _instancedDepthEqualPipeline : _depthEqualPipeline)
-                        : (instanced ? _instancedPipeline : _pipeline);
+                var targetPipeline = targetColorPipeline;
                 if (targetPipeline.Handle == 0)
                 {
                     targetPipeline = instanced ? _prelimInstancedPipeline : _prelimPipeline;
@@ -1040,7 +1052,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             }
             if (canConsolidateDepth && hasDepthOpaque)
             {
-                _vk!.CmdBindPipeline(_commandBuffer, PipelineBindPoint.Graphics, _instancedDepthOnlyPipeline);
+                _vk!.CmdBindPipeline(_commandBuffer, PipelineBindPoint.Graphics, _pipelines.SceneInstancedDepthOnly);
                 _vk.CmdBindVertexBuffers(_commandBuffer, 0, 2u, vertexBuffers, offsets);
                 _vk.CmdBindIndexBuffer(_commandBuffer, geometry.Indices.Handle, 0, IndexType.Uint32);
                 _vk.CmdSetCullMode(_commandBuffer, agreedDepthCull);
@@ -1060,8 +1072,8 @@ public sealed unsafe partial class VulkanViewportRenderer
                 continue;
             var needsMask = material.AlphaMode == MaterialAlphaMode.Mask || hasPartialOpacity;
             var targetPipeline = needsMask
-                ? (instanced ? _instancedDepthMaskPipeline : _depthMaskPipeline)
-                : (instanced ? _instancedDepthOnlyPipeline : _depthOnlyPipeline);
+                ? (instanced ? _pipelines.SceneInstancedDepthMask : _pipelines.SceneDepthMask)
+                : (instanced ? _pipelines.SceneInstancedDepthOnly : _pipelines.SceneDepthOnly);
             if (targetPipeline.Handle != boundPipeline.Handle)
             {
                 _vk!.CmdBindPipeline(_commandBuffer, PipelineBindPoint.Graphics, targetPipeline);

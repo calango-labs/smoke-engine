@@ -27,7 +27,7 @@ public abstract class RainPresenter : GameSubsystem, IRenderSubsystem, IRenderer
     protected override void OnShutdown() => ReleaseRendererResources();
 }
 
-public sealed class RainPresentationSubsystem(RainOptions options) : RainPresenter
+public sealed partial class RainPresentationSubsystem(RainOptions options) : RainPresenter
 {
     private IRainEnvironmentSource environmentSource = null!;
     private IWeatherState _weather = null!;

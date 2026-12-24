@@ -19,6 +19,16 @@ public sealed class GameContext
     public SimulationClock Clock { get; }
 }
 
+[Flags]
+internal enum UpdatePhases : byte
+{
+    None = 0,
+    FixedUpdate = 1,
+    Update = 2,
+    LateUpdate = 4,
+    All = FixedUpdate | Update | LateUpdate
+}
+
 /// <summary>
 /// Base class for modular gameplay systems managed by <see cref="GameHost"/>.
 /// Subclasses override only the lifecycle hooks they need (Template Method pattern).
@@ -49,6 +59,9 @@ public abstract class GameSubsystem : IDisposable, IAsyncDisposable
             throw new InvalidOperationException($"Subsystem '{GetType().Name}' is already attached to a {nameof(GameHost)}.");
         _context = context;
     }
+
+    // External and open types may override any callback without running Smoke's generator.
+    internal virtual UpdatePhases Phases => UpdatePhases.All;
 
     internal void InvokeRegisterServices() => OnRegisterServices(Services);
     internal void InvokeInitialize() => OnInitialize();

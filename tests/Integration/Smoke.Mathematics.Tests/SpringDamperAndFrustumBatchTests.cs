@@ -7,6 +7,36 @@ namespace Smoke.Mathematics.Tests;
 public sealed class SpringDamperAndFrustumBatchTests
 {
     [Theory]
+    [InlineData(0.3f)]
+    [InlineData(1f)]
+    [InlineData(2f)]
+    public void VectorOverloadsMatchIndependentScalarSteps(float dampingRatio)
+    {
+        var p = new Vector3(1, 2, -3);
+        var v = new Vector3(-2, 0, 4);
+        var target = new Vector3(5, -3, 0);
+        var p2 = new Vector2(p.X, p.Y);
+        var v2 = new Vector2(v.X, v.Y);
+        SpringDamper.Step(ref p2, ref v2, new Vector2(target.X, target.Y), 100, 20 * dampingRatio, 0.02f);
+        SpringDamper.StepDampingRatio(ref p, ref v, target, 10, dampingRatio, 0.02f);
+        for (int i = 0; i < 3; i++)
+        {
+            float x = new Vector3(1, 2, -3)[i], speed = new Vector3(-2, 0, 4)[i];
+            SpringDamper.StepDampingRatio(ref x, ref speed, target[i], 10, dampingRatio, 0.02f);
+            Assert.Equal(x, p[i], 5);
+            Assert.Equal(speed, v[i], 5);
+            if (i < 2)
+            {
+                Assert.Equal(x, p2[i], 5);
+                Assert.Equal(speed, v2[i], 5);
+            }
+        }
+        SpringDamper.StepCriticallyDamped(ref p, ref v, target, 0, 0.02f);
+        Assert.Equal(target, p);
+        Assert.Equal(Vector3.Zero, v);
+    }
+
+    [Theory]
     [InlineData(200f, 10f)]  // underdamped (zeta < 1)
     [InlineData(100f, 20f)]  // critically damped (zeta == 1)
     [InlineData(100f, 35f)]  // overdamped (zeta > 1)

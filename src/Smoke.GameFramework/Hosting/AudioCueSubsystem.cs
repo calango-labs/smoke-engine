@@ -7,7 +7,7 @@ public interface IAudioCueSink
 }
 
 /// <summary>Delivers fixed and variable update cues before the host clears its frame channels.</summary>
-public sealed class AudioCueSubsystem : GameSubsystem
+public sealed partial class AudioCueSubsystem : GameSubsystem
 {
     private IAudioCueSink _sink = null!;
 

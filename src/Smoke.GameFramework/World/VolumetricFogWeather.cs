@@ -91,7 +91,7 @@ public sealed record VolumetricFogProfile
 /// Draws the volumetric fog when <see cref="Visible"/>, thicker under rain, under an overcast regime and in the morning mist.
 /// Renderers without <see cref="IVolumetricFogRenderer"/> are left alone.
 /// </summary>
-public sealed class VolumetricFogSubsystem : GameSubsystem, IRenderSubsystem
+public sealed partial class VolumetricFogSubsystem : GameSubsystem, IRenderSubsystem
 {
     private readonly VolumetricFogProfile _profile;
     private IWeatherState _weather = null!;

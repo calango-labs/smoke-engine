@@ -15,7 +15,7 @@ public static class PhysicsModule
             .TryAddSubsystem(new PhysicsStepSubsystem());
 }
 
-public sealed class PhysicsStepSubsystem : GameSubsystem
+public sealed partial class PhysicsStepSubsystem : GameSubsystem
 {
     private PhysicsWorld.PhysicsStepController? _controller;
     public ulong StepCount { get; private set; }

@@ -17,7 +17,11 @@ public enum AsyncPipelineSlot
     SkinnedDepthEqual = 11,
     SkinnedDepthOnly = 12,
     SkinnedDepthMask = 13,
-    SkinnedBlend = 14
+    SkinnedBlend = 14,
+    SceneSimpleOpaque = 15,
+    SceneInstancedSimpleOpaque = 16,
+    SceneSimpleDepthEqual = 17,
+    SceneInstancedSimpleDepthEqual = 18
 }
 
 /// <summary>Compilation lifecycle state of an <see cref="AsyncPipelineSlot"/>.</summary>
@@ -45,7 +49,7 @@ public readonly record struct AsyncPipelineCompilationStats(
 /// </summary>
 public sealed class AsyncPipelineCompilationTracker
 {
-    public const int SlotCount = 15;
+    public const int SlotCount = (int)AsyncPipelineSlot.SceneInstancedSimpleDepthEqual + 1;
 
     private readonly AsyncPipelineState[] _states = new AsyncPipelineState[SlotCount];
     private int _currentGeneration;

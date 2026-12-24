@@ -314,11 +314,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             _vk!, _device, _pipelineCache, asyncCompiler, _hdrFormat, _depthFormat, _msaaSamples,
             _baseColorLayout, _shadowSetLayout, _paletteLayout, _bindlessTable.SetLayout, (uint)sizeof(SceneConstants),
             ref _pipelineLayout, out _prelimPipeline, out _prelimInstancedPipeline,
-            out _pipeline, out _instancedPipeline,
-            out _depthEqualPipeline, out _instancedDepthEqualPipeline,
-            out _depthOnlyPipeline, out _instancedDepthOnlyPipeline,
-            out _depthMaskPipeline, out _instancedDepthMaskPipeline,
-            out _blendPipeline, out _instancedBlendPipeline,
+            ref _pipelines,
             ref _shadowPipeline, ref _maskedShadowPipeline,
             ref _instancedShadowPipeline, ref _instancedMaskedShadowPipeline,
             CreateShadowPipeline, CreateSkinnedPipeline, _skyPass, _debugDrawPass, _shaderOverrideDirectory);
@@ -404,22 +400,13 @@ public sealed unsafe partial class VulkanViewportRenderer
         _msaaColorTarget.Destroy();
         VulkanShadowPipelines.Destroy(_vk!, _device, ref _prelimPipeline);
         VulkanShadowPipelines.Destroy(_vk!, _device, ref _prelimInstancedPipeline);
-        VulkanShadowPipelines.Destroy(_vk!, _device, ref _pipeline);
-        VulkanShadowPipelines.Destroy(_vk!, _device, ref _instancedPipeline);
-        VulkanShadowPipelines.Destroy(_vk!, _device, ref _depthEqualPipeline);
-        VulkanShadowPipelines.Destroy(_vk!, _device, ref _instancedDepthEqualPipeline);
-        VulkanShadowPipelines.Destroy(_vk!, _device, ref _depthOnlyPipeline);
-        VulkanShadowPipelines.Destroy(_vk!, _device, ref _instancedDepthOnlyPipeline);
-        VulkanShadowPipelines.Destroy(_vk!, _device, ref _depthMaskPipeline);
-        VulkanShadowPipelines.Destroy(_vk!, _device, ref _instancedDepthMaskPipeline);
-        VulkanShadowPipelines.Destroy(_vk!, _device, ref _blendPipeline);
-        VulkanShadowPipelines.Destroy(_vk!, _device, ref _instancedBlendPipeline);
+        DestroyScenePipelines();
         _skyPass.DestroyPipeline();
         _debugDrawPass.DestroyPipelines();
         _grassPass.DestroyPipelines();
         _overlayPass.DestroyPipeline();
         _uiMsdfPass.DestroyPipeline();
-        DestroySkinnedColorPipeline();
+        VulkanShadowPipelines.Destroy(_vk!, _device, ref _prelimSkinnedPipeline);
         foreach (var imageView in _imageViews)
             _vk!.DestroyImageView(_device, imageView, null);
         _imageViews = [];
