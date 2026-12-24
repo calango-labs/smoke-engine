@@ -1,7 +1,7 @@
-using Smoke.Core;
 using Smoke.Extensions;
 using Smoke.Graphics.Abstractions;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace Smoke.Hosting;
@@ -12,17 +12,22 @@ public readonly struct Entity
     internal GameScene Owner { get; }
     internal int Index { get; }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal Entity(GameScene owner, int index) => (Owner, Index) = (owner, index);
 
     public Vector3 Position
     {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         get => Owner.GetPosition(Index);
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         set => Owner.SetPosition(Index, value);
     }
 
     public bool Visible
     {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         get => Owner.IsVisible(Index);
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         set => Owner.SetVisible(Index, value);
     }
 }
@@ -48,7 +53,8 @@ public sealed class GameScene
         public MeshBatchHandle Handle { get; set; }
     }
 
-    private readonly Scene _scene = new();
+    private readonly List<Vector3> _loadPositions = [];
+    private Vector3[]? _positions;
     private readonly List<BatchGroup> _batches = [];
     private readonly Dictionary<MeshData, int> _defaultBatchByMesh = new(ReferenceEqualityComparer.Instance);
     private readonly List<Part> _parts = [];
@@ -64,7 +70,8 @@ public sealed class GameScene
         ArgumentOutOfRangeException.ThrowIfNotFinite(position);
         var tint = ValidateColor(color);
 
-        int index = _scene.AddEntity(visual.Mesh.Name, Matrix4x4.CreateTranslation(position));
+        int index = _loadPositions.Count;
+        _loadPositions.Add(position);
         _visible.Add(true);
         _firstPart.Add(-1);
         AddPart(index, visual, position, Vector3.Zero, tint);
@@ -140,17 +147,43 @@ public sealed class GameScene
             throw new InvalidOperationException("Modify the scene during Load.");
     }
 
-    internal Vector3 GetPosition(int index) => _scene[index].LocalTransform.Translation;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal Vector3 GetPosition(int index)
+    {
+        var positions = _positions;
+        return positions is not null ? positions[index] : _loadPositions[index];
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool IsVisible(int index) => _visible[index];
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void SetPosition(int index, Vector3 position)
     {
         ArgumentOutOfRangeException.ThrowIfNotFinite(position);
-        if (GetPosition(index) == position) return;
-        _scene.SetLocalTransform(index, Matrix4x4.CreateTranslation(position));
-        MarkDirty(index);
+        var positions = _positions;
+        if (positions is not null)
+        {
+            ref var slot = ref positions[index];
+            if (slot == position) return;
+            slot = position;
+            var queued = _queued!;
+            if (!queued[index])
+                AddDirty(queued, index);
+            return;
+        }
+        SetLoadPosition(index, position);
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void SetLoadPosition(int index, Vector3 position)
+    {
+        ref var slot = ref CollectionsMarshal.AsSpan(_loadPositions)[index];
+        if (slot == position) return;
+        slot = position;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void SetVisible(int index, bool visible)
     {
         if (_visible[index] == visible) return;
@@ -161,15 +194,26 @@ public sealed class GameScene
     public void Seal()
     {
         if (_queued is not null) return;
-        _queued = new bool[_scene.Count];
-        _dirty.EnsureCapacity(_scene.Count);
+        var count = _loadPositions.Count;
+        _positions = _loadPositions.ToArray();
+        _loadPositions.Clear();
+        _loadPositions.TrimExcess();
+        _queued = new bool[count];
+        _dirty.EnsureCapacity(count);
     }
 
     // A moving entity can own several parts across batches. Submit each part once after all catch-up steps.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void MarkDirty(int index)
     {
-        if (_queued is null || _queued[index]) return;
-        _queued[index] = true;
+        if (_queued is { } queued && !queued[index])
+            AddDirty(queued, index);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AddDirty(bool[] queued, int index)
+    {
+        queued[index] = true;
         _dirty.Add(index);
     }
 

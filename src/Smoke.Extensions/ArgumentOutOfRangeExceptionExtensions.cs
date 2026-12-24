@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 
@@ -6,13 +7,19 @@ namespace Smoke.Extensions;
 /// <summary>Argument validation for finite floating-point values, vectors, quaternions, and matrices.</summary>
 public static class ArgumentOutOfRangeExceptionExtensions
 {
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowArgumentOutOfRange(string? paramName) =>
+        throw new ArgumentOutOfRangeException(paramName);
+
     extension(ArgumentOutOfRangeException)
     {
         /// <summary>Rejects NaN and infinity.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void ThrowIfNotFinite(float value, [CallerArgumentExpression(nameof(value))] string? paramName = null)
         {
             if (!float.IsFinite(value))
-                throw new ArgumentOutOfRangeException(paramName);
+                ThrowArgumentOutOfRange(paramName);
         }
 
         /// <summary>Rejects NaN and infinity.</summary>
@@ -84,24 +91,27 @@ public static class ArgumentOutOfRangeExceptionExtensions
         }
 
         /// <summary>Rejects vectors with NaN or infinite components.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void ThrowIfNotFinite(Vector2 value, [CallerArgumentExpression(nameof(value))] string? paramName = null)
         {
             if (!value.IsAllFinite)
-                throw new ArgumentOutOfRangeException(paramName);
+                ThrowArgumentOutOfRange(paramName);
         }
 
         /// <summary>Rejects vectors with NaN or infinite components.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void ThrowIfNotFinite(Vector3 value, [CallerArgumentExpression(nameof(value))] string? paramName = null)
         {
             if (!value.IsAllFinite)
-                throw new ArgumentOutOfRangeException(paramName);
+                ThrowArgumentOutOfRange(paramName);
         }
 
         /// <summary>Rejects vectors with NaN or infinite components.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void ThrowIfNotFinite(Vector4 value, [CallerArgumentExpression(nameof(value))] string? paramName = null)
         {
             if (!value.IsAllFinite)
-                throw new ArgumentOutOfRangeException(paramName);
+                ThrowArgumentOutOfRange(paramName);
         }
 
         /// <summary>Rejects quaternions with NaN or infinite components.</summary>

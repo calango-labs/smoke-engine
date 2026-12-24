@@ -706,12 +706,39 @@ public sealed partial class PhysicsWorld : IPhysicsReadView, IDisposable
             throw new ArgumentException("Output spans must be at least as large as rays.");
 
         var totalHits = 0;
+        var hasBodies = _bodyIds.Count > 0;
         for (var i = 0; i < rays.Length; i++)
         {
             ref readonly var ray = ref rays[i];
-            if (Raycast(ray.Origin, ray.Direction, ray.MaxDistance, ray.LayerMask, out var hit))
+            var origin = ray.Origin;
+            var direction = ray.Direction;
+            var maxDistance = ray.MaxDistance;
+            ValidateFinite(origin, nameof(origin));
+            ValidateFinite(direction, nameof(direction));
+            if (direction == Vector3.Zero)
+                throw new ArgumentException("Ray direction must be nonzero.", nameof(direction));
+            ArgumentOutOfRangeException.ThrowIfNotFinitePositive(maxDistance);
+
+            var unitDirection = NormalizeRayDirection(direction);
+            var closest = new BatchClosestRayHit
             {
-                hits[i] = hit;
+                World = this,
+                Mask = ray.LayerMask
+            };
+            _simulation.RayCast(origin, unitDirection, maxDistance, _pool, ref closest);
+            if (closest.Found)
+            {
+                var collidable = closest.Collidable;
+                var isCharacter = collidable.Mobility == CollidableMobility.Kinematic;
+                PhysicsBodyId? body = hasBodies && collidable.Mobility == CollidableMobility.Dynamic
+                    ? _bodyIds[collidable.BodyHandle]
+                    : null;
+                hits[i] = new PhysicsRayHit(closest.Distance, origin + unitDirection * closest.Distance, closest.Normal, body)
+                {
+                    Layer = GetFilter(collidable).Layer,
+                    IsCharacter = isCharacter,
+                    Character = isCharacter ? _characterContacts[collidable.BodyHandle].Controller : null
+                };
                 hitMask[i] = true;
                 totalHits++;
             }
@@ -758,9 +785,7 @@ public sealed partial class PhysicsWorld : IPhysicsReadView, IDisposable
             throw new ArgumentException("Ray direction must be nonzero.", nameof(direction));
         ArgumentOutOfRangeException.ThrowIfNotFinitePositive(maxDistance);
 
-        var length = Math.Sqrt((double)direction.X * direction.X + (double)direction.Y * direction.Y +
-                               (double)direction.Z * direction.Z);
-        var unitDirection = new Vector3((float)(direction.X / length), (float)(direction.Y / length), (float)(direction.Z / length));
+        var unitDirection = NormalizeRayDirection(direction);
         var closest = new ClosestRayHit
         {
             World = this,
@@ -947,6 +972,7 @@ public sealed partial class PhysicsWorld : IPhysicsReadView, IDisposable
             _hasStaticFilter[idx] = false;
     }
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     internal CollisionFilter GetFilter(CollidableReference collidable)
     {
         if (collidable.Mobility == CollidableMobility.Static)
@@ -1094,10 +1120,52 @@ public sealed partial class PhysicsWorld : IPhysicsReadView, IDisposable
             throw new ArgumentException("Size and mass must produce finite, positive inertia.", paramName);
     }
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static Vector3 NormalizeRayDirection(Vector3 direction)
+    {
+        var lenSq = direction.LengthSquared();
+        if (lenSq >= 1e-20f && lenSq <= 1e20f)
+            return direction * (1f / MathF.Sqrt(lenSq));
+        var length = Math.Sqrt((double)direction.X * direction.X + (double)direction.Y * direction.Y +
+                               (double)direction.Z * direction.Z);
+        return new Vector3((float)(direction.X / length), (float)(direction.Y / length), (float)(direction.Z / length));
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     private static void ValidateFinite(Vector3 value, string parameterName)
     {
-        if (!float.IsFinite(value.X) || !float.IsFinite(value.Y) || !float.IsFinite(value.Z))
+        if (!value.IsAllFinite)
             throw new ArgumentException("Vector components must be finite.", parameterName);
+    }
+
+    private struct BatchClosestRayHit : IRayHitHandler
+    {
+        public PhysicsWorld World;
+        public CollisionLayer Mask;
+        public bool Found;
+        public float Distance;
+        public Vector3 Normal;
+        public CollidableReference Collidable;
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        public readonly bool AllowTest(CollidableReference collidable) =>
+            (World.GetFilter(collidable).Layer & Mask) != 0;
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        public readonly bool AllowTest(CollidableReference collidable, int childIndex) => AllowTest(collidable);
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        public void OnRayHit(in RayData ray, ref float maximumT, float t, Vector3 normal,
+            CollidableReference collidable, int childIndex)
+        {
+            if (Found && t >= Distance)
+                return;
+
+            Found = true;
+            Distance = maximumT = t;
+            Normal = normal;
+            Collidable = collidable;
+        }
     }
 
     private readonly record struct PreviousBodyOverlap(TriggerOverlapEvent Overlap, bool AsleepAtStart);

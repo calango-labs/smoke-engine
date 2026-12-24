@@ -49,7 +49,7 @@ $viewport = 'src/Smoke.Graphics.Vulkan/Shaders'
 # Source, output, defines. Same list and order as tools/compile-shaders.sh.
 $shaders = @(
     @("$viewport/viewport.vert", "$viewport/viewport.vert.spv", @()),
-    @("$viewport/viewport.frag", "$viewport/viewport.frag.spv", @()),
+    @("$viewport/viewport.frag", "$viewport/viewport.frag.spv", @("-O")),
     @("$viewport/viewport.frag", "$viewport/viewport.simple.frag.spv", @("-O", "-DSMOKE_LEAN_OPAQUE=1")),
     @("$viewport/viewport.prelim.frag", "$viewport/viewport.prelim.frag.spv", @()),
     @("$viewport/viewport.depth.mask.frag", "$viewport/viewport.depth.mask.frag.spv", @()),

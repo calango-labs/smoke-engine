@@ -155,6 +155,11 @@ layout(std430, set = 1, binding = 14) readonly buffer WaterRippleBuffer {
 layout(set = 1, binding = 12) uniform sampler2D reflectionHistory[2];
 layout(set = 1, binding = 13) uniform sampler2D opaqueScene[2];
 
+struct GpuPointLight {
+    vec4 posRangeSq;
+    vec4 colorInvRangeSq;
+};
+
 struct GpuLocalLight {
     vec4 posRange;
     vec4 colorInner;
@@ -167,6 +172,7 @@ struct GpuLocalLight {
 layout(std430, set = 1, binding = 2) readonly buffer LocalLightBuffer {
     mat4 spotShadowMatrices[8];
     vec4 spotShadowAtlasRects[8];
+    GpuPointLight pointLights[256];
     GpuLocalLight lights[256];
 } localLightData;
 
@@ -174,7 +180,7 @@ layout(std430, set = 1, binding = 3) readonly buffer ClusterGridBuffer {
     mat4 viewMatrix;
     vec4 depthParams;
     uvec4 gridInfo;
-    uvec4 cells[3456];
+    uvec2 cells[3456];
     uint indices[65536];
 } clusterGrid;
 
@@ -864,88 +870,163 @@ void main() {
     float rainGlint = 0.0;
     int localCount = min(int(shadow.localLightCount.x + 0.5), 256);
     if (localCount > 0) {
-        uvec2 lightRange = localLightRange(worldPosition, uint(localCount));
-        for (uint ci = 0u; ci < lightRange.y; ci++) {
-            uint lightIndex = localLightIndex(lightRange.x, ci);
-            GpuLocalLight light = localLightData.lights[lightIndex];
-            vec3 toLight = light.posRange.xyz - surfacePosition;
-            float range = light.posRange.w;
-            float dist2 = dot(toLight, toLight);
-            if (dist2 <= 1e-6 || dist2 >= range * range)
-                continue;
-            float dist = sqrt(dist2);
-            vec3 lDir = toLight / dist;
-            float ratio = dist / range;
-            float ratio2 = ratio * ratio;
-            float window = clamp(1.0 - ratio2 * ratio2, 0.0, 1.0);
-            float beamProfile = light.shadowMeta.y;
-            float attenuation = beamProfile >= 1.5
-                ? (window * window) / ((dist * 0.38 + 4.2) * (dist * 0.38 + 4.2))
-                : (window * window) / (dist2 + 0.35);
-            if (beamProfile < 0.5) {
-                float outerCos = light.dirOuter.w;
-                if (outerCos > -0.99) {
-                    float innerCos = light.colorInner.w;
-                    float spotDot = dot(-lDir, light.dirOuter.xyz);
-                    attenuation *= smoothstep(outerCos, innerCos, spotDot);
-                }
-            } else {
-                vec3 lightToFrag = -lDir;
-                float vz = dot(lightToFrag, light.dirOuter.xyz);
-                if (vz <= 1e-4) {
-                    attenuation = 0.0;
+        bool clustered = localLightsClustered();
+        uvec2 lightRange = clustered ? localLightClusterRange(worldPosition) : uvec2(0u, uint(localCount));
+        if (lightRange.y > 0u) {
+            bool localGgx = specularEnabled && shadow.skyAmbient.w > 0.5;
+            vec3 diffuseScale = baseColor * ((specularEnabled ? (1.0 - metallic) : 1.0) * 0.78);
+            if (localLightsAllSimplePoints() && shaderPreset != 5) {
+                if (!localGgx) {
+                    vec3 pointAccum = vec3(0.0);
+                    for (uint ci = 0u; ci < lightRange.y; ci++) {
+                        uint lightIndex = clustered ? clusterGrid.indices[lightRange.x + ci] : ci;
+                        vec4 posRangeSq = localLightData.pointLights[lightIndex].posRangeSq;
+                        vec3 toLight = posRangeSq.xyz - surfacePosition;
+                        float dist2 = dot(toLight, toLight);
+                        if (dist2 <= 1e-6 || dist2 >= posRangeSq.w)
+                            continue;
+                        float nDotToLight = dot(normal, toLight);
+                        if (nDotToLight <= 0.0)
+                            continue;
+                        vec4 colorInvRangeSq = localLightData.pointLights[lightIndex].colorInvRangeSq;
+                        float invDist = inversesqrt(dist2);
+                        float nDotL = nDotToLight * invDist;
+                        float ratio2 = dist2 * colorInvRangeSq.w;
+                        float window = 1.0 - ratio2 * ratio2;
+                        float attenuation = (window * window) / (dist2 + 0.35);
+                        pointAccum += colorInvRangeSq.rgb * (attenuation * nDotL);
+                    }
+                    shaded += diffuseScale * pointAccum;
                 } else {
-                    float vx = dot(lightToFrag, light.spotRight.xyz) / vz;
-                    float vy = dot(lightToFrag, light.spotUp.xyz) / vz;
-                    float tanInnerX = max(light.colorInner.w, 1e-4);
-                    float tanOuterX = max(light.dirOuter.w, tanInnerX + 1e-4);
-                    float tanInnerY = max(light.shadowMeta.z, 1e-4);
-                    float tanOuterY = max(light.shadowMeta.w, tanInnerY + 1e-4);
-                    if (beamProfile >= 1.5) {
-                        float vertScaleOut = vy >= 0.0 ? min(tanOuterY, 0.16) : tanOuterY;
-                        float vertScaleIn = vy >= 0.0 ? min(tanInnerY, 0.06) : tanInnerY;
-                        float dOut = length(vec2(vx / tanOuterX, vy / vertScaleOut));
-                        float dIn = length(vec2(vx / tanInnerX, vy / vertScaleIn));
-                        float innerRatio = clamp(dOut / max(dIn, 1e-6), 0.0, 0.999);
-                        float angular = 1.0 - smoothstep(innerRatio, 1.0, dOut);
-                        // Automotive low-beam: crisp horizon cutoff above optical axis, gentle foreground spill taper below.
-                        float horizonCutoff = 1.0 - smoothstep(-0.015, 0.075, vy);
-                        float nearSpillTaper = mix(0.26, 1.0, smoothstep(-tanOuterY * 0.85, -0.05, vy));
-                        angular *= mix(0.14, 1.0, horizonCutoff) * nearSpillTaper;
-                        attenuation *= angular;
-                    } else {
-                        float dOut = length(vec2(vx / tanOuterX, vy / tanOuterY));
-                        float dIn = length(vec2(vx / tanInnerX, vy / tanInnerY));
-                        float innerRatio = clamp(dOut / max(dIn, 1e-6), 0.0, 0.999);
-                        float angular = 1.0 - smoothstep(innerRatio, 1.0, dOut);
-                        attenuation *= angular;
+                    float localNDotV = max(dot(normal, viewDirection), 1e-4);
+                    float localAlpha = roughness * roughness;
+                    float localAlpha2 = localAlpha * localAlpha;
+                    float localK = (roughness + 1.0) * (roughness + 1.0) * 0.125;
+                    float localG1V = localNDotV / (localNDotV * (1.0 - localK) + localK);
+                    for (uint ci = 0u; ci < lightRange.y; ci++) {
+                        uint lightIndex = clustered ? clusterGrid.indices[lightRange.x + ci] : ci;
+                        vec4 posRangeSq = localLightData.pointLights[lightIndex].posRangeSq;
+                        vec3 toLight = posRangeSq.xyz - surfacePosition;
+                        float dist2 = dot(toLight, toLight);
+                        if (dist2 <= 1e-6 || dist2 >= posRangeSq.w)
+                            continue;
+                        float nDotToLight = dot(normal, toLight);
+                        if (nDotToLight <= 0.0)
+                            continue;
+                        vec4 colorInvRangeSq = localLightData.pointLights[lightIndex].colorInvRangeSq;
+                        float invDist = inversesqrt(dist2);
+                        vec3 lDir = toLight * invDist;
+                        float nDotL = nDotToLight * invDist;
+                        float ratio2 = dist2 * colorInvRangeSq.w;
+                        float window = 1.0 - ratio2 * ratio2;
+                        float attenuation = (window * window) / (dist2 + 0.35);
+                        vec3 incident = colorInvRangeSq.rgb * attenuation;
+                        shaded += evaluateGgxDirectPrecomputed(
+                            normal, viewDirection, lDir, nDotL, localNDotV,
+                            localAlpha2, localK, localG1V, diffuseScale, f0) * incident;
                     }
                 }
+            } else {
+                float localNDotV = localGgx ? max(dot(normal, viewDirection), 1e-4) : 1.0;
+                float localAlpha = roughness * roughness;
+                float localAlpha2 = localAlpha * localAlpha;
+                float localK = (roughness + 1.0) * (roughness + 1.0) * 0.125;
+                float localG1V = localNDotV / (localNDotV * (1.0 - localK) + localK);
+                for (uint ci = 0u; ci < lightRange.y; ci++) {
+                    uint lightIndex = clustered ? clusterGrid.indices[lightRange.x + ci] : ci;
+                    vec4 posRange = localLightData.lights[lightIndex].posRange;
+                    vec3 toLight = posRange.xyz - surfacePosition;
+                    float rangeSq = posRange.w * posRange.w;
+                    float dist2 = dot(toLight, toLight);
+                    if (dist2 <= 1e-6 || dist2 >= rangeSq)
+                        continue;
+                    float nDotToLight = dot(normal, toLight);
+                    if (nDotToLight <= 0.0 && shaderPreset != 5)
+                        continue;
+                    float invDist = inversesqrt(dist2);
+                    vec3 lDir = toLight * invDist;
+                    float ratio2 = dist2 / rangeSq;
+                    float window = clamp(1.0 - ratio2 * ratio2, 0.0, 1.0);
+                    vec4 shadowMeta = localLightData.lights[lightIndex].shadowMeta;
+                    float beamProfile = shadowMeta.y;
+                    float attenuation;
+                    if (beamProfile >= 1.5) {
+                        float dist = dist2 * invDist;
+                        float d = dist * 0.38 + 4.2;
+                        attenuation = (window * window) / (d * d);
+                    } else {
+                        attenuation = (window * window) / (dist2 + 0.35);
+                    }
+                    vec4 colorInner = localLightData.lights[lightIndex].colorInner;
+                    vec4 dirOuter = localLightData.lights[lightIndex].dirOuter;
+                    if (beamProfile < 0.5) {
+                        float outerCos = dirOuter.w;
+                        if (outerCos > -0.99) {
+                            float innerCos = colorInner.w;
+                            float spotDot = dot(-lDir, dirOuter.xyz);
+                            attenuation *= smoothstep(outerCos, innerCos, spotDot);
+                        }
+                    } else {
+                        vec3 lightToFrag = -lDir;
+                        float vz = dot(lightToFrag, dirOuter.xyz);
+                        if (vz <= 1e-4) {
+                            attenuation = 0.0;
+                        } else {
+                            vec3 spotRight = localLightData.lights[lightIndex].spotRight.xyz;
+                            vec3 spotUp = localLightData.lights[lightIndex].spotUp.xyz;
+                            float vx = dot(lightToFrag, spotRight) / vz;
+                            float vy = dot(lightToFrag, spotUp) / vz;
+                            float tanInnerX = max(colorInner.w, 1e-4);
+                            float tanOuterX = max(dirOuter.w, tanInnerX + 1e-4);
+                            float tanInnerY = max(shadowMeta.z, 1e-4);
+                            float tanOuterY = max(shadowMeta.w, tanInnerY + 1e-4);
+                            if (beamProfile >= 1.5) {
+                                float vertScaleOut = vy >= 0.0 ? min(tanOuterY, 0.16) : tanOuterY;
+                                float vertScaleIn = vy >= 0.0 ? min(tanInnerY, 0.06) : tanInnerY;
+                                float dOut = length(vec2(vx / tanOuterX, vy / vertScaleOut));
+                                float dIn = length(vec2(vx / tanInnerX, vy / vertScaleIn));
+                                float innerRatio = clamp(dOut / max(dIn, 1e-6), 0.0, 0.999);
+                                float angular = 1.0 - smoothstep(innerRatio, 1.0, dOut);
+                                // Automotive low-beam: crisp horizon cutoff above optical axis, gentle foreground spill taper below.
+                                float horizonCutoff = 1.0 - smoothstep(-0.015, 0.075, vy);
+                                float nearSpillTaper = mix(0.26, 1.0, smoothstep(-tanOuterY * 0.85, -0.05, vy));
+                                angular *= mix(0.14, 1.0, horizonCutoff) * nearSpillTaper;
+                                attenuation *= angular;
+                            } else {
+                                float dOut = length(vec2(vx / tanOuterX, vy / tanOuterY));
+                                float dIn = length(vec2(vx / tanInnerX, vy / tanInnerY));
+                                float innerRatio = clamp(dOut / max(dIn, 1e-6), 0.0, 0.999);
+                                float angular = 1.0 - smoothstep(innerRatio, 1.0, dOut);
+                                attenuation *= angular;
+                            }
+                        }
+                    }
+                    if (attenuation <= 1e-4)
+                        continue;
+                    if (shadowMeta.x >= -0.5) {
+                        int spotSlot = clamp(int(shadowMeta.x + 0.5), 0, 7);
+                        attenuation *= sampleLocalSpotShadow(spotSlot, surfacePosition, geomNormal);
+                        if (attenuation <= 1e-4)
+                            continue;
+                    }
+                    vec3 incident = colorInner.rgb * attenuation;
+                    if (shaderPreset == 5) {
+                        // Droplets transmit and scatter light. The billboard normal describes its orientation to the camera only.
+                        float forwardScatter = pow(max(dot(viewDirection, -lDir), 0.0), 3.0);
+                        float incidentLuma = dot(incident, vec3(0.2126, 0.7152, 0.0722));
+                        float scatter = (1.15 + 1.2 * forwardScatter) / (1.0 + 0.25 * incidentLuma);
+                        shaded += mix(baseColor, vec3(1.0), 0.60) * incident * scatter;
+                        rainGlint += incidentLuma;
+                        continue;
+                    }
+                    float nDotL = nDotToLight * invDist;
+                    vec3 localTerm = localGgx
+                        ? evaluateGgxDirectPrecomputed(normal, viewDirection, lDir, nDotL, localNDotV,
+                            localAlpha2, localK, localG1V, diffuseScale, f0)
+                        : diffuseScale * nDotL;
+                    shaded += localTerm * incident;
+                }
             }
-            if (attenuation <= 1e-4)
-                continue;
-            if (light.shadowMeta.x >= -0.5) {
-                int spotSlot = clamp(int(light.shadowMeta.x + 0.5), 0, 7);
-                attenuation *= sampleLocalSpotShadow(spotSlot, surfacePosition, geomNormal);
-                if (attenuation <= 1e-4)
-                    continue;
-            }
-            vec3 incident = light.colorInner.rgb * attenuation;
-            if (shaderPreset == 5) {
-                // Droplets transmit and scatter light. The billboard normal describes its orientation to the camera only.
-                float forwardScatter = pow(max(dot(viewDirection, -lDir), 0.0), 3.0);
-                float incidentLuma = dot(incident, vec3(0.2126, 0.7152, 0.0722));
-                float scatter = (1.15 + 1.2 * forwardScatter) / (1.0 + 0.25 * incidentLuma);
-                shaded += mix(baseColor, vec3(1.0), 0.60) * incident * scatter;
-                rainGlint += incidentLuma;
-                continue;
-            }
-            vec3 localTerm = !specularEnabled
-                ? baseColor * max(dot(normal, lDir), 0.0) * 0.78
-                : shadow.skyAmbient.w > 0.5
-                ? evaluateGgxDirect(normal, viewDirection, lDir, baseColor, metallic, roughness, f0)
-                : baseColor * max(dot(normal, lDir), 0.0) * (1.0 - metallic) * 0.78;
-            shaded += localTerm * incident;
         }
     }
     if (shadow.fogDistances.w > 0.5) {

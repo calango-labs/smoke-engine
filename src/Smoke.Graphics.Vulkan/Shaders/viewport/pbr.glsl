@@ -14,11 +14,31 @@ float geometrySmithGgx(float nDotV, float nDotL, float roughness) {
 }
 
 vec3 fresnelSchlick(float cosTheta, vec3 f0) {
-    return f0 + (1.0 - f0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
+    float x = clamp(1.0 - cosTheta, 0.0, 1.0);
+    float x2 = x * x;
+    return f0 + (1.0 - f0) * (x2 * x2 * x);
 }
 
 vec3 fresnelSchlickRoughness(float cosTheta, vec3 f0, float roughness) {
-    return f0 + (max(vec3(1.0 - roughness), f0) - f0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
+    float x = clamp(1.0 - cosTheta, 0.0, 1.0);
+    float x2 = x * x;
+    return f0 + (max(vec3(1.0 - roughness), f0) - f0) * (x2 * x2 * x);
+}
+
+vec3 evaluateGgxDirectPrecomputed(
+    vec3 normal, vec3 viewDir, vec3 lightDir, float nDotL, float nDotV,
+    float alpha2, float k, float g1V, vec3 diffuseScale, vec3 f0) {
+    vec3 halfDir = normalize(lightDir + viewDir);
+    float nDotH = max(dot(normal, halfDir), 0.0);
+    float vDotH = max(dot(viewDir, halfDir), 0.0);
+
+    float denom = nDotH * nDotH * (alpha2 - 1.0) + 1.0;
+    float d = alpha2 / max(3.14159265 * denom * denom, 1e-6);
+    float g1L = nDotL / (nDotL * (1.0 - k) + k);
+    vec3 f = fresnelSchlick(vDotH, f0);
+    vec3 specular = (d * g1V * g1L * f) / max(4.0 * nDotV * nDotL, 1e-4);
+    vec3 diffuse = (vec3(1.0) - f) * diffuseScale;
+    return (diffuse + specular * 0.85) * nDotL;
 }
 
 vec3 evaluateGgxDirect(vec3 normal, vec3 viewDir, vec3 lightDir, vec3 baseColor, float metallic, float roughness, vec3 f0) {

@@ -247,4 +247,29 @@ public sealed class GameSceneTests
         Assert.Equal(0, allocated);
         Assert.Equal(240, renderer.Updates.Count);
     }
+
+    [Fact]
+    public void SealedSceneRejectsNonFinitePositionsAndSkipsIdempotentUpdates()
+    {
+        var scene = new GameScene();
+        var renderer = new RecordingRenderer();
+        var entity = scene.Add(Primitives.Cube(), new(1, 2, 3));
+        scene.Initialize(renderer);
+
+        // Idempotent write must not submit a redundant instance update.
+        entity.Position = new(1, 2, 3);
+        scene.Draw(renderer);
+        Assert.Empty(renderer.Updates);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => entity.Position = new(float.NaN, 0, 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => entity.Position = new(0, float.PositiveInfinity, 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => entity.Position = new(0, 0, float.NegativeInfinity));
+        Assert.Equal(new Vector3(1, 2, 3), entity.Position);
+
+        entity.Position = new(4, 5, 6);
+        entity.Position = new(7, 8, 9);
+        scene.Draw(renderer);
+        var single = Assert.Single(renderer.Updates);
+        Assert.Equal(new Vector3(7, 8, 9), single.Instance.Position);
+    }
 }

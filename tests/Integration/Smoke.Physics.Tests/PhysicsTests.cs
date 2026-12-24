@@ -62,6 +62,54 @@ public sealed class PhysicsTests
     public void RaycastsReturnClosestHit() => PhysicsCases.ValidatePhysicsRaycasts();
 
     [Fact]
+    public void RaycastBatchMatchesSingleRaycastAndAllocatesZeroBytes()
+    {
+        using var world = new PhysicsWorld(Vector3.Zero, workerThreadCount: 1);
+        world.AddStaticBox(new(4, 4, 4), new(0, 0, -10));
+        world.AddStaticBox(new(2, 2, 2), new(0, 0, -4), Quaternion.CreateFromAxisAngle(Vector3.UnitY, 0.6f));
+        world.AddStaticBoxTrigger(new(10, 10, 10), new(0, 0, -2));
+
+        using var stepper = world.AcquireStepController();
+        stepper.Step(1f / 60f);
+
+        PhysicsWorld.RayInput[] rays =
+        [
+            new(new(0, 0, 5), new(0, 0, -1), 50f, CollisionLayer.WorldStatic), // hits rotated near box
+            new(new(0, 0, 5), new(0, 0, -3), 50f, CollisionLayer.WorldStatic), // unnormalized direction
+            new(new(0, 0, -10), new(1, 0, 0), 20f, CollisionLayer.WorldStatic), // starts inside far box
+            new(new(10, 0, 5), new(0, 0, -1), 50f, CollisionLayer.WorldStatic), // parallel miss
+            new(new(0, 0, 5), new(0, 0, -1), 50f, CollisionLayer.Trigger), // trigger only
+            new(new(0, 0, 5), new(0, 0, -1), 50f, CollisionLayer.WorldDynamic) // layer miss
+        ];
+        var hits = new PhysicsRayHit[rays.Length];
+        var mask = new bool[rays.Length];
+
+        var batchCount = world.RaycastBatch(rays, hits, mask);
+        var expectedCount = 0;
+        for (int i = 0; i < rays.Length; i++)
+        {
+            var expectedHit = world.Raycast(rays[i].Origin, rays[i].Direction, rays[i].MaxDistance, rays[i].LayerMask, out var single);
+            Assert.Equal(expectedHit, mask[i]);
+            if (expectedHit)
+            {
+                expectedCount++;
+                Assert.Equal(single.Distance, hits[i].Distance, 4);
+                Assert.Equal(single.Layer, hits[i].Layer);
+                Assert.True(Vector3.Distance(single.Position, hits[i].Position) < 1e-4f);
+                Assert.True(Vector3.Distance(single.Normal, hits[i].Normal) < 1e-4f);
+            }
+        }
+        Assert.Equal(expectedCount, batchCount);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        world.RaycastBatch(rays, hits, mask);
+        Assert.Equal(0L, GC.GetAllocatedBytesForCurrentThread() - before);
+
+        Assert.Throws<ArgumentException>(() =>
+            world.RaycastBatch([new(Vector3.Zero, Vector3.Zero, 10f, CollisionLayer.All)], hits, mask));
+    }
+
+    [Fact]
     public void SphereSweepRespectsClearanceAndIgnoresTriggersAndCharacterProxies()
     {
         using var world = new PhysicsWorld(Vector3.Zero);

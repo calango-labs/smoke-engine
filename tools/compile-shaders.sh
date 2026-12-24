@@ -41,7 +41,6 @@ validate() {
 echo "Shader compiler: $compiler"
 shaders=(
     src/Smoke.Graphics.Vulkan/Shaders/viewport.vert
-    src/Smoke.Graphics.Vulkan/Shaders/viewport.frag
     src/Smoke.Graphics.Vulkan/Shaders/viewport.prelim.frag
     src/Smoke.Graphics.Vulkan/Shaders/viewport.depth.mask.frag
     src/Smoke.Graphics.Vulkan/Shaders/sky.vert
@@ -55,6 +54,8 @@ for source in "${shaders[@]}"; do
 done
 
 viewport_dir=src/Smoke.Graphics.Vulkan/Shaders
+compile -O "$viewport_dir/viewport.frag" -o "$viewport_dir/viewport.frag.spv"
+validate "$viewport_dir/viewport.frag.spv"
 compile -O -DSMOKE_LEAN_OPAQUE=1 "$viewport_dir/viewport.frag" -o "$viewport_dir/viewport.simple.frag.spv"
 validate "$viewport_dir/viewport.simple.frag.spv"
 compile -DGPU_INSTANCING "$viewport_dir/viewport.vert" -o "$viewport_dir/viewport.instanced.vert.spv"

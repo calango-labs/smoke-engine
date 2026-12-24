@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.InteropServices;
 
 namespace Smoke.Core;
 
@@ -26,18 +27,20 @@ public sealed class Scene
 
     public void SetLocalTransform(int entityIndex, Matrix4x4 localTransform)
     {
-        _entities[entityIndex] = _entities[entityIndex] with { LocalTransform = localTransform };
+        ref var entity = ref CollectionsMarshal.AsSpan(_entities)[entityIndex];
+        entity = entity with { LocalTransform = localTransform };
     }
 
     /// <summary>Writes one world transform per entity, in entity index order.</summary>
     public void CopyWorldTransforms(Span<Matrix4x4> destination)
     {
-        if (destination.Length < _entities.Count)
+        var entities = CollectionsMarshal.AsSpan(_entities);
+        if (destination.Length < entities.Length)
             throw new ArgumentException("The destination must hold one transform per entity.", nameof(destination));
 
-        for (var index = 0; index < _entities.Count; index++)
+        for (var index = 0; index < entities.Length; index++)
         {
-            var entity = _entities[index];
+            ref readonly var entity = ref entities[index];
             destination[index] = entity.ParentIndex is int parentIndex
                 ? entity.LocalTransform * destination[parentIndex]
                 : entity.LocalTransform;

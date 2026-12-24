@@ -20,6 +20,9 @@ public sealed class ClusteredLightGrid
     private readonly uint[] _cellOffsets = new uint[ClusterCount];
     private readonly uint[] _cellCounts = new uint[ClusterCount];
     private readonly uint[] _lightIndices = new uint[MaxClusterLightIndices];
+    private readonly float[] _sliceDepths = new float[SlicesZ + 1];
+    private readonly float[] _tileSlopesX = new float[TilesX + 1];
+    private readonly float[] _tileSlopesY = new float[TilesY + 1];
 
     public int ActiveLightCount { get; private set; }
     public int TotalIndexEntries { get; private set; }
@@ -55,8 +58,6 @@ public sealed class ClusteredLightGrid
         var logFactor = SlicesZ / MathF.Log(depthRatio);
         LogSliceFactor = logFactor;
 
-        Array.Clear(_masks);
-
         var lightCount = Math.Min(lights.Length, MaxLights);
         ActiveLightCount = lightCount;
 
@@ -68,9 +69,36 @@ public sealed class ClusteredLightGrid
             return;
         }
 
+        var activeWords = (lightCount + 63) >> 6;
+        if (activeWords == MaskWordsPerCluster)
+        {
+            Array.Clear(_masks);
+        }
+        else
+        {
+            for (var cluster = 0; cluster < ClusterCount; cluster++)
+            {
+                var baseMask = cluster * MaskWordsPerCluster;
+                for (var w = 0; w < activeWords; w++)
+                    _masks[baseMask + w] = 0UL;
+            }
+        }
+
         var tanHalfFovY = 1f / focalLength;
         var tanHalfFovX = aspect * tanHalfFovY;
         var invLogFactor = 1f / logFactor;
+        var invNearPlane = 1f / nearPlane;
+
+        _sliceDepths[0] = 0f;
+        for (var sz = 1; sz <= SlicesZ; sz++)
+            _sliceDepths[sz] = nearPlane * MathF.Exp(sz * invLogFactor);
+
+        const float invTilesX = 1f / TilesX;
+        const float invTilesY = 1f / TilesY;
+        for (var tx = 0; tx <= TilesX; tx++)
+            _tileSlopesX[tx] = ((tx * invTilesX) * 2f - 1f) * tanHalfFovX;
+        for (var ty = 0; ty <= TilesY; ty++)
+            _tileSlopesY[ty] = -((ty * invTilesY) * 2f - 1f) * tanHalfFovY;
 
         for (var lightIdx = 0; lightIdx < lightCount; lightIdx++)
         {
@@ -90,8 +118,8 @@ public sealed class ClusteredLightGrid
             var zMaxClamped = Math.Clamp(depth + radius, nearPlane, clampedFar);
             var szMin = depth - radius <= nearPlane
                 ? 0
-                : Math.Clamp((int)MathF.Floor(MathF.Log(zMinClamped / nearPlane) * logFactor), 0, SlicesZ - 1);
-            var szMax = Math.Clamp((int)MathF.Floor(MathF.Log(zMaxClamped / nearPlane) * logFactor), 0, SlicesZ - 1);
+                : Math.Clamp((int)MathF.Floor(MathF.Log(zMinClamped * invNearPlane) * logFactor), 0, SlicesZ - 1);
+            var szMax = Math.Clamp((int)MathF.Floor(MathF.Log(zMaxClamped * invNearPlane) * logFactor), 0, SlicesZ - 1);
 
             int txMin = 0, txMax = TilesX - 1;
             int tyMin = 0, tyMax = TilesY - 1;
@@ -100,21 +128,16 @@ public sealed class ClusteredLightGrid
             var minSafeDepth = depth - radius;
             if (minSafeDepth > nearPlane * 0.5f)
             {
-                var ndcMinX = (viewPos.X - radius) / (minSafeDepth * tanHalfFovX);
-                var ndcMaxX = (viewPos.X + radius) / (minSafeDepth * tanHalfFovX);
-                // Check wider span using nearest depth for outward edge too in case center is outside frustum:
-                var ndcMinXFar = (viewPos.X - radius) / ((depth + radius) * tanHalfFovX);
-                var ndcMaxXFar = (viewPos.X + radius) / ((depth + radius) * tanHalfFovX);
-                var minX = MathF.Min(ndcMinX, ndcMinXFar);
-                var maxX = MathF.Max(ndcMaxX, ndcMaxXFar);
+                var invMinDepthX = 1f / (minSafeDepth * tanHalfFovX);
+                var invMaxDepthX = 1f / ((depth + radius) * tanHalfFovX);
+                var minX = MathF.Min((viewPos.X - radius) * invMinDepthX, (viewPos.X - radius) * invMaxDepthX);
+                var maxX = MathF.Max((viewPos.X + radius) * invMinDepthX, (viewPos.X + radius) * invMaxDepthX);
 
                 // Vulkan clip space flips +Y down, so ndcY = -viewY / (depth * tanHalfFovY).
-                var ndcMinY = -(viewPos.Y + radius) / (minSafeDepth * tanHalfFovY);
-                var ndcMaxY = -(viewPos.Y - radius) / (minSafeDepth * tanHalfFovY);
-                var ndcMinYFar = -(viewPos.Y + radius) / ((depth + radius) * tanHalfFovY);
-                var ndcMaxYFar = -(viewPos.Y - radius) / ((depth + radius) * tanHalfFovY);
-                var minY = MathF.Min(ndcMinY, ndcMinYFar);
-                var maxY = MathF.Max(ndcMaxY, ndcMaxYFar);
+                var invMinDepthY = 1f / (minSafeDepth * tanHalfFovY);
+                var invMaxDepthY = 1f / ((depth + radius) * tanHalfFovY);
+                var minY = MathF.Min(-(viewPos.Y + radius) * invMinDepthY, -(viewPos.Y + radius) * invMaxDepthY);
+                var maxY = MathF.Max(-(viewPos.Y - radius) * invMinDepthY, -(viewPos.Y - radius) * invMaxDepthY);
 
                 if (maxX < -1f || minX > 1f || maxY < -1f || minY > 1f)
                     continue;
@@ -131,29 +154,32 @@ public sealed class ClusteredLightGrid
 
             for (var sz = szMin; sz <= szMax; sz++)
             {
-                var z0 = sz == 0 ? 0f : nearPlane * MathF.Exp(sz * invLogFactor);
-                var z1 = nearPlane * MathF.Exp((sz + 1) * invLogFactor);
-                var sliceOffset = sz * (TilesX * TilesY);
+                var z0 = _sliceDepths[sz];
+                var z1 = _sliceDepths[sz + 1];
+                var dz = depth < z0 ? z0 - depth : (depth > z1 ? depth - z1 : 0f);
+                var dzSq = dz * dz;
+                if (dzSq > radiusSq)
+                    continue;
 
+                var sliceOffset = sz * (TilesX * TilesY);
                 for (var ty = tyMin; ty <= tyMax; ty++)
                 {
-                    var nyTop = -((ty / (float)TilesY) * 2f - 1f) * tanHalfFovY;
-                    var nyBot = -(((ty + 1) / (float)TilesY) * 2f - 1f) * tanHalfFovY;
+                    var nyTop = _tileSlopesY[ty];
+                    var nyBot = _tileSlopesY[ty + 1];
                     var minY = MathF.Min(nyBot * z0, nyBot * z1);
                     var maxY = MathF.Max(nyTop * z0, nyTop * z1);
 
                     // Reject entire row along Y before entering X loop.
                     var dy = viewPos.Y < minY ? minY - viewPos.Y : (viewPos.Y > maxY ? viewPos.Y - maxY : 0f);
-                    var dz = -viewPos.Z < z0 ? z0 + viewPos.Z : (-viewPos.Z > z1 ? -viewPos.Z - z1 : 0f);
-                    var dyzSq = dy * dy + dz * dz;
+                    var dyzSq = dy * dy + dzSq;
                     if (dyzSq > radiusSq)
                         continue;
 
                     var rowOffset = sliceOffset + ty * TilesX;
                     for (var tx = txMin; tx <= txMax; tx++)
                     {
-                        var nxLeft = ((tx / (float)TilesX) * 2f - 1f) * tanHalfFovX;
-                        var nxRight = (((tx + 1) / (float)TilesX) * 2f - 1f) * tanHalfFovX;
+                        var nxLeft = _tileSlopesX[tx];
+                        var nxRight = _tileSlopesX[tx + 1];
                         var minX = MathF.Min(nxLeft * z0, nxLeft * z1);
                         var maxX = MathF.Max(nxRight * z0, nxRight * z1);
 
@@ -175,7 +201,7 @@ public sealed class ClusteredLightGrid
             _cellOffsets[cluster] = (uint)cursor;
             var startCursor = cursor;
 
-            for (var w = 0; w < MaskWordsPerCluster; w++)
+            for (var w = 0; w < activeWords; w++)
             {
                 var word = _masks[baseMask + w];
                 var lightBase = (uint)(w << 6);

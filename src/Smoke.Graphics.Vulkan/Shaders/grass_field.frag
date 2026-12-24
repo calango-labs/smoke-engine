@@ -70,6 +70,11 @@ layout(std140, set = 1, binding = 1) uniform SceneUniforms {
     vec4 rainCells[12];
 } shadow;
 
+struct GpuPointLight {
+    vec4 posRangeSq;
+    vec4 colorInvRangeSq;
+};
+
 struct GpuLocalLight {
     vec4 posRange;
     vec4 colorInner;
@@ -82,6 +87,7 @@ struct GpuLocalLight {
 layout(std430, set = 1, binding = 2) readonly buffer LocalLightBuffer {
     mat4 spotShadowMatrices[8];
     vec4 spotShadowAtlasRects[8];
+    GpuPointLight pointLights[256];
     GpuLocalLight lights[256];
 } localLightData;
 
@@ -89,7 +95,7 @@ layout(std430, set = 1, binding = 3) readonly buffer ClusterGridBuffer {
     mat4 viewMatrix;
     vec4 depthParams;
     uvec4 gridInfo;
-    uvec4 cells[3456];
+    uvec2 cells[3456];
     uint indices[65536];
 } clusterGrid;
 

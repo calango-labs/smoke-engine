@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace Smoke.Extensions;
 
@@ -7,12 +8,23 @@ public static class NumericsExtensions
 {
     extension(Vector2 value)
     {
-        public bool IsAllFinite => float.IsFinite(value.X) && float.IsFinite(value.Y);
+        public bool IsAllFinite
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => float.IsFinite(value.X) && float.IsFinite(value.Y);
+        }
     }
 
     extension(Vector3 value)
     {
-        public bool IsAllFinite => float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
+        public bool IsAllFinite
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get =>
+                ((BitConverter.SingleToUInt32Bits(value.X) & 0x7F80_0000u) != 0x7F80_0000u) &&
+                ((BitConverter.SingleToUInt32Bits(value.Y) & 0x7F80_0000u) != 0x7F80_0000u) &&
+                ((BitConverter.SingleToUInt32Bits(value.Z) & 0x7F80_0000u) != 0x7F80_0000u);
+        }
     }
 
     extension(Vector4 value)
