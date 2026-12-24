@@ -224,6 +224,10 @@ public sealed unsafe partial class VulkanViewportRenderer
 
     private DirectionalLight _light = DirectionalLight.Default;
     private readonly LocalLight[] _localLights = new LocalLight[MaxLocalLights];
+    // A single lamp or a pair of headlights can be tested directly without building 3456 cells.
+    internal static Vector4 LocalLightParameters(int count, float time, bool specular) =>
+        new(count, time, count > 2 ? 1f : 0f, specular ? 1f : 0f);
+
     private int _localLightCount;
     private readonly ReflectionProbe[] _reflectionProbes = new ReflectionProbe[ReflectionProbe.MaxProbes];
     private int _reflectionProbeCount;
@@ -627,7 +631,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         }
         _activeLocalShadowCount = localShadowCount;
 
-        uniforms.LocalLightCount = new Vector4(_localLightCount, _atmosphereTime, -1f, 0f);
+        uniforms.LocalLightCount = LocalLightParameters(_localLightCount, _atmosphereTime, SpecularLightingEnabled);
 
         if (Atmosphere is { } iblAtmo && iblAtmo.HasHemisphereAmbient)
         {
@@ -655,7 +659,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         }
         _deformationLatticeBuffer.FlushFrame(_frameIndex);
 
-        if (_localLightCount > 0)
+        if (uniforms.LocalLightCount.Z > 0f)
         {
             var view = Matrix4x4.CreateLookAt(eye, Vector3.Zero, Vector3.UnitY);
             _clusteredLightGrid.Assign(

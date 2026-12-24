@@ -300,7 +300,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         var windDirection = WindDirection.LengthSquared() > 1e-6f ? Vector2.Normalize(WindDirection) : Vector2.UnitX;
         uniforms.Wind = new Vector4(windDirection, _atmosphereTime, Math.Clamp(WindStrength, 0f, 1f));
         _computePost.SingleSample = _msaaSamples == SampleCountFlags.Count1Bit;
-        _taa.BeginFrame(TemporalAntiAliasingEnabled && PostProcessingEnabled && atmosphere is not null && _computePost.IsReady,
+        _taa.BeginFrame(TemporalAARequested && atmosphere is not null && _computePost.IsReady,
             _renderExtent, sceneConstants.ModelCenter);
         uniforms.Wave0 = Swell.First;
         uniforms.Wave1 = Swell.Second;

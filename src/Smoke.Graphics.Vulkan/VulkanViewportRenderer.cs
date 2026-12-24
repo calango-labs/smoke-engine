@@ -409,6 +409,21 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
     }
     private bool _vSyncEnabled = true;
 
+    public bool SpecularLightingEnabled { get; set; } = true;
+
+    public bool HdrEnabled
+    {
+        get => _hdrEnabled;
+        set
+        {
+            if (_hdrEnabled == value)
+                return;
+            _hdrEnabled = value;
+            _swapchainNeedsRecreation = true;
+        }
+    }
+    private bool _hdrEnabled = true;
+
     /// <summary>Optional sky and distance fog for the next frame. Set from the renderer thread.</summary>
     public ViewportAtmosphere? Atmosphere { get; set; }
     public ViewportRainCloud RainCloud { get; set; }

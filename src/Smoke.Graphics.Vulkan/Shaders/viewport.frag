@@ -110,7 +110,7 @@ layout(std140, set = 1, binding = 1) uniform SceneUniforms {
     vec4 groundAmbient;
     // x: height fog density (>0 enables low-lying mist), y: micro-bump strength, z: vignette intensity, w: danger pulse.
     vec4 atmosphereParams;
-    // x: active local light count (0..4), y: elapsed time (s), z: spot shadow light index (-1 if none), w: spot shadow layer.
+    // x: local light count, y: time, z: clustered lookup, w: specular lighting.
     vec4 localLightCount;
     // xyz: scene-space position, w: scene-space range.
     vec4 localLightPosRange[4];
@@ -253,6 +253,8 @@ float temporalAlpha() {
 }
 
 #include "viewport/water.glsl"
+#include "viewport/local-lights.glsl"
+
 void main() {
     // Every sample, unless an impostor's bark narrows it (impostorBarkCoverage).
     gl_SampleMask[0] = -1;
@@ -691,6 +693,7 @@ void main() {
     float lit = sampleShadow(surfacePosition, geomNormal, dot(geomNormal, lightDirection)) * cloudShadowFactor(worldPosition);
     vec3 directTerm;
     vec3 ambient;
+    bool specularEnabled = shadow.localLightCount.w > 0.5;
     vec3 foliageTransmission = vec3(0.0);
     if (shadow.skyAmbient.w > 0.5) {
         float sunElevation = clamp(lightDirection.y * 2.5, 0.0, 1.0);
@@ -709,59 +712,64 @@ void main() {
         float sky = skyVisibility(coverPoint);
         ambientIrradiance *= sky;
         float nDotV = clamp(dot(normal, viewDirection), 1e-4, 1.0);
-        vec3 reflDir = reflect(-viewDirection, normal);
-        // A mirror ray that dips under the lake meets the next wave and leaves upward.
-        if (shaderPreset == 3)
-            reflDir.y = abs(reflDir.y);
-        vec3 envColor = sampleSpecularEnv(worldPosition, reflDir, roughness, sunElevation, lightDirection, lightColor, lit) * sky;
-        // A puddle mirrors what stands around it near the horizon, walls, trees and hills, darker than the sky the environment
-        // map holds there. Without it puddles read as flat sheets of the bright horizon.
-        envColor *= mix(1.0, 0.3 + 0.7 * smoothstep(0.0, 0.45, reflDir.y), puddleMask);
-        // What the mirror ray meets on screen replaces the environment map, and is not dimmed by the surface's own shadow.
-        float traced = 0.0;
-        if (roughness < 0.35 && shadow.reflectionCenter.w >= 0.0) {
-            vec4 reflection = traceScreenReflection(trueWorldPos + geomNormal * 0.05, reflDir, roughness);
-            envColor = mix(envColor, reflection.rgb, reflection.a);
-            traced = reflection.a;
-        }
-        vec3 fEnv = fresnelSchlickRoughness(nDotV, f0, roughness);
-        // Sample pre-integrated 2D FP16 BRDF LUT (scale, bias) for energy-conserving split-sum IBL.
-        vec2 brdfSample = texture(brdfLut, vec2(nDotV, clamp(roughness, 0.0, 1.0))).rg;
-        vec3 envBrdf = f0 * brdfSample.x + vec3(brdfSample.y);
-        // Specular occlusion: reflections are suppressed in shadow and when the mirror ray dips into the surface.
-        float specOcc = mix(clamp(0.35 + 0.65 * lit, 0.0, 1.0), 1.0, traced) * (shaderPreset == 3 ? 1.0 : smoothstep(-0.25, 0.15, dot(reflDir, geomNormal)));
-        vec3 envSpec = envColor * envBrdf * specOcc;
-        vec3 kDEnv = (vec3(1.0) - fEnv) * (1.0 - metallic);
-        ambient = baseColor * ambientIrradiance * kDEnv + envSpec;
-        if (shaderPreset == 3)
-            ambient = baseColor * ambientIrradiance * (1.0 - waterFresnel) + envColor * waterFresnel * specOcc;
-        if (abs(matExtendedSurface.w) > 0.001) {
-            vec3 anisoT = worldTangent.xyz - normal * dot(normal, worldTangent.xyz);
-            if (dot(anisoT, anisoT) <= 1e-6) {
-                vec3 refAxis = abs(normal.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-                anisoT = cross(refAxis, normal);
-            }
-            anisoT = normalize(anisoT);
-            directTerm = evaluateAnisotropicGgxDirect(normal, anisoT, viewDirection, lightDirection, baseColor, metallic, roughness, f0, matExtendedSurface.w);
+        if (!specularEnabled) {
+            ambient = baseColor * ambientIrradiance;
+            directTerm = baseColor * max(dot(normal, lightDirection), 0.0) * 0.78;
         } else {
-            directTerm = evaluateGgxDirect(normal, viewDirection, lightDirection, baseColor, metallic, roughness, f0);
-        }
-        if (matExtendedSurface.x > 0.001) {
-            float wrapDiffuse = clamp((dot(normal, lightDirection) + 0.5) / 1.5, 0.0, 1.0);
-            float sssView = pow(clamp(dot(viewDirection, -lightDirection + normal * 0.35), 0.0, 1.0), 3.0);
-            directTerm += baseColor * (wrapDiffuse * 0.30 + sssView * 0.65) * matExtendedSurface.x * (1.0 - metallic);
-        }
-        if (matExtendedSurface.y > 0.001) {
-            float ccStrength = matExtendedSurface.y;
-            float ccRough = clamp(matExtendedSurface.z, 0.04, 1.0);
-            float ccNDotV = clamp(dot(geomNormal, viewDirection), 1e-4, 1.0);
-            float ccF = fresnelSchlick(ccNDotV, vec3(0.04)).r * ccStrength;
-            ambient *= (1.0 - ccF * 0.65);
-            directTerm *= (1.0 - ccF * 0.65);
-            vec3 ccReflDir = reflect(-viewDirection, geomNormal);
-            vec3 ccEnv = sampleSpecularEnv(worldPosition, ccReflDir, ccRough, sunElevation, lightDirection, lightColor, lit);
-            ambient += ccEnv * ccF * specOcc;
-            directTerm += evaluateClearcoatDirect(geomNormal, viewDirection, lightDirection, ccRough) * ccStrength;
+            vec3 reflDir = reflect(-viewDirection, normal);
+            // A mirror ray that dips under the lake meets the next wave and leaves upward.
+            if (shaderPreset == 3)
+                reflDir.y = abs(reflDir.y);
+            vec3 envColor = sampleSpecularEnv(worldPosition, reflDir, roughness, sunElevation, lightDirection, lightColor, lit) * sky;
+            // A puddle mirrors what stands around it near the horizon, walls, trees and hills, darker than the sky the environment
+            // map holds there. Without it puddles read as flat sheets of the bright horizon.
+            envColor *= mix(1.0, 0.3 + 0.7 * smoothstep(0.0, 0.45, reflDir.y), puddleMask);
+            // What the mirror ray meets on screen replaces the environment map, and is not dimmed by the surface's own shadow.
+            float traced = 0.0;
+            if (roughness < 0.35 && shadow.reflectionCenter.w >= 0.0) {
+                vec4 reflection = traceScreenReflection(trueWorldPos + geomNormal * 0.05, reflDir, roughness);
+                envColor = mix(envColor, reflection.rgb, reflection.a);
+                traced = reflection.a;
+            }
+            vec3 fEnv = fresnelSchlickRoughness(nDotV, f0, roughness);
+            // Sample pre-integrated 2D FP16 BRDF LUT (scale, bias) for energy-conserving split-sum IBL.
+            vec2 brdfSample = texture(brdfLut, vec2(nDotV, clamp(roughness, 0.0, 1.0))).rg;
+            vec3 envBrdf = f0 * brdfSample.x + vec3(brdfSample.y);
+            // Specular occlusion: reflections are suppressed in shadow and when the mirror ray dips into the surface.
+            float specOcc = mix(clamp(0.35 + 0.65 * lit, 0.0, 1.0), 1.0, traced) * (shaderPreset == 3 ? 1.0 : smoothstep(-0.25, 0.15, dot(reflDir, geomNormal)));
+            vec3 envSpec = envColor * envBrdf * specOcc;
+            vec3 kDEnv = (vec3(1.0) - fEnv) * (1.0 - metallic);
+            ambient = baseColor * ambientIrradiance * kDEnv + envSpec;
+            if (shaderPreset == 3)
+                ambient = baseColor * ambientIrradiance * (1.0 - waterFresnel) + envColor * waterFresnel * specOcc;
+            if (abs(matExtendedSurface.w) > 0.001) {
+                vec3 anisoT = worldTangent.xyz - normal * dot(normal, worldTangent.xyz);
+                if (dot(anisoT, anisoT) <= 1e-6) {
+                    vec3 refAxis = abs(normal.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+                    anisoT = cross(refAxis, normal);
+                }
+                anisoT = normalize(anisoT);
+                directTerm = evaluateAnisotropicGgxDirect(normal, anisoT, viewDirection, lightDirection, baseColor, metallic, roughness, f0, matExtendedSurface.w);
+            } else {
+                directTerm = evaluateGgxDirect(normal, viewDirection, lightDirection, baseColor, metallic, roughness, f0);
+            }
+            if (matExtendedSurface.x > 0.001) {
+                float wrapDiffuse = clamp((dot(normal, lightDirection) + 0.5) / 1.5, 0.0, 1.0);
+                float sssView = pow(clamp(dot(viewDirection, -lightDirection + normal * 0.35), 0.0, 1.0), 3.0);
+                directTerm += baseColor * (wrapDiffuse * 0.30 + sssView * 0.65) * matExtendedSurface.x * (1.0 - metallic);
+            }
+            if (matExtendedSurface.y > 0.001) {
+                float ccStrength = matExtendedSurface.y;
+                float ccRough = clamp(matExtendedSurface.z, 0.04, 1.0);
+                float ccNDotV = clamp(dot(geomNormal, viewDirection), 1e-4, 1.0);
+                float ccF = fresnelSchlick(ccNDotV, vec3(0.04)).r * ccStrength;
+                ambient *= (1.0 - ccF * 0.65);
+                directTerm *= (1.0 - ccF * 0.65);
+                vec3 ccReflDir = reflect(-viewDirection, geomNormal);
+                vec3 ccEnv = sampleSpecularEnv(worldPosition, ccReflDir, ccRough, sunElevation, lightDirection, lightColor, lit);
+                ambient += ccEnv * ccF * specOcc;
+                directTerm += evaluateClearcoatDirect(geomNormal, viewDirection, lightDirection, ccRough) * ccStrength;
+            }
         }
         // AAA Two-Sided Foliage (Unreal Engine TwoSidedFoliage / RDR2 / Ghost of Tsushima):
         // Decouple backlit subsurface transmission from hard binary self-shadowing so shaded canopy shells
@@ -786,6 +794,9 @@ void main() {
         } else {
             directTerm += baseColor * (backScatter * (0.22 + 0.32 * wrapRim) * foliageMask);
         }
+    } else if (!specularEnabled) {
+        ambient = baseColor * 0.20;
+        directTerm = baseColor * max(dot(normal, lightDirection), 0.0) * 0.78;
     } else {
         float diffuse = max(dot(normal, lightDirection), 0.0);
         vec3 halfDirection = normalize(lightDirection + viewDirection);
@@ -824,17 +835,9 @@ void main() {
     float rainGlint = 0.0;
     int localCount = min(int(shadow.localLightCount.x + 0.5), 256);
     if (localCount > 0) {
-        uvec2 tile = uvec2(clamp(floor(gl_FragCoord.xy * clusterGrid.depthParams.zw),
-            vec2(0.0), vec2(float(clusterGrid.gridInfo.x - 1u), float(clusterGrid.gridInfo.y - 1u))));
-        float nearZ = max(clusterGrid.depthParams.x, 1e-4);
-        float viewDepth = max(-(clusterGrid.viewMatrix * vec4(worldPosition, 1.0)).z, nearZ);
-        uint sliceZ = uint(clamp(floor(log(viewDepth / nearZ) * clusterGrid.depthParams.y),
-            0.0, float(clusterGrid.gridInfo.z - 1u)));
-        uint clusterIndex = (sliceZ * clusterGrid.gridInfo.y + tile.y) * clusterGrid.gridInfo.x + tile.x;
-        uvec4 cell = clusterGrid.cells[clusterIndex];
-        uint count = cell.y;
-        for (uint ci = 0u; ci < count; ci++) {
-            uint lightIndex = clusterGrid.indices[cell.x + ci];
+        uvec2 lightRange = localLightRange(worldPosition, uint(localCount));
+        for (uint ci = 0u; ci < lightRange.y; ci++) {
+            uint lightIndex = localLightIndex(lightRange.x, ci);
             GpuLocalLight light = localLightData.lights[lightIndex];
             vec3 toLight = light.posRange.xyz - surfacePosition;
             float range = light.posRange.w;
@@ -908,7 +911,9 @@ void main() {
                 rainGlint += incidentLuma;
                 continue;
             }
-            vec3 localTerm = shadow.skyAmbient.w > 0.5
+            vec3 localTerm = !specularEnabled
+                ? baseColor * max(dot(normal, lDir), 0.0) * 0.78
+                : shadow.skyAmbient.w > 0.5
                 ? evaluateGgxDirect(normal, viewDirection, lDir, baseColor, metallic, roughness, f0)
                 : baseColor * max(dot(normal, lDir), 0.0) * (1.0 - metallic) * 0.78;
             shaded += localTerm * incident;

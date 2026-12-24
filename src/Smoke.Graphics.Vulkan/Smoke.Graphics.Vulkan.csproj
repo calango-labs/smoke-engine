@@ -21,6 +21,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Smoke.Graphics.Aot" />
     <InternalsVisibleTo Include="Smoke.Graphics.Tests" />
+    <InternalsVisibleTo Include="Smoke.Platform.Tests" />
     <EmbeddedResource Include="Shaders\overlay.vert.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.overlay.vert.spv" />
     <EmbeddedResource Include="Shaders\overlay.frag.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.overlay.frag.spv" />
     <EmbeddedResource Include="Shaders\sky.vert.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.sky.vert.spv" />

@@ -205,6 +205,8 @@ float temporalAlpha() {
     return unpackHalf2x16(0x8400u + q.x + 31u * (q.y + 31u * q.z)).x;
 }
 
+#include "viewport/local-lights.glsl"
+
 void main() {
     float t = clamp(vBladeParams.x, 0.0, 1.0);
     float widthPercent = clamp(vBladeParams.y, 0.0, 1.0);
@@ -262,7 +264,8 @@ void main() {
     vec3 halfDir = normalize(lightDirection + viewDirection);
     float nDotH = clamp(dot(normal, halfDir), 0.0, 1.0);
     float specFade = 1.0 - 0.65 * farFactor;
-    float spec = pow(nDotH, specularPower) * specularStrength * smoothstep(0.22, 1.0, t) * specFade;
+    float spec = shadow.localLightCount.w > 0.5
+        ? pow(nDotH, specularPower) * specularStrength * smoothstep(0.22, 1.0, t) * specFade : 0.0;
     vec3 specular = mix(vec3(1.0), baseColor * 2.2, 0.35) * (spec * 0.25);
 
     vec3 directTerm = diffuse + subsurface + specular;
@@ -287,17 +290,9 @@ void main() {
     // 5. Clustered local lights (headlights, campfires, flashlights).
     int localCount = min(int(shadow.localLightCount.x + 0.5), 256);
     if (localCount > 0) {
-        uvec2 tile = uvec2(clamp(floor(gl_FragCoord.xy * clusterGrid.depthParams.zw),
-            vec2(0.0), vec2(float(clusterGrid.gridInfo.x - 1u), float(clusterGrid.gridInfo.y - 1u))));
-        float nearZ = max(clusterGrid.depthParams.x, 1e-4);
-        float viewDepth = max(-(clusterGrid.viewMatrix * vec4(vWorldPosition, 1.0)).z, nearZ);
-        uint sliceZ = uint(clamp(floor(log(viewDepth / nearZ) * clusterGrid.depthParams.y),
-            0.0, float(clusterGrid.gridInfo.z - 1u)));
-        uint clusterIndex = (sliceZ * clusterGrid.gridInfo.y + tile.y) * clusterGrid.gridInfo.x + tile.x;
-        uvec4 cell = clusterGrid.cells[clusterIndex];
-        uint count = cell.y;
-        for (uint ci = 0u; ci < count; ci++) {
-            uint lightIndex = clusterGrid.indices[cell.x + ci];
+        uvec2 lightRange = localLightRange(vWorldPosition, uint(localCount));
+        for (uint ci = 0u; ci < lightRange.y; ci++) {
+            uint lightIndex = localLightIndex(lightRange.x, ci);
             GpuLocalLight light = localLightData.lights[lightIndex];
             vec3 toLight = light.posRange.xyz - vWorldPosition;
             float range = light.posRange.w;

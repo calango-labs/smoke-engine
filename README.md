@@ -1,6 +1,6 @@
 # Smoke Engine
 
-Smoke is a modular engine for building 3D games in C#. You define scenes, controls and gameplay directly in code, without a game editor. You can run and test game logic without opening a window.
+Smoke is a modular 3D engine designed for building games with AI coding agents. You and your agent define scenes, controls and gameplay directly in C#, without a game editor. You can run and test game logic without opening a window.
 
 ## Create a game
 

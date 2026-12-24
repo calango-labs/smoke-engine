@@ -565,6 +565,10 @@ public interface IRenderSettings
     ViewportUpscalerMode UpscalerMode { get => ViewportUpscalerMode.Fsr1; set { } }
     float UpscalerSharpness { get => 0.5f; set { } }
     bool BloomEnabled { get; set; }
+    /// <summary>Enables 16-bit float HDR scene rendering. False selects linear RGBA8, clips highlights and disables temporal AA because motion codes require floating-point alpha.</summary>
+    bool HdrEnabled { get => true; set { } }
+    /// <summary>Enables specular surface lighting. False uses diffuse lighting without environment reflections or clearcoat.</summary>
+    bool SpecularLightingEnabled { get => true; set { } }
     bool VSyncEnabled { get => true; set { } }
     float BackdropBlur { get => 0f; set { } }
     ViewportAtmosphere? Atmosphere { get; set; }

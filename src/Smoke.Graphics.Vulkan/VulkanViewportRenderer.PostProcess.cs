@@ -64,7 +64,9 @@ public sealed unsafe partial class VulkanViewportRenderer
     private void DestroyPostLayouts() => _postLayouts.Destroy();
 
     // Single-sample opaque fragments store a transient rigid motion index in HDR alpha.
-    private static Format SelectHdrFormat() => Format.R16G16B16A16Sfloat;
+    internal bool TemporalAARequested => HdrEnabled && TemporalAntiAliasingEnabled && PostProcessingEnabled;
+
+    internal Format SelectHdrFormat() => _hdrEnabled ? Format.R16G16B16A16Sfloat : Format.R8G8B8A8Unorm;
 
     internal void EnableMotionReadback(System.Reflection.Assembly assembly) => _computePost.EnableMotionReadback(assembly);
 

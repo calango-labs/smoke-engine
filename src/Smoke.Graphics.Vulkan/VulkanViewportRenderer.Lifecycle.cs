@@ -22,7 +22,6 @@ public sealed unsafe partial class VulkanViewportRenderer
             _win32SurfaceApi = new KhrWin32Surface(instanceContext);
         CreateSurface();
         SelectPhysicalDevice();
-        _hdrFormat = SelectHdrFormat();
         CreateLogicalDevice();
         _hostImageCopy = new VulkanHostImageCopy(
             _vk!, _physicalDevice, _device,
@@ -274,6 +273,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         _overlay?.OnSwapchainChanging();
         DestroySwapchainResources();
         _surfaceFormat = selectedFormat.Format;
+        _hdrFormat = SelectHdrFormat();
         _extent = extent;
         var maxScale = _dynamicRenderScale.Enabled ? Math.Max(_renderScale, _dynamicRenderScale.MaxScale) : _renderScale;
         _maxRenderExtent = ComputeScaledExtent(extent, Math.Clamp(maxScale, MinimumRenderScale, 1f));
