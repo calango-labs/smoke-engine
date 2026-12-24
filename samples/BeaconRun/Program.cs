@@ -9,6 +9,7 @@ await Game.RunAsync<BeaconRun>(options =>
     options.Window.Width = 1280;
     options.Window.Height = 720;
     options.Window.Resizable = true;
+    options.Graphics.DefaultPreset = GraphicsQualityLevel.High;
 });
 return 0;
 

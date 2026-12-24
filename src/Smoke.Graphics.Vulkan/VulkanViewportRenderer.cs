@@ -73,6 +73,7 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
     private readonly VulkanValidationLayer _validation;
     private readonly string? _pipelineCacheDirectory;
     private string? _shaderOverrideDirectory;
+    private VulkanCustomMaterialPipelines? _customMaterialPipelines;
     private Vk? _vk;
     private KhrSurface? _surfaceApi;
     private KhrWin32Surface? _win32SurfaceApi;
@@ -675,6 +676,28 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         return _memoryBudget.QueryHeapBudgets(_vk!, _physicalDevice, destination);
+    }
+
+    public MaterialShaderHandle RegisterMaterialShader(in MaterialShaderDescription description)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        _customMaterialPipelines ??= new VulkanCustomMaterialPipelines();
+        var handle = _customMaterialPipelines.Register(in description);
+        if (_device.Handle != 0 && _pipelineLayout.Handle != 0 && _hdrFormat != Format.Undefined && _depthFormat != Format.Undefined)
+        {
+            _customMaterialPipelines.TryPrewarm(
+                _vk!, _device, _pipelineCache, handle,
+                _hdrFormat, _depthFormat, _pipelineLayout, _msaaSamples, _shaderOverrideDirectory);
+        }
+        return handle;
+    }
+
+    public bool UnregisterMaterialShader(MaterialShaderHandle handle)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!handle.IsValid || _customMaterialPipelines is null)
+            return false;
+        return _customMaterialPipelines.Unregister(handle, _vk, _device);
     }
 
     Vk IVulkanPassHost.Vk => _vk!;

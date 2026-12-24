@@ -314,7 +314,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         uniforms.Ripple1 = Swell.Ripple1;
         uniforms.Ripple2 = Swell.Ripple2;
         uniforms.Ripple3 = Swell.Ripple3;
-        bool refract = Swell.Refraction;
+        bool refract = Swell.Refraction || (_customMaterialPipelines?.HasOpaqueSceneReader == true);
         bool newSnapshot = refract && _hdrSceneTarget.EnsureOpaqueScene(_hdrFormat, _depthFormat);
         _shadowDescriptors.BindOpaqueScene(
             refract ? _hdrSceneTarget.OpaqueColorView : _defaultTextures.BlackView,
@@ -938,7 +938,8 @@ public sealed unsafe partial class VulkanViewportRenderer
         OpaqueShader minimumShader = OpaqueShader.Full)
     {
         var draws = 0;
-        var pipelineBound = false;
+        var buffersBound = false;
+        Pipeline boundPipeline = default;
         var useIndirect = gpuCullCmdStart >= 0 && !translucentPass && instanced;
         var indirectSlot = 0;
         VkBuffer* vertexBuffers = stackalloc VkBuffer[2] { geometry.Vertices.Handle, useIndirect ? _gpuCuller.CurrentCulledInstanceBuffer : _instanceBuffer.Handle };
@@ -1003,18 +1004,38 @@ public sealed unsafe partial class VulkanViewportRenderer
                     hasTranslucent = true;
                 continue;
             }
-            if (!pipelineBound)
+            var targetPipeline = targetColorPipeline;
+            if (material.CustomShader.IsValid && _customMaterialPipelines is not null)
             {
-                var targetPipeline = targetColorPipeline;
-                if (targetPipeline.Handle == 0)
+                var vertexMode = instanced ? PipelineVertexMode.Instanced : PipelineVertexMode.Static;
+                var colorMode = translucentPass
+                    ? PipelineColorMode.Blend
+                    : useDepthEqual && !_customMaterialPipelines.ModifiesVertexPosition(material.CustomShader)
+                        ? PipelineColorMode.DepthEqual
+                        : PipelineColorMode.Opaque;
+                if (_customMaterialPipelines.TryGetOrCreatePipeline(
+                    _vk!, _device, _pipelineCache, material.CustomShader, vertexMode, colorMode,
+                    _hdrFormat, _depthFormat, _pipelineLayout, _msaaSamples, 0, _shaderOverrideDirectory,
+                    out var customPipeline))
                 {
-                    targetPipeline = instanced ? _prelimInstancedPipeline : _prelimPipeline;
-                    _asyncPipelineCompiler.RecordFallbackDraw();
+                    targetPipeline = customPipeline;
                 }
+            }
+            if (targetPipeline.Handle == 0)
+            {
+                targetPipeline = instanced ? _prelimInstancedPipeline : _prelimPipeline;
+                _asyncPipelineCompiler.RecordFallbackDraw();
+            }
+            if (targetPipeline.Handle != boundPipeline.Handle)
+            {
                 _vk!.CmdBindPipeline(_commandBuffer, PipelineBindPoint.Graphics, targetPipeline);
-                _vk.CmdBindVertexBuffers(_commandBuffer, 0, instanced ? 2u : 1u, vertexBuffers, offsets);
+                boundPipeline = targetPipeline;
+            }
+            if (!buffersBound)
+            {
+                _vk!.CmdBindVertexBuffers(_commandBuffer, 0, instanced ? 2u : 1u, vertexBuffers, offsets);
                 _vk.CmdBindIndexBuffer(_commandBuffer, geometry.Indices.Handle, 0, IndexType.Uint32);
-                pipelineBound = true;
+                buffersBound = true;
             }
             submittedTriangles += (long)(primitive.IndexCount / 3) * visibleInstances.Length;
             SetMaterialCullMode(in material, ref currentCull);
@@ -1056,7 +1077,8 @@ public sealed unsafe partial class VulkanViewportRenderer
                 var mat = materials[(int)primitive.MaterialIndex];
                 if (mat.AlphaMode == MaterialAlphaMode.Blend)
                     continue;
-                if (mat.AlphaMode == MaterialAlphaMode.Mask)
+                if (mat.AlphaMode == MaterialAlphaMode.Mask ||
+                    (mat.CustomShader.IsValid && _customMaterialPipelines?.ModifiesVertexPosition(mat.CustomShader) == true))
                 {
                     canConsolidateDepth = false;
                     break;
@@ -1092,6 +1114,8 @@ public sealed unsafe partial class VulkanViewportRenderer
         {
             var material = materials[(int)primitive.MaterialIndex];
             if (material.AlphaMode == MaterialAlphaMode.Blend)
+                continue;
+            if (material.CustomShader.IsValid && _customMaterialPipelines?.ModifiesVertexPosition(material.CustomShader) == true)
                 continue;
             var needsMask = material.AlphaMode == MaterialAlphaMode.Mask || hasPartialOpacity;
             var targetPipeline = needsMask

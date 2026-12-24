@@ -295,7 +295,11 @@ public sealed unsafe partial class VulkanViewportRenderer
                         Math.Clamp(mat.SubsurfaceStrength, 0f, 1f),
                         Math.Clamp(mat.ClearcoatStrength, 0f, 1f),
                         Math.Clamp(mat.ClearcoatRoughness, 0.04f, 1f),
-                        Math.Clamp(mat.AnisotropyStrength, -1f, 1f))
+                        Math.Clamp(mat.AnisotropyStrength, -1f, 1f)),
+                    CustomParams0 = mat.CustomParams0,
+                    CustomParams1 = mat.CustomParams1,
+                    CustomParams2 = mat.CustomParams2,
+                    CustomParams3 = mat.CustomParams3
                 };
                 if (mat is { FoliageCard: true, FoliageColors: { } palette })
                 {
@@ -429,6 +433,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             if (mat.AlphaMode == MaterialAlphaMode.Blend)
                 continue;
             if (mat.AlphaMode != MaterialAlphaMode.Opaque || mat.ShaderPreset != MaterialShaderPreset.StandardPbr ||
+                mat.CustomShader.IsValid ||
                 mat.TerrainSplat || mat.FoliageCard || mat.SoftVolume || mat.SubsurfaceStrength != 0f ||
                 mat.ClearcoatStrength != 0f || mat.AnisotropyStrength != 0f)
                 return OpaqueShader.Full;
@@ -470,7 +475,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             if (mat.AlphaMode == MaterialAlphaMode.Blend)
                 continue;
 
-            if (resources.BindlessMaterialSlots[matIndex] < 0)
+            if (mat.CustomShader.IsValid || resources.BindlessMaterialSlots[matIndex] < 0)
             {
                 resources.AllOpaqueBindlessReady = false;
                 return;

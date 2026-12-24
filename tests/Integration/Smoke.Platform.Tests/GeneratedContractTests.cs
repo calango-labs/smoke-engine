@@ -17,10 +17,11 @@ public sealed class GeneratedContractTests
     [Fact]
     public void MaterialLayoutsMatchUniformAndStorageBufferOffsets()
     {
-        Assert.Equal(208, Unsafe.SizeOf<GpuMaterialParams>());
+        Assert.Equal(272, Unsafe.SizeOf<GpuMaterialParams>());
         Assert.Equal(128, Unsafe.SizeOf<GpuBindlessMaterial>());
         Assert.Equal(96, Marshal.OffsetOf<GpuMaterialParams>(nameof(GpuMaterialParams.FoliagePalette0)).ToInt32());
         Assert.Equal(192, Marshal.OffsetOf<GpuMaterialParams>(nameof(GpuMaterialParams.ExtendedSurface)).ToInt32());
+        Assert.Equal(208, Marshal.OffsetOf<GpuMaterialParams>(nameof(GpuMaterialParams.CustomParams0)).ToInt32());
         GpuBindlessMaterial material = new() { Tex0 = new(1, 2, 3, 4), Tex1 = new(5, 0, 0, 0) };
         var words = MemoryMarshal.Cast<GpuBindlessMaterial, uint>(MemoryMarshal.CreateReadOnlySpan(in material, 1));
         Assert.True(words[24..].SequenceEqual<uint>([1u, 2, 3, 4, 5, 0, 0, 0]));

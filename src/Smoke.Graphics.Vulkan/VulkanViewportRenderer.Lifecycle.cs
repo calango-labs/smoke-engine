@@ -375,6 +375,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             EnsureSuccess(_vk!.DeviceWaitIdle(_device), "vkDeviceWaitIdle(shader reload)");
             _asyncPipelineCompiler.CancelAndWait(_vk!, _device);
             DestroyShadowPipelines();
+            _customMaterialPipelines?.InvalidatePipelines(_vk, _device);
             DestroyCloudPipelines();
             DestroyFogPipelines();
             VulkanShadowPipelines.Destroy(_vk!, _device, ref _skinnedShadowPipeline);
@@ -427,6 +428,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         VulkanShadowPipelines.Destroy(_vk!, _device, ref _sceneInstancedSimplePointOpaque);
         VulkanShadowPipelines.Destroy(_vk!, _device, ref _sceneInstancedSimplePointDepthEqual);
         DestroyScenePipelines();
+        _customMaterialPipelines?.InvalidatePipelines(_vk, _device);
         _skyPass.DestroyPipeline();
         _debugDrawPass.DestroyPipelines();
         DestroyGrassPipelines();
@@ -462,6 +464,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             DestroySwapchainResources();
             DestroySkinnedPipeline();
             DestroyShadowPipelines();
+            _customMaterialPipelines?.Dispose(_vk, _device);
             DestroyClouds();
             DestroyFog();
             if (_computePipelinesCreated)
