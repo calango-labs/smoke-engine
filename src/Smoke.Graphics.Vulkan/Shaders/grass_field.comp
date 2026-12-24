@@ -290,8 +290,8 @@ void main() {
     }
 
     // Blades in a clump share a dominant lean direction so tufts read cohesively.
-    float facing = fract(valueNoise(p / 1.4, 131u) * 1.6 + (r0.x - 0.5) * 0.44);
-    float lean = mix(0.24, 0.88, r2.x * 0.55 + clump * 0.45);
+    float facing = fract(valueNoise(p / 1.4, 131u) * 1.6 + (r0.x - 0.5) * 0.75);
+    float lean = mix(0.12, 0.72, r2.x * 0.65 + clump * 0.35);
     float stiffness = mix(0.72, 1.0, r1.z * 0.6 + r2.y * 0.4);
 
     vec2 push = vec2(0.0);

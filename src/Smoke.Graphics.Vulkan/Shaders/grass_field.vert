@@ -238,7 +238,7 @@ void main() {
     bladeCurve(rest, windBase, tipExtra, size.x, t, spine, along);
 
     vec3 right = vec3(-facing.y, 0.0, facing.x);
-    float taper = t >= 1.0 ? 0.0 : mix(0.82, 1.0, smoothstep(0.0, 0.22, t)) * (1.0 - t * t * 0.80);
+    float taper = t >= 1.0 ? 0.0 : mix(0.70, 1.0, smoothstep(0.0, 0.18, t)) * (1.0 - pow(t, 1.4) * 0.92);
     if (blossom)
         taper = t >= 1.0 ? 0.45 : mix(0.42, 1.85, smoothstep(0.76, 0.96, t));
 

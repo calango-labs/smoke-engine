@@ -14,6 +14,8 @@ public sealed class NavMeshQuery
 {
     private const int MaxCorridorPolys = 256;
     private const int MaxStraightPathPoints = 256;
+    // How far a route may stray outside the box around its two ends. A goal that needs a longer detour gets a partial path.
+    private const float MinDetourMeters = 48f;
 
     private readonly NavMeshWorld _world;
     private readonly PrewarmableNavMeshQuery _query;
@@ -197,6 +199,9 @@ public sealed class NavMeshQuery
         if (_query.FindNearestPoly(ToRcVec(end), extents, _filter, out var endRef, out var endPt, out _).Failed() || endRef == 0)
             return 0;
 
+        // A goal behind closed walls has no route, and an unbounded search would visit every loaded tile before saying so.
+        var reach = MathF.Max(MinDetourMeters, Vector3.Distance(start, end) * 0.5f);
+        _filter.LimitTo(Vector3.Min(start, end) - new Vector3(reach), Vector3.Max(start, end) + new Vector3(reach));
         var pathStatus = _query.FindPath(startRef, endRef, startPt, endPt, _filter, _corridorBuffer, out var corridorCount, MaxCorridorPolys);
         _corridorCount = pathStatus.Failed() ? 0 : corridorCount;
         if (pathStatus.Failed() || corridorCount <= 0)
@@ -349,6 +354,9 @@ public sealed class NavMeshQuery
         return nodes;
     }
 
+    /// <summary>Nodes the last path search opened, which is what it cost.</summary>
+    internal int VisitedNodes => _query.VisitedNodes;
+
     private void ApplyFilter(in NavMeshFilterConfig? filter) =>
         _filter.Apply(filter ?? NavMeshFilterConfig.AvoidHazards);
 
@@ -362,6 +370,8 @@ public sealed class NavMeshQuery
     private sealed class PrewarmableNavMeshQuery(DtNavMesh nav) : DtNavMeshQuery(nav)
     {
         private int _reservedOpenList;
+
+        public int VisitedNodes => m_nodePool.GetNodeCount();
 
         /// <summary>
         /// Creates a pool node for every polygon and entry state, then clears the pool. Cleared pools keep their
@@ -412,6 +422,8 @@ public sealed class NavMeshQuery
         private readonly float[] _areaCosts = new float[DtDetour.DT_MAX_AREAS];
         private int _includeFlags;
         private int _excludeFlags;
+        private Vector2 _min;
+        private Vector2 _max;
 
         public MutableQueryFilter()
         {
@@ -419,8 +431,12 @@ public sealed class NavMeshQuery
             Apply(NavMeshFilterConfig.AvoidHazards);
         }
 
+        /// <summary>Keeps the search to tiles that touch the box in plan, until the next <see cref="Apply"/>.</summary>
+        public void LimitTo(Vector3 min, Vector3 max) => (_min, _max) = (new(min.X, min.Z), new(max.X, max.Z));
+
         public void Apply(in NavMeshFilterConfig config)
         {
+            (_min, _max) = (new(float.NegativeInfinity), new(float.PositiveInfinity));
             _includeFlags = (int)config.IncludeFlags;
             _excludeFlags = (int)config.ExcludeFlags;
             _areaCosts[(int)NavMeshArea.Walkable] = 1.0f;
@@ -432,7 +448,9 @@ public sealed class NavMeshQuery
         }
 
         public bool PassFilter(long refs, DtMeshTile tile, DtPoly poly) =>
-            (poly.flags & _includeFlags) != 0 && (poly.flags & _excludeFlags) == 0;
+            (poly.flags & _includeFlags) != 0 && (poly.flags & _excludeFlags) == 0 &&
+            tile.data.header.bmax.X >= _min.X && tile.data.header.bmin.X <= _max.X &&
+            tile.data.header.bmax.Z >= _min.Y && tile.data.header.bmin.Z <= _max.Y;
 
         public float GetCost(
             RcVec3f pa, RcVec3f pb,

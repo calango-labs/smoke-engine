@@ -706,7 +706,7 @@ void main() {
             ambientIrradiance += lightColor * (0.045 * sunElevation) * sunSide * sunSide * smoothstep(-0.2, 0.6, normal.y);
         }
         // Under a roof the sky reaches only through the openings: interiors fall dim, and their floors stop mirroring the sky.
-        float sky = skyVisibility(coverPoint);
+        float sky = skyVisibility(coverPoint, geomNormal.y);
         ambientIrradiance *= sky;
         float nDotV = clamp(dot(normal, viewDirection), 1e-4, 1.0);
         vec3 reflDir = reflect(-viewDirection, normal);

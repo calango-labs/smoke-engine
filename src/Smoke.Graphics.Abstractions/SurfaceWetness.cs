@@ -19,7 +19,7 @@ public readonly record struct ViewportSurfaceWetness(float Wetness, float Puddle
 /// </summary>
 public static class RainOcclusionLayout
 {
-    public const int Resolution = 128;
+    public const int Resolution = 256;
     public const float CellSize = 0.5f;
     public const int CellCount = Resolution * Resolution;
 
