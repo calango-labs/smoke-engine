@@ -12,6 +12,7 @@ public sealed partial class PhysicsWorld
 
     private sealed class CharacterContact(float radius, CharacterController controller)
     {
+        public readonly Lock Sync = new();
         public readonly CharacterController Controller = controller;
         public readonly float MaxDisplacement = radius * 0.5f;
         public Vector3 Displacement;
@@ -124,7 +125,7 @@ public sealed partial class PhysicsWorld
 
             // Negative depth is the gap at a speculative contact. Use only the travel after crossing that gap.
             var distance = MathF.Max(0, depth + approach * _characterContactDeltaSeconds);
-            lock (contact)
+            lock (contact.Sync)
             {
                 if (distance <= contact.Distance)
                     continue;

@@ -94,6 +94,7 @@ internal static unsafe class SdlNative
 internal unsafe struct SdlEvent
 {
     public const uint Quit = 0x100;
+    public const uint WindowResized = 0x206;
     public const uint WindowMinimized = 0x209;
     public const uint WindowMouseLeave = 0x20D;
     public const uint WindowFocusGained = 0x20E;
@@ -109,6 +110,10 @@ internal unsafe struct SdlEvent
 
     [FieldOffset(0)] public uint Type;
     [FieldOffset(16)] public uint WindowId;
+
+    // SDL_WindowEvent
+    [FieldOffset(20)] public int WindowData1;
+    [FieldOffset(24)] public int WindowData2;
 
     // SDL_KeyboardEvent
     [FieldOffset(24)] public int KeyScancode;

@@ -17,53 +17,128 @@ Fly the blue ship through three gold beacons. Each pickup lights one bar in the 
 | W / S | Fly forward / backward |
 | A / D | Move left / right |
 | Q / E | Descend / climb |
-| F5 / F9 | Save / load |
 | R / Esc | Restart / quit |
 
-[Open the sample](samples/BeaconRun/Program.cs) to change the course or flight speed. To check the simulation without a GPU, append `-- --headless` to the command.
+[Open the sample](samples/BeaconRun/Program.cs) to change the course or flight speed.
 
-## Basic usage
+## Create a game
 
-[Buffered Dash](samples/BufferedDash/Program.cs) is a smaller console example. Run `dotnet run --project samples/BufferedDash -c Release` to see `2 ticks, 3 meters`.
-
-Reference `Smoke.GameFramework` and import the namespaces you use, such as `Smoke.Input` or `Smoke.Camera`.
-
-A button press can arrive between simulation ticks. On a slow frame, the next update might run twice. Use [BufferedPress](src/Smoke.GameFramework/Input/BufferedPress.cs) to remember the press and consume it exactly once.
+Reference [Smoke.GameFramework.Runtime](src/Smoke.GameFramework.Runtime) from a .NET 11 console project. Put this in `Program.cs` to open a window with default settings and fly a cyan cube toward a gold one.
 
 ```csharp
-using System.Numerics;
-using Smoke.Core;
-using Smoke.Input;
-using Smoke.Mathematics;
+using Smoke;
+using Smoke.Hosting;
 
-var clock = new FixedStepClock(stepSeconds: 1.0 / 60);
-var dash = new BufferedPress();
-var position = Vector2.Zero;
-var forward = Camera3D.ProjectGroundMovement(Vector2.UnitY, cameraYaw: 0);
+await Game.RunAsync<Flight>();
 
-// Input arrives between simulation ticks.
-dash.Capture(pressed: true);
-
-// A slow frame needs two ticks. Only the first consumes the dash.
-int ticks = clock.TakeSteps(1.0 / 30);
-for (int i = 0; i < ticks; i++)
+sealed class Flight : Game
 {
-    if (dash.Consume())
-        position += forward * 3;
-}
+    private Entity _ship;
+    private Entity _beacon;
+    private bool _reached;
 
-Console.WriteLine($"{ticks} ticks, {position.Length()} meters");
+    protected override void Load()
+    {
+        _ship = Scene.Add(Primitives.Cube(), color: new(0, .85f, 1));
+        _beacon = Scene.Add(Primitives.Sphere(0.5f), new(0, 0, -10), new(1, .65f, 0));
+        Camera.Follow(_ship);
+    }
+
+    protected override void Update(float deltaTime)
+    {
+        _ship.Position += Movement * (8 * deltaTime);
+        if (!_reached && (_beacon.Position - _ship.Position).LengthSquared() <= 1.5f)
+        {
+            _reached = true;
+            _beacon.Visible = false;
+            Window.Title = "Flight — Beacon reached";
+        }
+    }
+}
 ```
 
-Try changing the frame duration to `1.0 / 20`. The clock runs three ticks and the dash still covers three meters.
+### Configure the window
+
+Pass an `Action<GameOptions>` delegate to `Game.RunAsync<T>` to configure the window before native resources are initialized.
+
+```csharp
+await Game.RunAsync<Flight>(options =>
+{
+    options.Window.Title = "Flight";
+    options.Window.Width = 1280;
+    options.Window.Height = 720;
+    options.Window.Resizable = true;
+    options.Window.VSync = true;
+});
+```
+
+Inside `Game`, use `Window` to read cached dimensions or update the window title, request a resize, or close the window:
+
+```csharp
+Window.Title = "Flight — 1/3";
+var width = Window.Width;
+var height = Window.Height;
+Window.Resize(1920, 1080);
+Window.Close();
+```
+
+Mutating `Window` operations enforce affinity to the thread that created the platform window, and setting the same title skips redundant native calls.
+
+### Asynchronous loading and cleanup
+
+Override `LoadAsync` and `UnloadAsync` when initialization or shutdown performs asynchronous I/O. `Game.RunAsync` runs loading on a worker thread and cancels the provided `CancellationToken` when the window closes. Keep renderer calls in `ConfigureRenderer` and `Draw`.
+
+For simulations, use `await using var window = await GameWindow.CreateAsync(game)` to run the asynchronous hooks. The synchronous constructor and `Dispose()` call only `Load` and `Unload`, respectively.
+
+```csharp
+using Smoke;
+using Smoke.Hosting;
+using System.Numerics;
+
+await Game.RunAsync<LevelGame>(options =>
+{
+    options.Window.Title = "Level";
+    options.Window.Width = 1280;
+    options.Window.Height = 720;
+});
+
+sealed class LevelGame : Game
+{
+    private Entity _player;
+
+    protected override async ValueTask LoadAsync(CancellationToken cancellationToken)
+    {
+        var lines = await File.ReadAllLinesAsync("beacons.txt", cancellationToken);
+        _player = Scene.Add(Primitives.Cube(), color: new(0, .85f, 1));
+        for (int i = 0; i < lines.Length; i++)
+        {
+            Scene.Add(Primitives.Box(new(1, 2, 1)), new(i * 4, 0, -10), new(1, .65f, 0));
+        }
+        Camera.Follow(_player);
+        Window.Title = $"Level — {lines.Length} beacons";
+    }
+
+    protected override void Update(float deltaTime)
+    {
+        _player.Position += Movement * (8 * deltaTime);
+    }
+
+    protected override ValueTask UnloadAsync(CancellationToken cancellationToken)
+    {
+        return ValueTask.CompletedTask;
+    }
+}
+```
+
+Override either `Load` or `LoadAsync` (and either `Unload` or `UnloadAsync`). `Update`, input handling, physics and rendering stay synchronous with zero managed allocations in steady-state frames. Override `Restart` to handle R. Escape closes the window.
+
+The optional adapter uses `GameHost` and `Smoke.Runtime`. Games can still use `IRuntimeApplication` directly for custom rendering and input. The portable framework remains independent of the window and graphics backend.
 
 ## Developing with AI
 
-Smoke is designed for developers and AI coding agents to work directly in C#. The workflow is editor-free. An agent can read a small project, change a rule, run it from the command line and check the result.
+Smoke is designed for developers and AI coding agents to work directly in C#. The workflow is editor-free. Try giving an agent this task in Beacon Run.
 
-For example, ask your agent to extend Buffered Dash.
-
-> Add a second frame with no new input. Verify that the total distance stays at three meters. Then capture a new press and verify that the distance reaches six meters.
+> Change the flight speed from 8 to 10 meters per second, add a fourth gold beacon, and run `dotnet build smoke.slnx -c Release` to verify.
 
 ## Build from source
 

@@ -2,7 +2,7 @@ namespace Smoke.Persistence;
 
 /// <summary>
 /// Manages ordered off-thread world save commits via <see cref="SaveCoordinator{TSnapshot}"/>
-/// and synchronous reloads after pending writes.
+/// and asynchronous reloads after pending writes.
 /// </summary>
 public sealed class SaveSession<TSnapshot> : IAsyncDisposable where TSnapshot : class
 {
@@ -42,22 +42,16 @@ public sealed class SaveSession<TSnapshot> : IAsyncDisposable where TSnapshot : 
         return task;
     }
 
-    public bool TryLoad(out TSnapshot? snapshot)
+    /// <summary>Asynchronously drains any pending save write before loading the save file if present.</summary>
+    public async ValueTask<TSnapshot?> TryLoadAsync(CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        // Drain any in-flight atomic replacement before opening the save file.
         if (_lastSaveTask is { IsCompleted: false } pending)
-            pending.GetAwaiter().GetResult();
+            await pending.WaitAsync(cancellationToken).ConfigureAwait(false);
 
-        if (!File.Exists(SavePath))
-        {
-            snapshot = null;
-            return false;
-        }
-
-        snapshot = _load(SavePath);
-        return true;
+        cancellationToken.ThrowIfCancellationRequested();
+        return File.Exists(SavePath) ? _load(SavePath) : null;
     }
 
     public async ValueTask DisposeAsync()

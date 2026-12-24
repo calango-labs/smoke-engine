@@ -10,6 +10,9 @@ public sealed record RuntimeOptions
     /// <summary>Shows the platform window. Automated readback probes can keep the presentation surface hidden.</summary>
     public bool ShowWindow { get; init; } = true;
 
+    /// <summary>Allows the user to resize the window and maximize it.</summary>
+    public bool Resizable { get; init; } = true;
+
     /// <summary>
     /// Opt-in command source for automated validation. When set, a background thread reads one command per line
     /// and the window thread applies the commands before pumping native events. See <see cref="ScriptedInput"/>.

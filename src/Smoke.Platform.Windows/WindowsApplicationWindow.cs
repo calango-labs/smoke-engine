@@ -8,6 +8,8 @@ public sealed unsafe partial class WindowsApplicationWindow : IApplicationWindow
 {
     private const string ClassName = "Smoke.ApplicationWindow";
     private const uint OverlappedWindow = 0x00CF0000;
+    private const uint ThickFrame = 0x00040000;
+    private const uint MaximizeBox = 0x00010000;
     private const uint PopupWindow = 0x80000000;
     private const int SystemMetricScreenWidth = 0;
     private const int SystemMetricScreenHeight = 1;
@@ -16,13 +18,16 @@ public sealed unsafe partial class WindowsApplicationWindow : IApplicationWindow
     private const uint QuitMessage = 0x0012;
     private const uint RemoveMessage = 1;
     private const int ShowNormal = 1;
-    private static readonly object ClassRegistrationLock = new();
+    private static readonly Lock ClassRegistrationLock = new();
     private static int _registeredWindowCount;
     private static bool _dpiAwarenessRequested;
     private CursorMode _cursorMode = CursorMode.Normal;
     private readonly uint _windowStyle;
+    private volatile bool _closeRequested;
+    private int _clientWidth;
+    private int _clientHeight;
 
-    public WindowsApplicationWindow(string title, int width, int height)
+    public WindowsApplicationWindow(string title, int width, int height, bool resizable = true)
     {
         EnsurePerMonitorDpiAwareness();
         ModuleHandle = WindowsNativeWindow.GetCurrentModule();
@@ -32,7 +37,13 @@ public sealed unsafe partial class WindowsApplicationWindow : IApplicationWindow
             var screenWidth = GetSystemMetrics(SystemMetricScreenWidth);
             var screenHeight = GetSystemMetrics(SystemMetricScreenHeight);
             var borderless = screenWidth > 0 && screenHeight > 0 && width >= screenWidth && height >= screenHeight;
-            _windowStyle = borderless ? PopupWindow : OverlappedWindow;
+            _windowStyle = borderless
+                ? PopupWindow
+                : resizable
+                    ? OverlappedWindow
+                    : OverlappedWindow & ~(ThickFrame | MaximizeBox);
+            _clientWidth = width;
+            _clientHeight = height;
             var (outerWidth, outerHeight) = borderless ? (width, height) : ComputeOuterSize(width, height, _windowStyle);
             var posX = borderless ? 0 : UseDefaultPosition;
             var posY = borderless ? 0 : UseDefaultPosition;
@@ -50,8 +61,15 @@ public sealed unsafe partial class WindowsApplicationWindow : IApplicationWindow
 
     public nint Handle { get; private set; }
     public nint ModuleHandle { get; }
+    public bool IsCloseRequested => _closeRequested;
 
     public void Show() => ShowWindow(Handle, ShowNormal);
+
+    public void Close()
+    {
+        if (Handle != 0)
+            _closeRequested = true;
+    }
 
     public void SetTitle(string title)
     {
@@ -68,6 +86,8 @@ public sealed unsafe partial class WindowsApplicationWindow : IApplicationWindow
         const uint flags = 0x0002 | 0x0004 | 0x0010; // SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
         if (SetWindowPos(Handle, 0, 0, 0, outerWidth, outerHeight, flags) == 0)
             throw new InvalidOperationException($"SetWindowPos failed with Win32 error {Marshal.GetLastPInvokeError()}.");
+        _clientWidth = width;
+        _clientHeight = height;
     }
 
     public void SetCursorMode(CursorMode mode)
@@ -97,20 +117,39 @@ public sealed unsafe partial class WindowsApplicationWindow : IApplicationWindow
         }
     }
 
-    public (uint Width, uint Height) GetDrawableSize() =>
-        IsIconic(Handle) != 0 ? default : WindowsNativeWindow.GetClientSize(Handle);
+    public (int Width, int Height) GetWindowSize() => (_clientWidth, _clientHeight);
+
+    public (uint Width, uint Height) GetDrawableSize()
+    {
+        if (IsIconic(Handle) != 0)
+            return default;
+        var size = WindowsNativeWindow.GetClientSize(Handle);
+        if (size.Width > 0 && size.Height > 0)
+        {
+            _clientWidth = (int)size.Width;
+            _clientHeight = (int)size.Height;
+        }
+        return size;
+    }
 
     public bool PumpMessages()
     {
+        if (_closeRequested)
+            return false;
         while (PeekMessage(out var message, 0, 0, 0, RemoveMessage) != 0)
         {
             if (message.Id == QuitMessage)
+            {
+                _closeRequested = true;
                 return false;
+            }
             TranslateMessage(in message);
             DispatchMessage(in message);
             WindowsNativeWindow.ThrowIfPendingCallbackException();
+            if (_closeRequested)
+                return false;
         }
-        return true;
+        return !_closeRequested;
     }
 
     public void Dispose()

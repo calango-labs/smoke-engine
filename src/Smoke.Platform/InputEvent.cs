@@ -67,4 +67,8 @@ public interface IApplicationWindow
     void SetTitle(string title);
     void SetCursorMode(CursorMode mode) { }
     void SetGamepadVibration(float leftMotor, float rightMotor) { }
+    void Resize(int width, int height);
+    void Close();
+    (int Width, int Height) GetWindowSize();
+    (uint Width, uint Height) GetDrawableSize();
 }

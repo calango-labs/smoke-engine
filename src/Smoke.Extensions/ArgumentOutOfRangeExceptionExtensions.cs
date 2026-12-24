@@ -142,5 +142,12 @@ public static class ArgumentOutOfRangeExceptionExtensions
             if (!value.IsAllFinite || value.X < 0f || value.Y < 0f || value.Z < 0f)
                 throw new ArgumentOutOfRangeException(paramName);
         }
+
+        /// <summary>Requires a vector whose components are finite and greater than zero.</summary>
+        public static void ThrowIfNotFinitePositive(Vector3 value, [CallerArgumentExpression(nameof(value))] string? paramName = null)
+        {
+            if (!value.IsAllFinite || value.X <= 0f || value.Y <= 0f || value.Z <= 0f)
+                throw new ArgumentOutOfRangeException(paramName);
+        }
     }
 }

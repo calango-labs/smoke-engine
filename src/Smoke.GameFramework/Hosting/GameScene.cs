@@ -1,0 +1,228 @@
+using Smoke.Core;
+using Smoke.Extensions;
+using Smoke.Graphics.Abstractions;
+using System.Numerics;
+using System.Runtime.InteropServices;
+
+namespace Smoke.Hosting;
+
+/// <summary>A handle into one append-only scene. Copies share the same transform.</summary>
+public readonly struct Entity
+{
+    internal GameScene Owner { get; }
+    internal int Index { get; }
+
+    internal Entity(GameScene owner, int index) => (Owner, Index) = (owner, index);
+
+    public Vector3 Position
+    {
+        get => Owner.GetPosition(Index);
+        set => Owner.SetPosition(Index, value);
+    }
+
+    public bool Visible
+    {
+        get => Owner.IsVisible(Index);
+        set => Owner.SetVisible(Index, value);
+    }
+}
+
+/// <summary>Translation-only scene that batches entities by shared mesh for instanced rendering. Populate during Load.</summary>
+public sealed class GameScene
+{
+    private readonly record struct Part(int Root, Vector3 Offset, int BatchIndex, int InstanceIndex, int Next);
+
+    private sealed class BatchGroup(
+        MeshData mesh,
+        ReadOnlyMemory<RgbaTextureImage> images,
+        ReadOnlyMemory<MeshTexture> textures,
+        Vector3 boundsMin,
+        Vector3 boundsMax)
+    {
+        public MeshData Mesh { get; } = mesh;
+        public ReadOnlyMemory<RgbaTextureImage> Images { get; } = images;
+        public ReadOnlyMemory<MeshTexture> Textures { get; } = textures;
+        public Vector3 BoundsMin { get; } = boundsMin;
+        public Vector3 BoundsMax { get; } = boundsMax;
+        public List<ViewportMeshInstance> Instances { get; } = [];
+        public MeshBatchHandle Handle { get; set; }
+    }
+
+    private readonly Scene _scene = new();
+    private readonly List<BatchGroup> _batches = [];
+    private readonly Dictionary<MeshData, int> _defaultBatchByMesh = new(ReferenceEqualityComparer.Instance);
+    private readonly List<Part> _parts = [];
+    private readonly List<int> _firstPart = [];
+    private readonly List<bool> _visible = [];
+    private readonly List<int> _dirty = [];
+    private bool[]? _queued;
+
+    public Entity Add(MeshVisual visual, Vector3 position = default, Vector3? color = null)
+    {
+        EnsureLoading();
+        ArgumentNullException.ThrowIfNull(visual.Mesh, nameof(visual));
+        ArgumentOutOfRangeException.ThrowIfNotFinite(position);
+        var tint = ValidateColor(color);
+
+        int index = _scene.AddEntity(visual.Mesh.Name, Matrix4x4.CreateTranslation(position));
+        _visible.Add(true);
+        _firstPart.Add(-1);
+        AddPart(index, visual, position, Vector3.Zero, tint);
+        return new Entity(this, index);
+    }
+
+    /// <summary>Attaches additional geometry that shares the root entity's transform and visibility.</summary>
+    public void Attach(Entity root, MeshVisual visual, Vector3 offset = default, Vector3? color = null)
+    {
+        EnsureLoading();
+        if (root.Owner != this)
+            throw new ArgumentException("Expected an entity in this scene.", nameof(root));
+        ArgumentNullException.ThrowIfNull(visual.Mesh, nameof(visual));
+        ArgumentOutOfRangeException.ThrowIfNotFinite(offset);
+        var tint = ValidateColor(color);
+
+        AddPart(root.Index, visual, GetPosition(root.Index) + offset, offset, tint);
+    }
+
+    private void AddPart(int root, in MeshVisual visual, Vector3 worldPosition, Vector3 offset, Vector3 tint)
+    {
+        int batchIndex = GetOrCreateBatch(in visual);
+        var batch = _batches[batchIndex];
+        int instanceIndex = batch.Instances.Count;
+        batch.Instances.Add(new ViewportMeshInstance(worldPosition, Quaternion.Identity, visual.Scale) { Tint = tint });
+        _parts.Add(new Part(root, offset, batchIndex, instanceIndex, _firstPart[root]));
+        _firstPart[root] = _parts.Count - 1;
+    }
+
+    private int GetOrCreateBatch(in MeshVisual visual)
+    {
+        bool hasTextures = !visual.Images.IsEmpty || !visual.Textures.IsEmpty;
+        if (!hasTextures && _defaultBatchByMesh.TryGetValue(visual.Mesh, out int existingDefault))
+            return existingDefault;
+
+        var (boundsMin, boundsMax) = ComputeLocalBounds(visual.Mesh);
+        int batchIndex = _batches.Count;
+        _batches.Add(new BatchGroup(visual.Mesh, visual.Images, visual.Textures, boundsMin, boundsMax));
+        if (!hasTextures)
+            _defaultBatchByMesh.Add(visual.Mesh, batchIndex);
+        return batchIndex;
+    }
+
+    private static (Vector3 Min, Vector3 Max) ComputeLocalBounds(MeshData mesh)
+    {
+        var vertices = mesh.Vertices.Span;
+        if (vertices.IsEmpty)
+            return (Vector3.Zero, Vector3.Zero);
+        Vector3 min = new(float.MaxValue);
+        Vector3 max = new(float.MinValue);
+        for (int i = 0; i < vertices.Length; i++)
+        {
+            var v = vertices[i];
+            var p = new Vector3(v.X, v.Y, v.Z);
+            min = Vector3.Min(min, p);
+            max = Vector3.Max(max, p);
+        }
+        return (min, max);
+    }
+
+    private static Vector3 ValidateColor(Vector3? color)
+    {
+        var tint = color ?? Vector3.One;
+        ArgumentOutOfRangeException.ThrowIfNotNormalized(tint.X);
+        ArgumentOutOfRangeException.ThrowIfNotNormalized(tint.Y);
+        ArgumentOutOfRangeException.ThrowIfNotNormalized(tint.Z);
+        return tint;
+    }
+
+    private void EnsureLoading()
+    {
+        if (_queued is not null)
+            throw new InvalidOperationException("Modify the scene during Load.");
+    }
+
+    internal Vector3 GetPosition(int index) => _scene[index].LocalTransform.Translation;
+    internal bool IsVisible(int index) => _visible[index];
+
+    internal void SetPosition(int index, Vector3 position)
+    {
+        ArgumentOutOfRangeException.ThrowIfNotFinite(position);
+        if (GetPosition(index) == position) return;
+        _scene.SetLocalTransform(index, Matrix4x4.CreateTranslation(position));
+        MarkDirty(index);
+    }
+
+    internal void SetVisible(int index, bool visible)
+    {
+        if (_visible[index] == visible) return;
+        _visible[index] = visible;
+        MarkDirty(index);
+    }
+
+    public void Seal()
+    {
+        if (_queued is not null) return;
+        _queued = new bool[_scene.Count];
+        _dirty.EnsureCapacity(_scene.Count);
+    }
+
+    // A moving entity can own several parts across batches. Submit each part once after all catch-up steps.
+    private void MarkDirty(int index)
+    {
+        if (_queued is null || _queued[index]) return;
+        _queued[index] = true;
+        _dirty.Add(index);
+    }
+
+    public void Initialize(IViewportRenderer renderer)
+    {
+        Seal();
+        if (_batches.Count == 0) return;
+
+        Vector3 min = new(float.MaxValue);
+        Vector3 max = new(float.MinValue);
+        for (int i = 0; i < _parts.Count; i++)
+        {
+            var part = _parts[i];
+            var batch = _batches[part.BatchIndex];
+            var instance = Resolve(in part, batch.Instances[part.InstanceIndex]);
+            batch.Instances[part.InstanceIndex] = instance;
+            min = Vector3.Min(min, instance.Position + batch.BoundsMin * instance.Scale);
+            max = Vector3.Max(max, instance.Position + batch.BoundsMax * instance.Scale);
+        }
+
+        renderer.SetBatchPreview("Scene", min, max);
+        for (int i = 0; i < _batches.Count; i++)
+        {
+            var batch = _batches[i];
+            batch.Handle = renderer.AddMeshBatch(
+                batch.Mesh,
+                CollectionsMarshal.AsSpan(batch.Instances),
+                batch.Images,
+                batch.Textures);
+        }
+
+        _dirty.Clear();
+        Array.Clear(_queued!);
+    }
+
+    private ViewportMeshInstance Resolve(in Part part, ViewportMeshInstance current) =>
+        current with { Position = GetPosition(part.Root) + part.Offset, Visible = _visible[part.Root] };
+
+    public void Draw(IViewportRenderer renderer)
+    {
+        for (int d = 0; d < _dirty.Count; d++)
+        {
+            int root = _dirty[d];
+            for (int i = _firstPart[root]; i >= 0; i = _parts[i].Next)
+            {
+                var part = _parts[i];
+                var batch = _batches[part.BatchIndex];
+                var instance = Resolve(in part, batch.Instances[part.InstanceIndex]);
+                batch.Instances[part.InstanceIndex] = instance;
+                renderer.SetMeshBatchInstance(batch.Handle, part.InstanceIndex, instance);
+            }
+            _queued![root] = false;
+        }
+        _dirty.Clear();
+    }
+}

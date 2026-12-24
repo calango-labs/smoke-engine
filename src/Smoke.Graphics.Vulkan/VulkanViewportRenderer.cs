@@ -11,7 +11,7 @@ using VkSemaphore = Silk.NET.Vulkan.Semaphore;
 namespace Smoke.Graphics.Vulkan;
 
 /// <summary>Owns a Vulkan instance, presentation surface, swapchain, and sample geometry pipeline for one native window.</summary>
-public sealed unsafe partial class VulkanViewportRenderer : IViewportRenderer, IVulkanPassHost, IViewportShaderHotReload
+public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanPassHost, IViewportShaderHotReload
 {
     // The compiler removes these calls when the fog module is excluded.
     partial void InitializeFog();

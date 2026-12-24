@@ -1,0 +1,113 @@
+using Smoke.Camera;
+using Smoke.Graphics.Abstractions;
+using Smoke.Hosting;
+using Smoke.Runtime;
+using System.Numerics;
+
+namespace Smoke;
+
+/// <summary>Optional fixed-step game entry point. The window owns one game and its host.</summary>
+public abstract class Game : GameSubsystem
+{
+    private ApplicationWindow? _window;
+
+    protected ApplicationWindow Window => _window ?? throw new InvalidOperationException(
+        "Window is not available until the game is attached to a host.");
+    protected GameScene Scene { get; } = new();
+    protected FollowCameraController Camera { get; } = new();
+    protected Vector3 Movement { get; private set; }
+
+    public static Task RunAsync<T>(Action<GameOptions>? configure = null, CancellationToken cancellationToken = default)
+        where T : Game, new()
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var configuration = GameOptions.ConfigureAndFreeze(configure);
+        return RunAsyncCore<T>(configuration, cancellationToken);
+    }
+
+    public static Task RunAsync<T>(CancellationToken cancellationToken) where T : Game, new() =>
+        RunAsync<T>(null, cancellationToken);
+
+    private static async Task RunAsyncCore<T>(GameConfiguration configuration, CancellationToken cancellationToken)
+        where T : Game, new()
+    {
+        await using var window = GameWindow.CreateUnloaded(new T(), configuration);
+        await SmokeRuntime.RunAsync(
+            configuration.Window.Title,
+            configuration.Window.Width,
+            configuration.Window.Height,
+            window,
+            options: window.CreateRuntimeOptions(),
+            cancellationToken: cancellationToken);
+    }
+
+    protected virtual void Load() { }
+
+    protected virtual ValueTask LoadAsync(CancellationToken cancellationToken)
+    {
+        Load();
+        return ValueTask.CompletedTask;
+    }
+
+    protected abstract void Update(float deltaTime);
+    protected virtual void Restart() { }
+    protected virtual void Unload() { }
+
+    protected virtual ValueTask UnloadAsync(CancellationToken cancellationToken)
+    {
+        Unload();
+        return ValueTask.CompletedTask;
+    }
+
+    protected virtual void ConfigureRenderer(IViewportRenderer renderer) { }
+    protected virtual void Draw(IViewportRenderer renderer) { }
+
+    protected sealed override void OnInitialize()
+    {
+        Load();
+        Scene.Seal();
+    }
+
+    protected sealed override async ValueTask OnInitializeAsync(CancellationToken cancellationToken)
+    {
+        await LoadAsync(cancellationToken);
+        Scene.Seal();
+    }
+
+    protected sealed override void OnShutdown() => Unload();
+
+    protected sealed override ValueTask OnShutdownAsync(CancellationToken cancellationToken) =>
+        UnloadAsync(cancellationToken);
+
+    protected sealed override void OnFixedUpdate(in FixedStepContext step) => Update(step.StepSecondsF);
+
+    internal void AttachWindow(ApplicationWindow window)
+    {
+        ArgumentNullException.ThrowIfNull(window);
+        if (_window is not null)
+            throw new InvalidOperationException($"Game '{GetType().Name}' is already attached to a window.");
+        _window = window;
+    }
+
+    internal void Move(Vector3 direction) => Movement = direction.LengthSquared() > 1
+        ? Vector3.Normalize(direction) : direction;
+
+    internal void ResetGame()
+    {
+        Movement = Vector3.Zero;
+        Restart();
+    }
+
+    internal void InitializeView(IViewportRenderer renderer)
+    {
+        ConfigureRenderer(renderer);
+        Scene.Initialize(renderer);
+    }
+
+    internal void Present(IViewportRenderer renderer)
+    {
+        Scene.Draw(renderer);
+        renderer.SetCamera(Camera.GetCamera());
+        Draw(renderer);
+    }
+}

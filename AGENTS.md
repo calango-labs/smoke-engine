@@ -8,4 +8,8 @@ Preserve established numeric type names such as `Vector3`. Use uppercase `UI` in
 
 # Project boundaries
 
-Use direct namespaces such as `Smoke.Hosting` and `Smoke.Input` in the `Smoke.GameFramework` assembly. Keep the engine, samples and tools independent of game repositories, production content and Python. Run `dotnet test smoke.slnx -c Release` and the Beacon Run headless check before submitting changes.
+Use direct namespaces such as `Smoke.Hosting` and `Smoke.Input` in the `Smoke.GameFramework` assembly. Keep the engine, samples and tools independent of game repositories, production content and Python. Run `dotnet test smoke.slnx -c Release` before submitting changes.
+
+# Design principles
+
+Simplify whenever possible. Breaking changes are acceptable when they reduce API surface, remove compatibility shims, or make contracts clearer.

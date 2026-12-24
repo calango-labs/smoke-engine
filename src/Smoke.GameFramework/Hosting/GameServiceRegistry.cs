@@ -168,6 +168,30 @@ public sealed class GameServiceRegistry
         Array.Clear(_contributorBuckets);
     }
 
+    internal async ValueTask<List<Exception>?> DisposeOwnedServicesAsync(List<Exception>? errors)
+    {
+        _frozen = true;
+        for (var i = _owned.Count - 1; i >= 0; i--)
+        {
+            var owned = _owned[i];
+            try
+            {
+                if (owned is IAsyncDisposable asyncDisposable)
+                    await asyncDisposable.DisposeAsync();
+                else
+                    owned.Dispose();
+            }
+            catch (Exception error)
+            {
+                (errors ??= []).Add(error);
+            }
+        }
+        _owned.Clear();
+        Array.Clear(_slots);
+        Array.Clear(_contributorBuckets);
+        return errors;
+    }
+
     private void EnsureCapacity(int slot)
     {
         if (slot < _slots.Length)

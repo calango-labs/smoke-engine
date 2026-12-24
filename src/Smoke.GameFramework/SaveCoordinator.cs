@@ -9,7 +9,8 @@ public sealed class SaveCoordinator<TSnapshot> : IAsyncDisposable where TSnapsho
     private static readonly HashSet<string> OwnedDestinations = new(
         OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
-    private readonly object _gate = new();
+    private static readonly Lock DestinationsLock = new();
+    private readonly Lock _gate = new();
     private readonly string _destination;
     private readonly Func<string, TSnapshot, CancellationToken, Task> _writeAsync;
     private Task? _active;
@@ -24,7 +25,7 @@ public sealed class SaveCoordinator<TSnapshot> : IAsyncDisposable where TSnapsho
         _destination = Path.GetFullPath(path);
         _writeAsync = writeAsync;
 
-        lock (OwnedDestinations)
+        lock (DestinationsLock)
         {
             if (!OwnedDestinations.Add(_destination))
                 throw new InvalidOperationException("A save coordinator already owns this destination.");
@@ -90,7 +91,7 @@ public sealed class SaveCoordinator<TSnapshot> : IAsyncDisposable where TSnapsho
         if (tail is not null)
             await tail.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
 
-        lock (OwnedDestinations)
+        lock (DestinationsLock)
             OwnedDestinations.Remove(_destination);
     }
 }

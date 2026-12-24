@@ -9,24 +9,32 @@ namespace Smoke.Platform.Sdl;
 /// </remarks>
 public sealed unsafe class SdlApplicationWindow : IApplicationWindow, IDisposable
 {
-    private static readonly object InitLock = new();
+    private static readonly Lock InitLock = new();
     private static int _activeWindows;
 
     private nint _window;
     private uint _windowId;
     private nint _metalView;
     private CursorMode _cursorMode = CursorMode.Normal;
+    private volatile bool _closeRequested;
+    private int _width;
+    private int _height;
 
-    public SdlApplicationWindow(string title, int width, int height)
+    public SdlApplicationWindow(string title, int width, int height, bool resizable = true)
     {
         ArgumentNullException.ThrowIfNull(title);
+        _width = width;
+        _height = height;
         AcquireSdl();
+
+        var flags = SdlNative.WindowHidden | SdlNative.WindowHighPixelDensity | SdlNative.WindowMetal;
+        if (resizable)
+            flags |= SdlNative.WindowResizable;
 
         var titleBytes = Marshal.StringToCoTaskMemUTF8(title);
         try
         {
-            _window = SdlNative.CreateWindow((byte*)titleBytes, width, height,
-                SdlNative.WindowHidden | SdlNative.WindowResizable | SdlNative.WindowHighPixelDensity | SdlNative.WindowMetal);
+            _window = SdlNative.CreateWindow((byte*)titleBytes, width, height, flags);
         }
         finally
         {
@@ -54,11 +62,18 @@ public sealed unsafe class SdlApplicationWindow : IApplicationWindow, IDisposabl
 
     /// <summary>The <c>CAMetalLayer</c> that backs the window's drawable area.</summary>
     public nint MetalLayer { get; private set; }
+    public bool IsCloseRequested => _closeRequested;
 
     public void Show()
     {
         ObjectDisposedException.ThrowIf(_window == 0, this);
         SdlNative.ShowWindow(_window);
+    }
+
+    public void Close()
+    {
+        if (_window != 0)
+            _closeRequested = true;
     }
 
     public void SetTitle(string title)
@@ -91,7 +106,11 @@ public sealed unsafe class SdlApplicationWindow : IApplicationWindow, IDisposabl
         ObjectDisposedException.ThrowIf(_window == 0, this);
         if (SdlNative.SetWindowSize(_window, width, height) == 0)
             throw new InvalidOperationException($"SDL_SetWindowSize failed: {SdlNative.LastError()}");
+        _width = width;
+        _height = height;
     }
+
+    public (int Width, int Height) GetWindowSize() => (_width, _height);
 
     /// <summary>Returns the drawable size in pixels, or zero while minimized.</summary>
     public (uint Width, uint Height) GetDrawableSize()
@@ -109,6 +128,8 @@ public sealed unsafe class SdlApplicationWindow : IApplicationWindow, IDisposabl
     public bool PumpEvents(Action<InputEvent>? handler)
     {
         ObjectDisposedException.ThrowIf(_window == 0, this);
+        if (_closeRequested)
+            return false;
         var open = true;
         SdlEvent sdlEvent;
         while (SdlNative.PollEvent(&sdlEvent) != 0)
@@ -116,7 +137,18 @@ public sealed unsafe class SdlApplicationWindow : IApplicationWindow, IDisposabl
             if (sdlEvent.Type == SdlEvent.Quit ||
                 (sdlEvent.Type == SdlEvent.WindowCloseRequested && sdlEvent.WindowId == _windowId))
             {
+                _closeRequested = true;
                 open = false;
+                continue;
+            }
+
+            if (sdlEvent.Type == SdlEvent.WindowResized && sdlEvent.WindowId == _windowId)
+            {
+                if (sdlEvent.WindowData1 > 0 && sdlEvent.WindowData2 > 0)
+                {
+                    _width = sdlEvent.WindowData1;
+                    _height = sdlEvent.WindowData2;
+                }
                 continue;
             }
 

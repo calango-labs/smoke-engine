@@ -8,7 +8,7 @@ namespace Smoke.Hosting;
 /// <see cref="GameSubsystem"/> execution. Can be constructed via <see cref="GameHostBuilder"/> or subclassed
 /// (EF Core <c>DbContext</c> style) by overriding <see cref="OnConfiguring"/> and <see cref="ShouldPauseSimulation"/>.
 /// </summary>
-public class GameHost : IDisposable
+public class GameHost : IDisposable, IAsyncDisposable
 {
     private readonly GameHostBuilder _builder;
     private GameContext? _context;
@@ -97,6 +97,50 @@ public class GameHost : IDisposable
         catch (Exception startup)
         {
             try { Dispose(); }
+            catch (Exception cleanup) { throw new AggregateException(startup, cleanup); }
+            throw;
+        }
+    }
+
+    /// <summary>Asynchronously initializes the host and all registered subsystems in order.</summary>
+    public async ValueTask InitializeAsync(CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_initializing || _initialized)
+            throw new InvalidOperationException($"{nameof(GameHost)} is already initialized.");
+
+        _initializing = true;
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            OnConfiguring(_builder);
+            _builder.Seal();
+
+            var (context, subsystems) = _builder.BuildParts();
+            foreach (var subsystem in subsystems)
+                subsystem.Attach(context);
+            foreach (var subsystem in subsystems)
+                subsystem.InvokeRegisterServices();
+            context.Services.Freeze();
+            _context = context;
+            _subsystems = subsystems;
+            _renderSubsystems = CollectRenderSubsystems(subsystems);
+            _saveParticipants = CollectSaveParticipants(subsystems, context.Services.GetContributors<ISaveParticipant>());
+
+            while (_started < _subsystems.Length)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var subsystem = _subsystems[_started++];
+                await subsystem.InvokeInitializeAsync(cancellationToken);
+            }
+
+            _initializing = false;
+            _initialized = true;
+            OnInitialized();
+        }
+        catch (Exception startup)
+        {
+            try { await DisposeAsync(); }
             catch (Exception cleanup) { throw new AggregateException(startup, cleanup); }
             throw;
         }
@@ -257,6 +301,35 @@ public class GameHost : IDisposable
         }
         _builder.Seal();
         _builder.Services.DisposeOwnedServices(ref errors);
+        _initialized = false;
+        _subsystems = [];
+        _renderSubsystems = [];
+        _saveParticipants = [];
+        GC.SuppressFinalize(this);
+        if (errors is not null)
+            throw new AggregateException(errors);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_disposed)
+            return;
+
+        _disposed = true;
+        List<Exception>? errors = null;
+        if (_initialized)
+        {
+            try { OnShuttingDown(); }
+            catch (Exception error) { (errors ??= []).Add(error); }
+        }
+
+        while (_started > 0)
+        {
+            try { await _subsystems[--_started].DisposeAsync(); }
+            catch (Exception error) { (errors ??= []).Add(error); }
+        }
+        _builder.Seal();
+        errors = await _builder.Services.DisposeOwnedServicesAsync(errors);
         _initialized = false;
         _subsystems = [];
         _renderSubsystems = [];

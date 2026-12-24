@@ -23,7 +23,7 @@ public sealed class GameContext
 /// Base class for modular gameplay systems managed by <see cref="GameHost"/>.
 /// Subclasses override only the lifecycle hooks they need (Template Method pattern).
 /// </summary>
-public abstract class GameSubsystem : IDisposable
+public abstract class GameSubsystem : IDisposable, IAsyncDisposable
 {
     private GameContext? _context;
     private bool _disposed;
@@ -52,6 +52,7 @@ public abstract class GameSubsystem : IDisposable
 
     internal void InvokeRegisterServices() => OnRegisterServices(Services);
     internal void InvokeInitialize() => OnInitialize();
+    internal ValueTask InvokeInitializeAsync(CancellationToken cancellationToken) => OnInitializeAsync(cancellationToken);
     internal void InvokeFixedUpdate(in FixedStepContext step) => OnFixedUpdate(in step);
     internal void InvokeUpdate(in FrameStepContext frame) => OnUpdate(in frame);
     internal void InvokeLateUpdate(in FrameStepContext frame) => OnLateUpdate(in frame);
@@ -63,10 +64,20 @@ public abstract class GameSubsystem : IDisposable
     protected virtual void OnRegisterServices(GameServiceRegistry services) { }
 
     protected virtual void OnInitialize() { }
+    protected virtual ValueTask OnInitializeAsync(CancellationToken cancellationToken)
+    {
+        OnInitialize();
+        return ValueTask.CompletedTask;
+    }
     protected virtual void OnFixedUpdate(in FixedStepContext step) { }
     protected virtual void OnUpdate(in FrameStepContext frame) { }
     protected virtual void OnLateUpdate(in FrameStepContext frame) { }
     protected virtual void OnShutdown() { }
+    protected virtual ValueTask OnShutdownAsync(CancellationToken cancellationToken)
+    {
+        OnShutdown();
+        return ValueTask.CompletedTask;
+    }
 
     public void Dispose()
     {
@@ -75,6 +86,16 @@ public abstract class GameSubsystem : IDisposable
 
         _disposed = true;
         OnShutdown();
+        GC.SuppressFinalize(this);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_disposed)
+            return;
+
+        _disposed = true;
+        await OnShutdownAsync(CancellationToken.None);
         GC.SuppressFinalize(this);
     }
 }
