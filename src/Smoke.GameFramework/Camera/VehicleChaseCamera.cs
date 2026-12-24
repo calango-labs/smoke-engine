@@ -1,6 +1,6 @@
 using System.Numerics;
 
-namespace Smoke.GameFramework.Camera;
+namespace Smoke.Camera;
 
 /// <summary>Where the driving camera orbits and how wide it sees for one frame.</summary>
 /// <param name="Pivot">Point the camera orbits and looks through, above and ahead of the vehicle.</param>

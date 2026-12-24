@@ -2,7 +2,7 @@ using Smoke.Extensions;
 using Smoke.Mathematics;
 using System.Numerics;
 
-namespace Smoke.GameFramework.Camera;
+namespace Smoke.Camera;
 
 /// <summary>Runtime diagnostic camera mode used to inspect world geometry, physics colliders, and spatial zones.</summary>
 public enum DiagnosticCameraMode : byte

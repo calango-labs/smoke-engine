@@ -1,4 +1,4 @@
-namespace Smoke.GameFramework.Input;
+namespace Smoke.Input;
 
 /// <summary>Combines time-limited haptic requests for a two-motor controller.</summary>
 public struct VibrationPulse

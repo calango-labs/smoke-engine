@@ -1,7 +1,7 @@
 using Smoke.Extensions;
 using System.Numerics;
 
-namespace Smoke.GameFramework.Input;
+namespace Smoke.Input;
 
 /// <summary>Response curve preset shaping analog stick deflection into gameplay input.</summary>
 public enum AnalogCurvePreset : byte

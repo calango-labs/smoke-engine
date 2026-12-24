@@ -1,4 +1,4 @@
-namespace Smoke.GameFramework.Input;
+namespace Smoke.Input;
 
 /// <summary>Triggers once per continuous hold that reaches the supplied duration.</summary>
 public struct HoldTrigger

@@ -14,12 +14,14 @@ The sample prints `2 ticks, 3 meters`. It runs without a window, GPU or game ass
 
 ## Basic usage
 
-A button press can arrive between simulation ticks. On a slow frame, the next update might run twice. Use [BufferedPress](src/GameFramework/Smoke.GameFramework/Input/BufferedPress.cs) to remember the press and consume it exactly once.
+Reference `Smoke.GameFramework` and import the namespaces you use, such as `Smoke.Input` or `Smoke.Camera`.
+
+A button press can arrive between simulation ticks. On a slow frame, the next update might run twice. Use [BufferedPress](src/Smoke.GameFramework/Input/BufferedPress.cs) to remember the press and consume it exactly once.
 
 ```csharp
 using System.Numerics;
 using Smoke.Core;
-using Smoke.GameFramework.Input;
+using Smoke.Input;
 using Smoke.Mathematics;
 
 var clock = new FixedStepClock(stepSeconds: 1.0 / 60);
@@ -57,4 +59,4 @@ For example, ask your agent to extend the sample.
 dotnet build smoke.slnx -c Release
 ```
 
-Explore the [simulation clock](src/Core/Smoke.Core/FixedStepClock.cs), [camera math](src/Core/Smoke.Mathematics/OrbitCamera.cs) and [Game Framework](src/GameFramework/Smoke.GameFramework).
+Explore the [simulation clock](src/Smoke.Core/FixedStepClock.cs), [camera math](src/Smoke.Mathematics/Camera3D.cs) and [Game Framework](src/Smoke.GameFramework).

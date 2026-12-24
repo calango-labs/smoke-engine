@@ -4,6 +4,6 @@
     <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../src/GameFramework/Smoke.GameFramework/Smoke.GameFramework.csproj" />
+    <ProjectReference Include="../../src/Smoke.GameFramework/Smoke.GameFramework.csproj" />
   </ItemGroup>
 </Project>

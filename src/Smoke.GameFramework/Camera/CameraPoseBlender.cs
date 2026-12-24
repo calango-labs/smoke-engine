@@ -1,7 +1,7 @@
 using Smoke.Extensions;
 using System.Numerics;
 
-namespace Smoke.GameFramework.Camera;
+namespace Smoke.Camera;
 
 /// <summary>
 /// Smoothly blends from a captured starting <see cref="CameraPose"/> toward a live target pose

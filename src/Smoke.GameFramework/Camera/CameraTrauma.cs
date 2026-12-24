@@ -2,7 +2,7 @@ using Smoke.Extensions;
 using Smoke.Mathematics;
 using System.Numerics;
 
-namespace Smoke.GameFramework.Camera;
+namespace Smoke.Camera;
 
 /// <summary>Additive translational and angular shake offset produced by <see cref="CameraTrauma"/>.</summary>
 public readonly record struct CameraShakeOffset(

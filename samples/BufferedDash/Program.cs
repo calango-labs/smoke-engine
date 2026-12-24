@@ -1,6 +1,6 @@
 using System.Numerics;
 using Smoke.Core;
-using Smoke.GameFramework.Input;
+using Smoke.Input;
 using Smoke.Mathematics;
 
 var clock = new FixedStepClock(stepSeconds: 1.0 / 60);

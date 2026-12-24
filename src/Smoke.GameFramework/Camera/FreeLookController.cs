@@ -1,6 +1,6 @@
 using Smoke.Mathematics;
 
-namespace Smoke.GameFramework.Camera;
+namespace Smoke.Camera;
 
 /// <summary>Orbits independently of the movement yaw and eases back when released.</summary>
 public sealed class FreeLookController(ThirdPersonCameraBase camera)

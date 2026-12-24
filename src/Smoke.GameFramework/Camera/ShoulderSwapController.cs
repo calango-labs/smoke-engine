@@ -1,6 +1,6 @@
 using Smoke.Extensions;
 
-namespace Smoke.GameFramework.Camera;
+namespace Smoke.Camera;
 
 /// <summary>
 /// Smoothly blends the third-person over-shoulder camera offset between right (+1) and left (-1) shoulders.

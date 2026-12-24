@@ -1,8 +1,8 @@
 <Solution>
   <Project Path="samples/BufferedDash/BufferedDash.csproj" />
-  <Project Path="src/Core/Smoke.Core/Smoke.Core.csproj" />
-  <Project Path="src/Core/Smoke.Diagnostics/Smoke.Diagnostics.csproj" />
-  <Project Path="src/Core/Smoke.Extensions/Smoke.Extensions.csproj" />
-  <Project Path="src/Core/Smoke.Mathematics/Smoke.Mathematics.csproj" />
-  <Project Path="src/GameFramework/Smoke.GameFramework/Smoke.GameFramework.csproj" />
+  <Project Path="src/Smoke.Core/Smoke.Core.csproj" />
+  <Project Path="src/Smoke.Diagnostics/Smoke.Diagnostics.csproj" />
+  <Project Path="src/Smoke.Extensions/Smoke.Extensions.csproj" />
+  <Project Path="src/Smoke.Mathematics/Smoke.Mathematics.csproj" />
+  <Project Path="src/Smoke.GameFramework/Smoke.GameFramework.csproj" />
 </Solution>

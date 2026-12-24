@@ -1,6 +1,6 @@
 using System.Numerics;
 
-namespace Smoke.GameFramework.Camera;
+namespace Smoke.Camera;
 
 /// <summary>Computed camera pose for a single frame.</summary>
 public readonly record struct CameraPose(

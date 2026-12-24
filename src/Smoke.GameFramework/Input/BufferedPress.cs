@@ -1,4 +1,4 @@
-namespace Smoke.GameFramework.Input;
+namespace Smoke.Input;
 
 /// <summary>Retains a press until the simulation consumes or clears it.</summary>
 public struct BufferedPress
