@@ -50,7 +50,8 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IDisposable
     private RayInput* _parallelRaysPtr;
     private RawRayHit* _parallelHitsPtr;
     private int _parallelRayCount;
-    private int _parallelWorkerCount;
+    private const int RayBlockSize = 256;
+    private int _nextRayBlock;
     private bool _disposed;
 
     public static int RecommendedWorkerThreadCount => JobCoordinator.RecommendedWorkerCount;
@@ -717,9 +718,8 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IDisposable
         if (count == 0)
             return 0;
 
-        const int parallelThreshold = 256;
         var workerCount = _threadDispatcher.ThreadCount;
-        if (count >= parallelThreshold && workerCount > 1)
+        if (count > RayBlockSize && workerCount > 1)
             return RaycastBatchParallel(rays, hits, hitMask, workerCount);
 
         var totalHits = 0;
@@ -784,14 +784,14 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IDisposable
         if (_rayBatchScratch.Length < count)
             _rayBatchScratch = new RawRayHit[count];
 
-        var activeWorkers = Math.Min(workerCount, (count + 255) / 256);
+        var activeWorkers = Math.Min(workerCount, 1 + (count - 1) / RayBlockSize);
         fixed (RayInput* raysPtr = rays)
         fixed (RawRayHit* rawPtr = _rayBatchScratch)
         {
             _parallelRaysPtr = raysPtr;
             _parallelHitsPtr = rawPtr;
             _parallelRayCount = count;
-            _parallelWorkerCount = activeWorkers;
+            _nextRayBlock = 0;
             try
             {
                 _threadDispatcher.DispatchWorkers(_parallelRaycastWorker, activeWorkers);
@@ -801,7 +801,6 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IDisposable
                 _parallelRaysPtr = null;
                 _parallelHitsPtr = null;
                 _parallelRayCount = 0;
-                _parallelWorkerCount = 0;
             }
         }
 
@@ -839,9 +838,17 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IDisposable
     private void ExecuteParallelRaycastWorker(int workerIndex)
     {
         var count = _parallelRayCount;
-        var workers = _parallelWorkerCount;
-        var start = (int)((long)count * workerIndex / workers);
-        var end = (int)((long)count * (workerIndex + 1) / workers);
+        // A busy coordinator runs only worker zero, so each worker must be able to drain the batch.
+        int block;
+        while ((block = Interlocked.Increment(ref _nextRayBlock) - 1) <= (count - 1) / RayBlockSize)
+        {
+            int start = block * RayBlockSize;
+            RaycastBlock(workerIndex, start, start + Math.Min(RayBlockSize, count - start));
+        }
+    }
+
+    private void RaycastBlock(int workerIndex, int start, int end)
+    {
         var rays = _parallelRaysPtr;
         var results = _parallelHitsPtr;
         var pool = _threadDispatcher.WorkerPools[workerIndex];

@@ -265,6 +265,18 @@ float temporalAlpha() {
 #endif
 #include "viewport/local-lights.glsl"
 
+const float minimumLocalAttenuation = 1e-4;
+
+void scatterRain(vec3 incident, vec3 lDir, vec3 viewDirection, vec3 baseColor,
+                 inout vec3 shaded, inout float rainGlint) {
+    // Droplets transmit and scatter light. The billboard normal describes its orientation to the camera only.
+    float forwardScatter = pow(max(dot(viewDirection, -lDir), 0.0), 3.0);
+    float incidentLuma = dot(incident, vec3(0.2126, 0.7152, 0.0722));
+    float scatter = (1.15 + 1.2 * forwardScatter) / (1.0 + 0.25 * incidentLuma);
+    shaded += mix(baseColor, vec3(1.0), 0.60) * incident * scatter;
+    rainGlint += incidentLuma;
+}
+
 void main() {
 #ifndef SMOKE_LEAN_OPAQUE
     // Every sample, unless an impostor's bark narrows it (impostorBarkCoverage).
@@ -877,8 +889,8 @@ void main() {
         if (lightRange.y > 0u) {
             bool localGgx = specularEnabled && shadow.skyAmbient.w > 0.5;
             vec3 diffuseScale = baseColor * ((specularEnabled ? (1.0 - metallic) : 1.0) * 0.78);
-            if ((SMOKE_SIMPLE_POINT_LIGHTS_ONLY != 0u || localLightsAllSimplePoints()) && shaderPreset != 5) {
-                if (!localGgx) {
+            if (SMOKE_SIMPLE_POINT_LIGHTS_ONLY != 0u || localLightsAllSimplePoints()) {
+                if (!localGgx && shaderPreset != 5) {
                     vec3 pointAccum = vec3(0.0);
                     for (uint ci = 0u; ci < lightRange.y; ci++) {
                         uint lightIndex = clustered ? clusterGrid.indices[lightRange.x + ci] : ci;
@@ -896,6 +908,8 @@ void main() {
                         float ratio2 = dist2 * colorInvRangeSq.w;
                         float window = 1.0 - ratio2 * ratio2;
                         float attenuation = (window * window) / (dist2 + 0.35);
+                        if (attenuation <= minimumLocalAttenuation)
+                            continue;
                         pointAccum += colorInvRangeSq.rgb * (attenuation * nDotL);
                     }
                     shaded += diffuseScale * pointAccum;
@@ -913,7 +927,7 @@ void main() {
                         if (dist2 <= 1e-6 || dist2 >= posRangeSq.w)
                             continue;
                         float nDotToLight = dot(normal, toLight);
-                        if (nDotToLight <= 0.0)
+                        if (nDotToLight <= 0.0 && shaderPreset != 5)
                             continue;
                         vec4 colorInvRangeSq = localLightData.pointLights[lightIndex].colorInvRangeSq;
                         float invDist = inversesqrt(dist2);
@@ -922,7 +936,13 @@ void main() {
                         float ratio2 = dist2 * colorInvRangeSq.w;
                         float window = 1.0 - ratio2 * ratio2;
                         float attenuation = (window * window) / (dist2 + 0.35);
+                        if (attenuation <= minimumLocalAttenuation)
+                            continue;
                         vec3 incident = colorInvRangeSq.rgb * attenuation;
+                        if (shaderPreset == 5) {
+                            scatterRain(incident, lDir, viewDirection, baseColor, shaded, rainGlint);
+                            continue;
+                        }
                         shaded += evaluateGgxDirectPrecomputed(
                             normal, viewDirection, lDir, nDotL, localNDotV,
                             localAlpha2, localK, localG1V, diffuseScale, f0) * incident;
@@ -1003,22 +1023,17 @@ void main() {
                             }
                         }
                     }
-                    if (attenuation <= 1e-4)
+                    if (attenuation <= minimumLocalAttenuation)
                         continue;
                     if (shadowMeta.x >= -0.5) {
                         int spotSlot = clamp(int(shadowMeta.x + 0.5), 0, 7);
                         attenuation *= sampleLocalSpotShadow(spotSlot, surfacePosition, geomNormal);
-                        if (attenuation <= 1e-4)
+                        if (attenuation <= minimumLocalAttenuation)
                             continue;
                     }
                     vec3 incident = colorInner.rgb * attenuation;
                     if (shaderPreset == 5) {
-                        // Droplets transmit and scatter light. The billboard normal describes its orientation to the camera only.
-                        float forwardScatter = pow(max(dot(viewDirection, -lDir), 0.0), 3.0);
-                        float incidentLuma = dot(incident, vec3(0.2126, 0.7152, 0.0722));
-                        float scatter = (1.15 + 1.2 * forwardScatter) / (1.0 + 0.25 * incidentLuma);
-                        shaded += mix(baseColor, vec3(1.0), 0.60) * incident * scatter;
-                        rainGlint += incidentLuma;
+                        scatterRain(incident, lDir, viewDirection, baseColor, shaded, rainGlint);
                         continue;
                     }
                     float nDotL = nDotToLight * invDist;

@@ -7,6 +7,30 @@ namespace Smoke.Physics.Tests;
 public sealed class JobCoordinatorPhysicsTests
 {
     [Fact]
+    public void RaycastBatchProcessesEveryRayWhenCoordinatorIsBusy()
+    {
+        using var world = new PhysicsWorld(Vector3.Zero, workerThreadCount: 4);
+        world.AddStaticBox(new(10, 1, 10), new(0, -0.5f, 0));
+        var rays = new PhysicsWorld.RayInput[1025];
+        var hits = new PhysicsRayHit[rays.Length];
+        var mask = new bool[rays.Length];
+        Array.Fill(rays, new PhysicsWorld.RayInput(Vector3.UnitY, -Vector3.UnitY, 5f, CollisionLayer.All));
+        Assert.Equal(rays.Length, world.RaycastBatch(rays, hits, mask));
+
+        Array.Fill(rays, new PhysicsWorld.RayInput(Vector3.UnitY, Vector3.UnitY, 5f, CollisionLayer.All));
+        int count = -1;
+        world.JobCoordinator.DispatchWorkers(2, worker =>
+        {
+            if (worker == 0)
+                count = world.RaycastBatch(rays, hits, mask);
+        });
+
+        Assert.Equal(0, count);
+        Assert.All(mask, value => Assert.False(value));
+        Assert.All(hits, hit => Assert.Equal(default, hit));
+    }
+
+    [Fact]
     public void PhysicsWorld_UsesSharedJobCoordinator_WithoutDisposingIt()
     {
         using var coordinator = new JobCoordinator(workerCount: 2);
