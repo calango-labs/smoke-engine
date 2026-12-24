@@ -2,6 +2,16 @@
 
 Smoke is a modular C# engine. Keep the workflow editor-free and the engine, samples and tools independent of game repositories and production content.
 
+## Design for 3D games
+
+Smoke targets 3D games exclusively. Native support for 2D games is out of scope. Keep 2D drawing for UI, HUDs and menus. Avoid generalizing 3D APIs solely to accommodate 2D games.
+
+Keep optional features independent so each game pays only for what it uses. For example, a game that uses physics without vehicles should be able to omit vehicle impact processing.
+
+- Keep dependencies on optional features out of core execution paths so Native AOT can trim unused implementations.
+- Allocate feature-specific state and schedule frame or simulation work only when the game uses the feature.
+- When assessing an optional feature, check coupling, memory use and CPU time with the feature disabled. Verify code removal in a published Native AOT build before claiming it.
+
 ## Choose where the change belongs
 
 Before adding an API, trace one existing caller to its implementation and tests. Check the project's references before introducing a dependency. Use the README and samples/BeaconRun/Program.cs to see how game code consumes the engine.
