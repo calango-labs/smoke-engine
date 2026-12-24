@@ -14,16 +14,6 @@ public readonly record struct MountedSpotlightProfile(
     float AimBlendSeconds,
     float MinAimDistanceMeters = 1.25f)
 {
-    /// <summary>Default profile calibrated for a compact waist/belt tactical flashlight.</summary>
-    public static MountedSpotlightProfile BeltFlashlight { get; } = new(
-        ExplorationTiltRadians: 0.14f,       // ~8.0 deg downward: illuminates near ground and 25–30 m ahead
-        MaxYawCorrectionRadians: 0.42f,      // ~24 deg physical mount swivel left/right
-        MaxPitchDownRadians: 0.58f,          // ~33 deg downward max during steep close-aim
-        MaxPitchUpRadians: 0.24f,            // ~14 deg upward max when aiming at elevated targets
-        DirectionSmoothingSeconds: 0.085f,   // steady beam during walk/run without perceptible lag
-        AimBlendSeconds: 0.09f,
-        MinAimDistanceMeters: 1.5f);
-
     public void Validate()
     {
         ArgumentOutOfRangeException.ThrowIfNotFinite(ExplorationTiltRadians);

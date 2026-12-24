@@ -13,3 +13,5 @@ Use direct namespaces such as `Smoke.Hosting` and `Smoke.Input` in the `Smoke.Ga
 # Design principles
 
 Simplify whenever possible. Breaking changes are acceptable when they reduce API surface, remove compatibility shims, or make contracts clearer.
+
+Keep the engine and game framework independent of game-specific rules, balancing, art direction, content taxonomies and production workflows. Provide reusable capabilities and let games define their own policies. Prefer removing unnecessary abstractions over making them configurable.

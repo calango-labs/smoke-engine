@@ -141,11 +141,11 @@ public sealed class MotionMatchingDatabase
         if (!isLooping.IsEmpty && isLooping.Length != clips.Length)
             throw new ArgumentException("Loop flag count must match clip count.", nameof(isLooping));
 
-        var hips = FindJoint(skeleton, "mixamorig:Hips", "Hips");
-        var leftFoot = FindJoint(skeleton, "mixamorig:LeftFoot", "LeftFoot");
-        var leftToe = FindJoint(skeleton, "mixamorig:LeftToeBase", "LeftToeBase");
-        var rightFoot = FindJoint(skeleton, "mixamorig:RightFoot", "RightFoot");
-        var rightToe = FindJoint(skeleton, "mixamorig:RightToeBase", "RightToeBase");
+        var hips = skeleton.Humanoid[HumanoidBone.Hips];
+        var leftFoot = skeleton.Humanoid[HumanoidBone.LeftFoot];
+        var leftToe = skeleton.Humanoid[HumanoidBone.LeftToe];
+        var rightFoot = skeleton.Humanoid[HumanoidBone.RightFoot];
+        var rightToe = skeleton.Humanoid[HumanoidBone.RightToe];
         if (hips < 0 || leftFoot < 0 || rightFoot < 0)
             throw new InvalidDataException("Skeleton is missing required humanoid hips or foot joints.");
 
@@ -333,11 +333,5 @@ public sealed class MotionMatchingDatabase
         dst[offset] = v.X;
         dst[offset + 1] = v.Y;
         dst[offset + 2] = v.Z;
-    }
-
-    private static int FindJoint(Skeleton skeleton, string primary, string fallback)
-    {
-        var idx = skeleton.IndexOf(primary);
-        return idx >= 0 ? idx : skeleton.IndexOf(fallback);
     }
 }

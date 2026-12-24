@@ -22,18 +22,6 @@ public static partial class GlbMeshImporter
     public static MeshData Load(ReadOnlyMemory<byte> file, string name = "GLB mesh") =>
         LoadScene(file, name).CreatePreviewMesh();
 
-    public static CharacterAssetDescriptor LoadCharacterDescriptor(string path, out ImportedScene scene, int skinIndex = 0)
-    {
-        scene = LoadScene(path);
-        return scene.ExtractCharacterDescriptor(skinIndex);
-    }
-
-    public static WeaponAssetDescriptor LoadWeaponDescriptor(string path, out ImportedScene scene, int skinIndex = 0)
-    {
-        scene = LoadScene(path);
-        return scene.ExtractWeaponDescriptor(skinIndex);
-    }
-
     public static ImportedScene LoadScene(string path) =>
         LoadScene(ReadFile(path), Path.GetFileNameWithoutExtension(path));
 

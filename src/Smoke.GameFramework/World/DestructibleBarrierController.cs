@@ -4,14 +4,6 @@ using System.Numerics;
 
 namespace Smoke.World;
 
-/// <summary>Material category of a modular destructible barrier.</summary>
-public enum DestructibleBarrierKind : byte
-{
-    WoodPlanks = 0,
-    GlassPane = 1,
-    ScrapSheet = 2
-}
-
 /// <summary>
 /// Fixed-capacity, zero-allocation coordinator for modular breakable barriers backed by static Bepu colliders
 /// and pre-allocated dynamic debris fragments via <see cref="PooledDebrisController"/>.
@@ -25,7 +17,7 @@ public sealed class DestructibleBarrierController : IDisposable
         public PhysicsStaticId StaticId;
         public Vector3 Position;
         public Quaternion Orientation;
-        public DestructibleBarrierKind Kind;
+        public float FragmentLifetime;
         public float Health;
         public float MaxHealth;
         public int FirstFragmentSlot;
@@ -62,11 +54,12 @@ public sealed class DestructibleBarrierController : IDisposable
         Vector3 size,
         Vector3 position,
         Quaternion orientation,
-        DestructibleBarrierKind kind,
+        float fragmentLifetime,
         float maxHealth,
         CollisionFilter? filter = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentOutOfRangeException.ThrowIfNotFinitePositive(fragmentLifetime);
         ArgumentOutOfRangeException.ThrowIfNotFinitePositive(maxHealth);
 
         if (_registeredCount >= _barriers.Length)
@@ -79,7 +72,7 @@ public sealed class DestructibleBarrierController : IDisposable
             StaticId = staticId,
             Position = position,
             Orientation = orientation,
-            Kind = kind,
+            FragmentLifetime = fragmentLifetime,
             Health = maxHealth,
             MaxHealth = maxHealth,
             FirstFragmentSlot = index * FragmentsPerBarrier,
@@ -119,7 +112,7 @@ public sealed class DestructibleBarrierController : IDisposable
         entry.StaticId = default;
 
         var baseVelocity = impactImpulse * 0.25f;
-        var lifetime = entry.Kind == DestructibleBarrierKind.GlassPane ? 2.5f : 4.0f;
+        var lifetime = entry.FragmentLifetime;
         for (var i = 0; i < FragmentsPerBarrier; i++)
         {
             var angle = i * (MathF.Tau / FragmentsPerBarrier);

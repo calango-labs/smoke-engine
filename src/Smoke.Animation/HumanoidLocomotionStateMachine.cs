@@ -41,12 +41,13 @@ public readonly record struct HumanoidLocomotionInput(
     float VerticalSpeed,
     bool IsMoving,
     bool IsSprinting,
-    bool IsAimingFirearm,
+    bool IsStrafing,
     Vector2 MoveInput,
     float CameraYaw,
     float DeltaSeconds,
     float GroundSpeed = -1f,
-    bool LandedFromTraversal = false);
+    bool LandedFromTraversal = false,
+    float StrafeWalkInputThreshold = 0.6f);
 
 /// <summary>Zero-allocation output of one <see cref="HumanoidLocomotionStateMachine.Step"/> call.</summary>
 public readonly record struct HumanoidLocomotionSample(
@@ -73,8 +74,6 @@ public readonly record struct HumanoidLocomotionSample(
 /// </summary>
 public sealed class HumanoidLocomotionStateMachine
 {
-    /// <summary>Stick deflection below which an aiming character walks rather than runs (the body moves at speed × deflection).</summary>
-    public const float AimWalkInputThreshold = 0.6f;
 
     public const float ClipCrossfadeSeconds = 0.26f;
     public const float LandCrossfadeSeconds = 0.18f;
@@ -232,17 +231,15 @@ public sealed class HumanoidLocomotionStateMachine
             else if (moving)
             {
                 const int forward = (int)HumanoidMoveDirection.Forward;
-                var direction = input.IsAimingFirearm
+                var direction = input.IsStrafing
                     ? (int)ClassifyMoveDirection(input.MoveInput)
                     : forward;
-                // Aiming does not slow the body, so the gait follows the stick: a light push walks, a full one runs.
-                // A walk at full speed left the legs far behind the body.
-                var aimGait = input.MoveInput.LengthSquared() < AimWalkInputThreshold * AimWalkInputThreshold ? clips.Walk : clips.Run;
-                var aimOther = ReferenceEquals(aimGait, clips.Walk) ? clips.Run : clips.Walk;
+                var strafeGait = input.MoveInput.LengthSquared() < input.StrafeWalkInputThreshold * input.StrafeWalkInputThreshold ? clips.Walk : clips.Run;
+                var alternateGait = ReferenceEquals(strafeGait, clips.Walk) ? clips.Run : clips.Walk;
                 chosen = input.IsSprinting
                     ? (GetClip(clips.Sprint, direction) ?? GetClip(clips.Sprint, forward) ?? GetClip(clips.Run, direction) ?? GetClip(clips.Run, forward) ?? GetClip(clips.Walk, direction) ?? GetClip(clips.Walk, forward))
-                    : input.IsAimingFirearm
-                        ? (GetClip(aimGait, direction) ?? GetClip(aimOther, direction) ?? GetClip(aimGait, forward) ?? GetClip(aimOther, forward))
+                    : input.IsStrafing
+                        ? (GetClip(strafeGait, direction) ?? GetClip(alternateGait, direction) ?? GetClip(strafeGait, forward) ?? GetClip(alternateGait, forward))
                         : (GetClip(clips.Run, direction) ?? GetClip(clips.Run, forward) ?? GetClip(clips.Walk, direction) ?? GetClip(clips.Walk, forward));
                 if (chosen is { Duration: > 1e-4f })
                 {

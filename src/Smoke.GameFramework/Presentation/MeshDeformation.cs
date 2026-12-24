@@ -2,51 +2,20 @@ using Smoke.Extensions;
 using Smoke.Graphics.Abstractions;
 using System.Numerics;
 
-namespace Smoke.Vehicles;
+namespace Smoke.Presentation;
 
-/// <summary>
-/// Accumulates plastic impacts into a 24-node volumetric vehicle lattice while enforcing a structural safety cage
-/// (outer crumple zones absorb up to 0.42 m; engine core and rocker sills 0.20 m; occupant cabin cage 0.08 m).
-/// </summary>
-public static class VehicleDeformationLattice
+/// <summary>Per-node displacement limit in meters, response scale and vertical lift per horizontal meter.</summary>
+public readonly record struct DeformationResponse(float MaxDisplacement, float Compliance, float Lift = 0f);
+
+public static class MeshDeformation
 {
-    public const float OuterCrumpleMaxCrushMeters = 0.42f;
-    public const float FrontLowerApronMaxCrushMeters = 0.34f;
-    public const float EngineAndSillMaxCrushMeters = 0.20f;
-    public const float CabinSafetyCageMaxCrushMeters = 0.08f;
-
-    public static void GetNodeLimits(int ix, int iy, int iz, out float maxCrushMeters, out float stiffness)
-    {
-        if (iz is 0 or 3)
-        {
-            if (ix == 1 && iy == 0 && iz == 0)
-            {
-                maxCrushMeters = FrontLowerApronMaxCrushMeters;
-                stiffness = 0.85f;
-                return;
-            }
-            maxCrushMeters = OuterCrumpleMaxCrushMeters;
-            stiffness = 1f;
-            return;
-        }
-
-        if (iy == 1 || ix == 1)
-        {
-            maxCrushMeters = CabinSafetyCageMaxCrushMeters;
-            stiffness = 0.35f;
-            return;
-        }
-
-        maxCrushMeters = EngineAndSillMaxCrushMeters;
-        stiffness = 0.65f;
-    }
-
     public static void ApplyImpact(
         ref MeshDeformationLattice lattice,
         Vector3 localPoint,
         Vector3 localInward,
         Vector3 halfSize,
-        float severity,
+        float displacementMeters,
+        ReadOnlySpan<DeformationResponse> responses,
         float radiusNormalized = 1.25f)
     {
         ArgumentOutOfRangeException.ThrowIfNotFinite(localPoint);
@@ -54,10 +23,12 @@ public static class VehicleDeformationLattice
         ArgumentOutOfRangeException.ThrowIfNotFinitePositive(halfSize.X);
         ArgumentOutOfRangeException.ThrowIfNotFinitePositive(halfSize.Y);
         ArgumentOutOfRangeException.ThrowIfNotFinitePositive(halfSize.Z);
-        ArgumentOutOfRangeException.ThrowIfNotFiniteNonNegative(severity);
+        ArgumentOutOfRangeException.ThrowIfNotFiniteNonNegative(displacementMeters);
         ArgumentOutOfRangeException.ThrowIfNotFinitePositive(radiusNormalized);
 
-        if (severity <= 0f || localInward.LengthSquared() <= 1e-8f)
+        if (responses.Length != MeshDeformationLattice.NodeCount)
+            throw new ArgumentException("Expected one response per lattice node.", nameof(responses));
+        if (displacementMeters <= 0f || localInward.LengthSquared() <= 1e-8f)
             return;
 
         var inward = Vector3.Normalize(localInward);
@@ -65,7 +36,6 @@ public static class VehicleDeformationLattice
             localPoint.X / halfSize.X,
             localPoint.Y / halfSize.Y,
             localPoint.Z / halfSize.Z);
-        var baseDisplacement = MathF.Min(severity * 0.34f, OuterCrumpleMaxCrushMeters);
         var anyActive = lattice.IsActive;
 
         lattice.HalfSize = halfSize;
@@ -84,14 +54,11 @@ public static class VehicleDeformationLattice
                         continue;
 
                     var falloff = 1f - t * t * (3f - 2f * t);
-                    GetNodeLimits(ix, iy, iz, out var maxCrush, out var stiffness);
-                    var delta = inward * (baseDisplacement * falloff * stiffness);
-                    if (iy == 1 && iz is 0 or 3)
-                    {
-                        var horizontalLen = MathF.Sqrt(delta.X * delta.X + delta.Z * delta.Z);
-                        delta.Y += horizontalLen * 0.22f;
-                    }
                     var index = MeshDeformationLattice.NodeIndex(ix, iy, iz);
+                    var response = responses[index];
+                    var maxCrush = response.MaxDisplacement;
+                    var delta = inward * (displacementMeters * falloff * response.Compliance);
+                    delta.Y += MathF.Sqrt(delta.X * delta.X + delta.Z * delta.Z) * response.Lift;
                     var next = lattice.Displacements[index] + delta;
                     var lenSq = next.LengthSquared();
                     if (lenSq > maxCrush * maxCrush)
@@ -128,7 +95,7 @@ public static class VehicleDeformationLattice
                         var next = neighborCount > 0
                             ? Vector3.Lerp(scratch[index], neighborSum / neighborCount, 0.16f)
                             : scratch[index];
-                        GetNodeLimits(ix, iy, iz, out var maxCrush, out _);
+                        var maxCrush = responses[index].MaxDisplacement;
                         var lenSq = next.LengthSquared();
                         if (lenSq > maxCrush * maxCrush)
                             next *= maxCrush / MathF.Sqrt(lenSq);

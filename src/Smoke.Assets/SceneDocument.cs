@@ -359,8 +359,8 @@ public sealed record SceneDocument(int Version, ScenePlacement[] Entities)
                 (contacts.Length is not (1 or 3) || contacts.Any(contact => !IsFinite(contact.Value))))
                 throw new InvalidDataException($"Scene entity {index} needs one or three finite ground contacts.");
             if (entity.Impostor is { } impostor && (entity.Model is null || entity.Hlod is not null ||
-                string.IsNullOrWhiteSpace(impostor.Model) || !float.IsFinite(impostor.SwitchMeters) || impostor.SwitchMeters <= 35f))
-                throw new InvalidDataException($"Scene entity {index} needs a model and an impostor switch beyond the 35 m LOD2 start.");
+                string.IsNullOrWhiteSpace(impostor.Model) || !float.IsFinite(impostor.SwitchMeters) || impostor.SwitchMeters <= 0f))
+                throw new InvalidDataException($"Scene entity {index} needs a model and a positive impostor switch distance.");
             if (entity.GrassField is { } grass)
             {
                 try
@@ -431,10 +431,6 @@ public sealed record SpatialSceneDump(int Version, SpatialEntityDump[] Entities)
 [JsonSerializable(typeof(SpatialBounds))]
 [JsonSerializable(typeof(SpatialPhysicsState))]
 [JsonSerializable(typeof(SpatialVector))]
-[JsonSerializable(typeof(Staging.StagingAssetManifest))]
-[JsonSerializable(typeof(Staging.ArtStylePreset))]
-[JsonSerializable(typeof(Staging.DetailTier))]
-[JsonSerializable(typeof(Staging.StagingAssetStatus))]
 [JsonSerializable(typeof(Vector3))]
 [JsonSerializable(typeof(SceneBox))]
 [JsonSerializable(typeof(SceneVector))]

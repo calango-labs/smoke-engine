@@ -134,6 +134,26 @@ Override either `Load` or `LoadAsync` (and either `Unload` or `UnloadAsync`). `U
 
 The optional adapter uses `GameHost` and `Smoke.Runtime`. Games can still use `IRuntimeApplication` directly for custom rendering and input. The portable framework remains independent of the window and graphics backend.
 
+### Map humanoid joints
+
+Supply a `HumanoidRigProfile` when a skeleton uses different joint names. Each skeleton resolves its own landmarks on first use. Canonical names take priority, followed by the aliases in the order given.
+
+```csharp
+using Smoke.Animation;
+using Smoke.Assets.Gltf;
+
+var profile = new HumanoidRigProfile(new Dictionary<HumanoidBone, string[]>
+{
+    [HumanoidBone.Hips] = ["RootPelvis"],
+    [HumanoidBone.LeftHand] = ["Wrist_L", "Palm_L"]
+});
+var scene = GlbMeshImporter.LoadScene("actor.glb");
+var skeleton = scene.CreateSkeleton(0, profile);
+int leftHand = skeleton.Humanoid[HumanoidBone.LeftHand];
+```
+
+Missing landmarks return `-1`. Use `skeleton.IndexOf` for exact authored names. Pass the profile to `AnimationPack.Load`, `Read` or `FromScene` when loading motion sources. Cooked packs store the authored names, so source and target can use different profiles without rebaking.
+
 ## Developing with AI
 
 Smoke is designed for developers and AI coding agents to work directly in C#. The workflow is editor-free. Try giving an agent this task in Beacon Run.

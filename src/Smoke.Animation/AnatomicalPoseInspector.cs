@@ -78,30 +78,30 @@ public sealed class AnatomicalPoseInspector
     {
         ArgumentNullException.ThrowIfNull(skeleton);
 
-        var hips = FindJoint(skeleton, "mixamorig:Hips", "Hips");
-        var spine2 = FindJoint(skeleton, "mixamorig:Spine2", "Spine2");
-        if (spine2 < 0) spine2 = FindJoint(skeleton, "mixamorig:Spine1", "Spine1");
-        if (spine2 < 0) spine2 = FindJoint(skeleton, "mixamorig:Spine", "Spine");
-        var neck = FindJoint(skeleton, "mixamorig:Neck", "Neck");
-        var head = FindJoint(skeleton, "mixamorig:Head", "Head");
+        var hips = skeleton.Humanoid[HumanoidBone.Hips];
+        var spine2 = skeleton.Humanoid[HumanoidBone.Chest];
+        if (spine2 < 0) spine2 = skeleton.Humanoid[HumanoidBone.Spine1];
+        if (spine2 < 0) spine2 = skeleton.Humanoid[HumanoidBone.Spine];
+        var neck = skeleton.Humanoid[HumanoidBone.Neck];
+        var head = skeleton.Humanoid[HumanoidBone.Head];
 
-        var lUpLeg = FindJoint(skeleton, "mixamorig:LeftUpLeg", "LeftUpLeg");
-        var lLeg = FindJoint(skeleton, "mixamorig:LeftLeg", "LeftLeg");
-        var lFoot = FindJoint(skeleton, "mixamorig:LeftFoot", "LeftFoot");
-        var lToe = FindJoint(skeleton, "mixamorig:LeftToeBase", "LeftToeBase");
+        var lUpLeg = skeleton.Humanoid[HumanoidBone.LeftUpperLeg];
+        var lLeg = skeleton.Humanoid[HumanoidBone.LeftLowerLeg];
+        var lFoot = skeleton.Humanoid[HumanoidBone.LeftFoot];
+        var lToe = skeleton.Humanoid[HumanoidBone.LeftToe];
 
-        var rUpLeg = FindJoint(skeleton, "mixamorig:RightUpLeg", "RightUpLeg");
-        var rLeg = FindJoint(skeleton, "mixamorig:RightLeg", "RightLeg");
-        var rFoot = FindJoint(skeleton, "mixamorig:RightFoot", "RightFoot");
-        var rToe = FindJoint(skeleton, "mixamorig:RightToeBase", "RightToeBase");
+        var rUpLeg = skeleton.Humanoid[HumanoidBone.RightUpperLeg];
+        var rLeg = skeleton.Humanoid[HumanoidBone.RightLowerLeg];
+        var rFoot = skeleton.Humanoid[HumanoidBone.RightFoot];
+        var rToe = skeleton.Humanoid[HumanoidBone.RightToe];
 
-        var lArm = FindJoint(skeleton, "mixamorig:LeftArm", "LeftArm");
-        var lForeArm = FindJoint(skeleton, "mixamorig:LeftForeArm", "LeftForeArm");
-        var lHand = FindJoint(skeleton, "mixamorig:LeftHand", "LeftHand");
+        var lArm = skeleton.Humanoid[HumanoidBone.LeftUpperArm];
+        var lForeArm = skeleton.Humanoid[HumanoidBone.LeftLowerArm];
+        var lHand = skeleton.Humanoid[HumanoidBone.LeftHand];
 
-        var rArm = FindJoint(skeleton, "mixamorig:RightArm", "RightArm");
-        var rForeArm = FindJoint(skeleton, "mixamorig:RightForeArm", "RightForeArm");
-        var rHand = FindJoint(skeleton, "mixamorig:RightHand", "RightHand");
+        var rArm = skeleton.Humanoid[HumanoidBone.RightUpperArm];
+        var rForeArm = skeleton.Humanoid[HumanoidBone.RightLowerArm];
+        var rHand = skeleton.Humanoid[HumanoidBone.RightHand];
 
         if (hips < 0 || spine2 < 0 ||
             lUpLeg < 0 || lLeg < 0 || lFoot < 0 ||
@@ -340,11 +340,5 @@ public sealed class AnatomicalPoseInspector
     {
         var lenSq = v.LengthSquared();
         return lenSq > 1e-10f ? v / MathF.Sqrt(lenSq) : fallback;
-    }
-
-    private static int FindJoint(Skeleton skeleton, string primary, string fallback)
-    {
-        var index = skeleton.IndexOf(primary);
-        return index >= 0 ? index : skeleton.IndexOf(fallback);
     }
 }

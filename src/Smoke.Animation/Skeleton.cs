@@ -20,9 +20,12 @@ public sealed class Skeleton
     private readonly Matrix4x4[] _inverseBindMatrices;
     private readonly Matrix4x4[] _rootParentTransforms;
     private readonly int[] _evaluationOrder;
+    private readonly HumanoidRigProfile? _profile;
+    private HumanoidRig? _humanoid;
 
     public Skeleton(ReadOnlySpan<string> names, ReadOnlySpan<int> parents, ReadOnlySpan<JointTransform> restPose,
-        ReadOnlySpan<Matrix4x4> inverseBindMatrices, ReadOnlySpan<Matrix4x4> rootParentTransforms = default)
+        ReadOnlySpan<Matrix4x4> inverseBindMatrices, ReadOnlySpan<Matrix4x4> rootParentTransforms = default,
+        HumanoidRigProfile? profile = null)
     {
         var count = names.Length;
         if (count is 0 or > MaximumJoints)
@@ -55,7 +58,12 @@ public sealed class Skeleton
         for (var joint = 0; joint < count; joint++)
             _rootParentTransforms[joint] = rootParentTransforms.IsEmpty ? Matrix4x4.Identity : rootParentTransforms[joint];
         _evaluationOrder = CreateEvaluationOrder(_parents);
+        _profile = profile;
     }
+
+    /// <summary>Resolves humanoid landmarks on first use without changing authored joint names.</summary>
+    public HumanoidRig Humanoid => _humanoid ??
+        LazyInitializer.EnsureInitialized(ref _humanoid, () => new HumanoidRig(this, _profile));
 
     public int JointCount => _names.Length;
     public ReadOnlySpan<string> Names => _names;

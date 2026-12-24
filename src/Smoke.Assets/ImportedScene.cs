@@ -127,14 +127,6 @@ public sealed class ImportedScene
 
     public StaticScene Instantiate() => new(this);
 
-    /// <summary>Extracts character LODs, <c>COL_*</c> colliders, sockets, and modular mesh regions without reflection.</summary>
-    public CharacterAssetDescriptor ExtractCharacterDescriptor(int skinIndex = 0) =>
-        CharacterAssetDescriptor.Extract(this, skinIndex);
-
-    /// <summary>Extracts weapon LODs, <c>COL_*</c> colliders, <see cref="WeaponSocketSet"/>, and mechanical bones without reflection.</summary>
-    public WeaponAssetDescriptor ExtractWeaponDescriptor(int skinIndex = 0) =>
-        WeaponAssetDescriptor.Extract(this, skinIndex);
-
     /// <summary>Resolves a uniquely named authored attachment in model space and, when specified, in a skin.</summary>
     public AssetSocketBinding FindAttachment(string name, int? skinIndex = null)
     {
@@ -166,7 +158,7 @@ public sealed class ImportedScene
     /// A joint's parent is its nearest joint ancestor. Static non-joint ancestors above a root joint fold into its root
     /// parent transform. A non-joint node between two joints is not supported.
     /// </remarks>
-    public Skeleton CreateSkeleton(int skinIndex)
+    public Skeleton CreateSkeleton(int skinIndex, HumanoidRigProfile? profile = null)
     {
         var skin = GetSkin(skinIndex);
         var nodes = Nodes.Span;
@@ -205,7 +197,7 @@ public sealed class ImportedScene
                 throw new NotSupportedException($"Joint '{node.Name}' has a transform that is not translation, rotation and scale.");
             restPose[joint] = new JointTransform(translation, rotation, scale);
         }
-        return new Skeleton(names, parents, restPose, skin.InverseBindMatrices.Span, rootParents);
+        return new Skeleton(names, parents, restPose, skin.InverseBindMatrices.Span, rootParents, profile);
     }
 
     /// <summary>Builds a clip from the channels of an animation that target the joints of a skin.</summary>

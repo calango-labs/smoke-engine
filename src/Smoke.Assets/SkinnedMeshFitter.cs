@@ -40,7 +40,7 @@ public sealed class SkinnedMeshFitter
             var parent = source.Parents[joint];
             if (parent >= 0 && map[parent] >= 0 && map[joint] >= 0 &&
                 target.Parents[map[joint]] == map[parent] &&
-                (primaryChild[parent] < 0 || IsTrunkContinuation(source.Names[joint])))
+                (primaryChild[parent] < 0 || IsTrunkContinuation(source.Humanoid, joint)))
                 primaryChild[parent] = joint;
         }
 
@@ -78,7 +78,7 @@ public sealed class SkinnedMeshFitter
                 var widthZ = srcR.Z > 1e-4f && dstR.Z > 1e-4f
                     ? Math.Clamp(dstR.Z / srcR.Z, 0.7f, 1.4f)
                     : widthX;
-                transform = IsAnisotropicTrunkJoint(source.Names[joint])
+                transform = IsAnisotropicTrunkJoint(source.Humanoid, joint)
                     ? SegmentTransformAnisotropic(sourceSegment, targetSegment, widthX, widthZ)
                     : SegmentTransform(sourceSegment, targetSegment, widthX);
             }
@@ -164,21 +164,14 @@ public sealed class SkinnedMeshFitter
         return SkinnedMeshData.CreateFromOwnedArrays(mesh, weights, _targetCount);
     }
 
-    private static bool IsTrunkContinuation(string name)
-    {
-        var canonical = name.AsSpan();
-        if (canonical.StartsWith("mixamorig:", StringComparison.Ordinal))
-            canonical = canonical["mixamorig:".Length..];
-        return canonical is "Spine" or "Spine1" or "Spine2" or "Chest" or "Neck" or "Head";
-    }
+    private static bool IsSpine(HumanoidRig rig, int joint) =>
+        joint == rig[HumanoidBone.Spine] || joint == rig[HumanoidBone.Spine1] || joint == rig[HumanoidBone.Chest];
 
-    private static bool IsAnisotropicTrunkJoint(string name)
-    {
-        var canonical = name.AsSpan();
-        if (canonical.StartsWith("mixamorig:", StringComparison.Ordinal))
-            canonical = canonical["mixamorig:".Length..];
-        return canonical is "Hips" or "pelvis" or "Spine" or "Spine1" or "Spine2" or "Chest";
-    }
+    private static bool IsTrunkContinuation(HumanoidRig rig, int joint) =>
+        IsSpine(rig, joint) || joint == rig[HumanoidBone.Neck] || joint == rig[HumanoidBone.Head];
+
+    private static bool IsAnisotropicTrunkJoint(HumanoidRig rig, int joint) =>
+        IsSpine(rig, joint) || joint == rig[HumanoidBone.Hips];
 
     private readonly record struct JointRadii(float Uniform, float X, float Z);
 

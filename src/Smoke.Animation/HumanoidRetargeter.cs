@@ -1,3 +1,4 @@
+using static Smoke.Animation.HumanoidBone;
 using Smoke.Extensions;
 using System.Numerics;
 
@@ -7,197 +8,63 @@ namespace Smoke.Animation;
 /// Retargets humanoid clips between skeletons with different bone names, bind poses and proportions. Rotations move
 /// as world-space deltas from each bone's rest orientation, so rigs whose local bone axes differ still agree, and the
 /// hips translation scales with the hips height. Rigs that face opposite ways are turned half a turn about Y first.
-/// Supports source rigs using either Basic Motions (<c>B-hips</c>/<c>B-thigh.L</c>/...) or Mannequin
-/// (<c>pelvis</c>/<c>thigh_l</c>/..., e.g. Universal Animation Library) naming, and target rigs using canonical
-/// (<c>Hips</c>/<c>UpperArm.L</c>/...) or Mixamo (<c>mixamorig:*</c>) naming.
+/// Resolves source and target landmarks independently through each skeleton’s humanoid profile.
 /// </summary>
 public static class HumanoidRetargeter
 {
     /// <summary>The required trunk joints, retargeted by world-space rotation delta.</summary>
-    private static readonly string[] CentralJoints = ["Hips", "Spine", "Chest", "Head"];
+    private static readonly HumanoidBone[] CentralJoints = [Hips, Spine, Chest, Head];
 
     /// <summary>
     /// Limb segments, retargeted by rest-relative rotation with residual direction correction: joint, child joint that
     /// the segment points at, and the fallback target pair whose rest positions give the segment's rest direction when
     /// the target lacks a hand or foot joint.
     /// </summary>
-    private static readonly (string Joint, string Child, string FallbackFrom, string FallbackTo)[] SideJoints =
+    private static readonly (HumanoidBone Joint, HumanoidBone Child, HumanoidBone FallbackFrom, HumanoidBone FallbackTo)[] SideJoints =
     [
-        ("UpperArm", "LowerArm", "UpperArm", "LowerArm"),
-        ("LowerArm", "Hand", "UpperArm", "LowerArm"),
-        ("UpperLeg", "LowerLeg", "UpperLeg", "LowerLeg"),
-        ("LowerLeg", "Foot", "UpperLeg", "LowerLeg")
+        (LeftUpperArm, LeftLowerArm, LeftUpperArm, LeftLowerArm),
+        (RightUpperArm, RightLowerArm, RightUpperArm, RightLowerArm),
+        (LeftLowerArm, LeftHand, LeftUpperArm, LeftLowerArm),
+        (RightLowerArm, RightHand, RightUpperArm, RightLowerArm),
+        (LeftUpperLeg, LeftLowerLeg, LeftUpperLeg, LeftLowerLeg),
+        (RightUpperLeg, RightLowerLeg, RightUpperLeg, RightLowerLeg),
+        (LeftLowerLeg, LeftFoot, LeftUpperLeg, LeftLowerLeg),
+        (RightLowerLeg, RightFoot, RightUpperLeg, RightLowerLeg),
     ];
-
-    private static readonly Dictionary<string, string[]> SourceAliases = new()
-    {
-        ["Hips"] = ["B-hips", "pelvis", "Hips"],
-        ["Spine"] = ["B-spine", "spine_01", "Spine"],
-        ["Spine1"] = ["spine_02", "Spine1"],
-        ["Chest"] = ["B-chest", "spine_03", "Chest"],
-        ["Neck"] = ["B-neck", "neck_01", "Neck"],
-        ["Head"] = ["B-head", "Head", "head"],
-        ["Shoulder.L"] = ["B-shoulder.L", "clavicle_l", "Shoulder.L"],
-        ["Shoulder.R"] = ["B-shoulder.R", "clavicle_r", "Shoulder.R"],
-        ["UpperArm.L"] = ["B-upperArm.L", "upperarm_l", "UpperArm.L"],
-        ["UpperArm.R"] = ["B-upperArm.R", "upperarm_r", "UpperArm.R"],
-        ["LowerArm.L"] = ["B-forearm.L", "lowerarm_l", "LowerArm.L"],
-        ["LowerArm.R"] = ["B-forearm.R", "lowerarm_r", "LowerArm.R"],
-        ["Hand.L"] = ["B-hand.L", "hand_l", "Hand.L"],
-        ["Hand.R"] = ["B-hand.R", "hand_r", "Hand.R"],
-        ["UpperLeg.L"] = ["B-thigh.L", "thigh_l", "UpperLeg.L"],
-        ["UpperLeg.R"] = ["B-thigh.R", "thigh_r", "UpperLeg.R"],
-        ["LowerLeg.L"] = ["B-shin.L", "calf_l", "LowerLeg.L"],
-        ["LowerLeg.R"] = ["B-shin.R", "calf_r", "LowerLeg.R"],
-        ["Foot.L"] = ["B-foot.L", "foot_l", "Foot.L"],
-        ["Foot.R"] = ["B-foot.R", "foot_r", "Foot.R"],
-        ["Toe.L"] = ["B-toe.L", "ball_l", "Toe.L"],
-        ["Toe.R"] = ["B-toe.R", "ball_r", "Toe.R"],
-        ["Index1.L"] = ["index_01_l"],
-        ["Index2.L"] = ["index_02_l"],
-        ["Index3.L"] = ["index_03_l"],
-        ["Middle1.L"] = ["middle_01_l"],
-        ["Middle2.L"] = ["middle_02_l"],
-        ["Middle3.L"] = ["middle_03_l"],
-        ["Ring1.L"] = ["ring_01_l"],
-        ["Ring2.L"] = ["ring_02_l"],
-        ["Ring3.L"] = ["ring_03_l"],
-        ["Pinky1.L"] = ["pinky_01_l"],
-        ["Pinky2.L"] = ["pinky_02_l"],
-        ["Pinky3.L"] = ["pinky_03_l"],
-        ["Thumb1.L"] = ["thumb_01_l"],
-        ["Thumb2.L"] = ["thumb_02_l"],
-        ["Thumb3.L"] = ["thumb_03_l"],
-        ["Index1.R"] = ["index_01_r"],
-        ["Index2.R"] = ["index_02_r"],
-        ["Index3.R"] = ["index_03_r"],
-        ["Middle1.R"] = ["middle_01_r"],
-        ["Middle2.R"] = ["middle_02_r"],
-        ["Middle3.R"] = ["middle_03_r"],
-        ["Ring1.R"] = ["ring_01_r"],
-        ["Ring2.R"] = ["ring_02_r"],
-        ["Ring3.R"] = ["ring_03_r"],
-        ["Pinky1.R"] = ["pinky_01_r"],
-        ["Pinky2.R"] = ["pinky_02_r"],
-        ["Pinky3.R"] = ["pinky_03_r"],
-        ["Thumb1.R"] = ["thumb_01_r"],
-        ["Thumb2.R"] = ["thumb_02_r"],
-        ["Thumb3.R"] = ["thumb_03_r"]
-    };
-
-    private static readonly Dictionary<string, string> MixamoNames = new()
-    {
-        ["Hips"] = "mixamorig:Hips",
-        ["Spine"] = "mixamorig:Spine",
-        ["Spine1"] = "mixamorig:Spine1",
-        ["Chest"] = "mixamorig:Spine2",
-        ["Head"] = "mixamorig:Head",
-        ["UpperArm.L"] = "mixamorig:LeftArm",
-        ["LowerArm.L"] = "mixamorig:LeftForeArm",
-        ["UpperLeg.L"] = "mixamorig:LeftUpLeg",
-        ["LowerLeg.L"] = "mixamorig:LeftLeg",
-        ["UpperArm.R"] = "mixamorig:RightArm",
-        ["LowerArm.R"] = "mixamorig:RightForeArm",
-        ["UpperLeg.R"] = "mixamorig:RightUpLeg",
-        ["LowerLeg.R"] = "mixamorig:RightLeg",
-        ["Neck"] = "mixamorig:Neck",
-        ["Shoulder.L"] = "mixamorig:LeftShoulder",
-        ["Hand.L"] = "mixamorig:LeftHand",
-        ["Foot.L"] = "mixamorig:LeftFoot",
-        ["Toe.L"] = "mixamorig:LeftToeBase",
-        ["Shoulder.R"] = "mixamorig:RightShoulder",
-        ["Hand.R"] = "mixamorig:RightHand",
-        ["Foot.R"] = "mixamorig:RightFoot",
-        ["Toe.R"] = "mixamorig:RightToeBase",
-        ["Index1.L"] = "mixamorig:LeftHandIndex1",
-        ["Index2.L"] = "mixamorig:LeftHandIndex2",
-        ["Index3.L"] = "mixamorig:LeftHandIndex3",
-        ["Middle1.L"] = "mixamorig:LeftHandMiddle1",
-        ["Middle2.L"] = "mixamorig:LeftHandMiddle2",
-        ["Middle3.L"] = "mixamorig:LeftHandMiddle3",
-        ["Ring1.L"] = "mixamorig:LeftHandRing1",
-        ["Ring2.L"] = "mixamorig:LeftHandRing2",
-        ["Ring3.L"] = "mixamorig:LeftHandRing3",
-        ["Pinky1.L"] = "mixamorig:LeftHandPinky1",
-        ["Pinky2.L"] = "mixamorig:LeftHandPinky2",
-        ["Pinky3.L"] = "mixamorig:LeftHandPinky3",
-        ["Thumb1.L"] = "mixamorig:LeftHandThumb1",
-        ["Thumb2.L"] = "mixamorig:LeftHandThumb2",
-        ["Thumb3.L"] = "mixamorig:LeftHandThumb3",
-        ["Index1.R"] = "mixamorig:RightHandIndex1",
-        ["Index2.R"] = "mixamorig:RightHandIndex2",
-        ["Index3.R"] = "mixamorig:RightHandIndex3",
-        ["Middle1.R"] = "mixamorig:RightHandMiddle1",
-        ["Middle2.R"] = "mixamorig:RightHandMiddle2",
-        ["Middle3.R"] = "mixamorig:RightHandMiddle3",
-        ["Ring1.R"] = "mixamorig:RightHandRing1",
-        ["Ring2.R"] = "mixamorig:RightHandRing2",
-        ["Ring3.R"] = "mixamorig:RightHandRing3",
-        ["Pinky1.R"] = "mixamorig:RightHandPinky1",
-        ["Pinky2.R"] = "mixamorig:RightHandPinky2",
-        ["Pinky3.R"] = "mixamorig:RightHandPinky3",
-        ["Thumb1.R"] = "mixamorig:RightHandThumb1",
-        ["Thumb2.R"] = "mixamorig:RightHandThumb2",
-        ["Thumb3.R"] = "mixamorig:RightHandThumb3"
-    };
 
     /// <summary>
     /// Optional intermediate trunk and extremity joints that follow the source's world-space rotation delta when both
     /// rigs have them: without this a foot tilts with its shin and a hand with its forearm instead of staying level.
     /// </summary>
-    private static readonly string[] ExtremityJoints =
+    private static readonly HumanoidBone[] ExtremityJoints =
     [
-        "Spine1", "Neck",
-        "Shoulder.L", "Shoulder.R",
-        "Hand.L", "Hand.R",
-        "Foot.L", "Foot.R",
-        "Toe.L", "Toe.R",
-        "Index1.L", "Index2.L", "Index3.L",
-        "Middle1.L", "Middle2.L", "Middle3.L",
-        "Ring1.L", "Ring2.L", "Ring3.L",
-        "Pinky1.L", "Pinky2.L", "Pinky3.L",
-        "Thumb1.L", "Thumb2.L", "Thumb3.L",
-        "Index1.R", "Index2.R", "Index3.R",
-        "Middle1.R", "Middle2.R", "Middle3.R",
-        "Ring1.R", "Ring2.R", "Ring3.R",
-        "Pinky1.R", "Pinky2.R", "Pinky3.R",
-        "Thumb1.R", "Thumb2.R", "Thumb3.R"
+        Spine1, Neck,
+        LeftShoulder, RightShoulder,
+        LeftHand, RightHand,
+        LeftFoot, RightFoot,
+        LeftToe, RightToe,
+        LeftIndex1, LeftIndex2, LeftIndex3,
+        LeftMiddle1, LeftMiddle2, LeftMiddle3,
+        LeftRing1, LeftRing2, LeftRing3,
+        LeftPinky1, LeftPinky2, LeftPinky3,
+        LeftThumb1, LeftThumb2, LeftThumb3,
+        RightIndex1, RightIndex2, RightIndex3,
+        RightMiddle1, RightMiddle2, RightMiddle3,
+        RightRing1, RightRing2, RightRing3,
+        RightPinky1, RightPinky2, RightPinky3,
+        RightThumb1, RightThumb2, RightThumb3
     ];
 
-    /// <summary>Finds a canonical joint in the source by any supported source rig convention, or returns -1.</summary>
-    private static int FindSource(Skeleton source, string canonicalName)
+    private static int RequireSource(Skeleton source, HumanoidBone bone)
     {
-        if (SourceAliases.TryGetValue(canonicalName, out var aliases))
-        {
-            foreach (var alias in aliases)
-            {
-                var joint = source.IndexOf(alias);
-                if (joint >= 0)
-                    return joint;
-            }
-        }
-        var canonical = source.IndexOf(canonicalName);
-        // Mixamo animations (mixamorig:*) can be the source as well as the target.
-        return canonical >= 0 || !MixamoNames.TryGetValue(canonicalName, out var mixamo) ? canonical : source.IndexOf(mixamo);
+        var joint = source.Humanoid[bone];
+        return joint >= 0 ? joint : throw new ArgumentException($"The source skeleton has no joint for '{bone}'.");
     }
 
-    private static int RequireSource(Skeleton source, string canonicalName)
+    private static int RequireTarget(Skeleton target, HumanoidBone bone)
     {
-        var joint = FindSource(source, canonicalName);
-        return joint >= 0 ? joint : throw new ArgumentException($"The source skeleton has no joint for '{canonicalName}'.");
-    }
-
-    /// <summary>Finds a canonical joint in the target by its own name or its Mixamo name, or returns -1.</summary>
-    private static int FindTarget(Skeleton target, string canonicalName)
-    {
-        var joint = target.IndexOf(canonicalName);
-        return joint >= 0 || !MixamoNames.TryGetValue(canonicalName, out var mixamo) ? joint : target.IndexOf(mixamo);
-    }
-
-    private static int RequireTarget(Skeleton target, string canonicalName)
-    {
-        var joint = FindTarget(target, canonicalName);
-        return joint >= 0 ? joint : throw new ArgumentException($"The target skeleton has no joint for '{canonicalName}'.");
+        var joint = target.Humanoid[bone];
+        return joint >= 0 ? joint : throw new ArgumentException($"The target skeleton has no joint for '{bone}'.");
     }
 
     /// <summary>Pairs each target joint with its source joint for the pack's bone names.</summary>
@@ -208,10 +75,10 @@ public static class HumanoidRetargeter
     public static (int Target, int Source)[] CreateBindJointMap(Skeleton source, Skeleton target)
     {
         var pairs = new List<(int Target, int Source)>();
-        foreach (var name in SourceAliases.Keys)
+        foreach (var name in HumanoidRig.Bones)
         {
-            var from = FindSource(source, name);
-            var to = FindSource(target, name);
+            var from = source.Humanoid[name];
+            var to = target.Humanoid[name];
             if (from >= 0 && to >= 0)
                 pairs.Add((to, from));
         }
@@ -230,8 +97,8 @@ public static class HumanoidRetargeter
 
         foreach (var name in ExtremityJoints)
         {
-            var extremity = FindTarget(target, name);
-            var origin = FindSource(source, name);
+            var extremity = target.Humanoid[name];
+            var origin = source.Humanoid[name];
             if (extremity >= 0 && origin >= 0)
                 map.Add(new(extremity, origin, -1, Vector3.Zero));
         }
@@ -239,25 +106,22 @@ public static class HumanoidRetargeter
         var targetModel = RestModel(target);
         foreach (var (jointName, childName, fallbackFrom, fallbackTo) in SideJoints)
         {
-            foreach (var side in new[] { ".L", ".R" })
+            var targetJoint = RequireTarget(target, jointName);
+            var targetChild = target.Humanoid[childName];
+            int from, to;
+            if (targetChild >= 0)
             {
-                var targetJoint = RequireTarget(target, jointName + side);
-                var targetChild = FindTarget(target, childName + side);
-                int from, to;
-                if (targetChild >= 0)
-                {
-                    from = targetJoint;
-                    to = targetChild;
-                }
-                else
-                {
-                    from = RequireTarget(target, fallbackFrom + side);
-                    to = RequireTarget(target, fallbackTo + side);
-                }
-                var direction = Vector3.Normalize(targetModel[to].Translation - targetModel[from].Translation);
-                map.Add(new(targetJoint, RequireSource(source, jointName + side),
-                    RequireSource(source, childName + side), direction));
+                from = targetJoint;
+                to = targetChild;
             }
+            else
+            {
+                from = RequireTarget(target, fallbackFrom);
+                to = RequireTarget(target, fallbackTo);
+            }
+            var direction = Vector3.Normalize(targetModel[to].Translation - targetModel[from].Translation);
+            map.Add(new(targetJoint, RequireSource(source, jointName),
+                RequireSource(source, childName), direction));
         }
         return [.. map];
     }
@@ -270,8 +134,8 @@ public static class HumanoidRetargeter
     /// </summary>
     public static bool FacesOpposite(Skeleton source, Skeleton target)
     {
-        var sourceLeft = FindSource(source, "UpperLeg.L");
-        var targetLeft = FindTarget(target, "UpperLeg.L");
+        var sourceLeft = source.Humanoid[LeftUpperLeg];
+        var targetLeft = target.Humanoid[LeftUpperLeg];
         if (sourceLeft < 0 || targetLeft < 0)
             return false;
         return MathF.Sign(RestModel(source)[sourceLeft].Translation.X) != MathF.Sign(RestModel(target)[targetLeft].Translation.X);
@@ -280,8 +144,8 @@ public static class HumanoidRetargeter
     /// <summary>Ratio of the target's hips height to the source's, used to scale hips travel and stride.</summary>
     public static float HeightRatio(Skeleton source, Skeleton target)
     {
-        var sourceHips = FindSource(source, "Hips");
-        var targetHips = FindTarget(target, "Hips");
+        var sourceHips = source.Humanoid[Hips];
+        var targetHips = target.Humanoid[Hips];
         if (sourceHips < 0 || targetHips < 0)
             throw new ArgumentException("Both skeletons need a hips joint.");
         var sourceHeight = RestModel(source)[sourceHips].Translation.Y;
@@ -382,8 +246,8 @@ public static class HumanoidRetargeter
             if (!Array.Exists(map, entry => entry.Target == index && entry.SourceChild >= 0))
                 throw new InvalidDataException($"Unknown direction-only limb '{name}'.");
         }
-        var hipsTarget = RequireTarget(target, "Hips");
-        var hipsSource = RequireSource(source, "Hips");
+        var hipsTarget = RequireTarget(target, Hips);
+        var hipsSource = RequireSource(source, Hips);
         var ratio = HeightRatio(source, target);
         var flip = FacesOpposite(source, target);
         Vector3 Direction(Vector3 value) => flip ? Vector3.Transform(value, HalfTurn) : value;
@@ -494,8 +358,8 @@ public static class HumanoidRetargeter
     /// </summary>
     public static float EstimateStrideLength(Skeleton source, AnimationClip clip, Skeleton target, float sampleRate = 30f)
     {
-        var leftFoot = FindSource(source, "Foot.L");
-        var rightFoot = FindSource(source, "Foot.R");
+        var leftFoot = source.Humanoid[LeftFoot];
+        var rightFoot = source.Humanoid[RightFoot];
         if (leftFoot < 0 || rightFoot < 0)
             throw new ArgumentException("The source needs both foot joints.");
         var frames = Math.Max(2, (int)MathF.Round(clip.Duration * sampleRate));

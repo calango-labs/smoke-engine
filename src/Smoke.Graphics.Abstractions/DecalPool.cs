@@ -2,15 +2,6 @@ using System.Numerics;
 
 namespace Smoke.Graphics.Abstractions;
 
-/// <summary>Semantic category for surface decals (bullet impacts, blood, scorch marks, wear).</summary>
-public enum DecalCategory : byte
-{
-    Impact = 0,
-    Blood = 1,
-    Scorch = 2,
-    Wear = 3
-}
-
 /// <summary>Immutable descriptor for spawning a surface-aligned world decal.</summary>
 /// <remarks>
 /// <see cref="Tangent"/>, when non-zero, points the decal's +X along that direction projected onto the surface (a spatter
@@ -26,7 +17,6 @@ public readonly record struct DecalSpawnInfo(
     float RollRadians = 0f,
     float LifetimeSeconds = 45f,
     float FadeOutSeconds = 5f,
-    DecalCategory Category = DecalCategory.Impact,
     Vector3 Tangent = default,
     float GrowSeconds = 0f,
     float GrowStartFraction = 0.1f);
@@ -50,7 +40,6 @@ public sealed class DecalPool
         public float FadeOut;
         public float GrowSeconds;
         public float GrowStartFraction;
-        public DecalCategory Category;
     }
 
     /// <summary>Small displacement along the surface normal to avoid depth fighting against the receiver mesh.</summary>
@@ -101,7 +90,6 @@ public sealed class DecalPool
             FadeOut = MathF.Max(0f, info.FadeOutSeconds),
             GrowSeconds = float.IsFinite(info.GrowSeconds) ? MathF.Max(0f, info.GrowSeconds) : 0f,
             GrowStartFraction = float.IsFinite(info.GrowStartFraction) ? Math.Clamp(info.GrowStartFraction, 0.01f, 1f) : 1f,
-            Category = info.Category
         };
 
         _writeCursor = (_writeCursor + 1) % _slots.Length;

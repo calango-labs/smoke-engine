@@ -14,8 +14,7 @@ namespace Smoke.Assets;
 /// from a motion pack. It loads either from a GLB (development) or from the cooked <c>.smanim</c> file the build ships.
 /// </summary>
 /// <remarks>
-/// The cooked file keeps third-party animation (Mixamo and similar libraries allow their clips inside a game but not
-/// as standalone files) in the game's own format instead of a GLB any tool can open. Layout, little-endian: a 16-byte
+/// Little-endian layout: a 16-byte
 /// header (<c>SMAP</c>, version, flags, raw length, payload length) and a payload, Zstandard-compressed when that is
 /// smaller, holding the target-ready flag, skeleton (name, parent, rest TRS, inverse bind and root parent matrices per joint) and the clips
 /// (name, then per track: joint, path, interpolation, key times and XYZW values). Loading-time only: it allocates.
@@ -116,10 +115,10 @@ public sealed class AnimationPack
     public bool Contains(string name) => Array.IndexOf(_names, name) >= 0;
 
     /// <summary>Every animation of a scene, on the skeleton of skin <paramref name="skinIndex"/>.</summary>
-    public static AnimationPack FromScene(ImportedScene scene, int skinIndex = 0)
+    public static AnimationPack FromScene(ImportedScene scene, int skinIndex = 0, HumanoidRigProfile? profile = null)
     {
         ArgumentNullException.ThrowIfNull(scene);
-        var skeleton = scene.CreateSkeleton(skinIndex);
+        var skeleton = scene.CreateSkeleton(skinIndex, profile);
         var animations = scene.Animations.Span;
         var names = new string[animations.Length];
         var clips = new AnimationClip[animations.Length];
@@ -132,15 +131,17 @@ public sealed class AnimationPack
     }
 
     /// <summary>Loads a cooked <c>.smanim</c> file, or imports a GLB.</summary>
-    public static AnimationPack Load(string path)
+    public static AnimationPack Load(string path) => Load(path, null);
+
+    public static AnimationPack Load(string path, HumanoidRigProfile? profile)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         if (string.Equals(Path.GetExtension(path), CookedExtension, StringComparison.OrdinalIgnoreCase))
-            return Read(File.ReadAllBytes(path));
-        var pack = FromScene(GlbMeshImporter.LoadScene(path));
-        var profile = Path.ChangeExtension(path, ".direction-only.txt");
-        if (File.Exists(profile))
-            pack._directionOnlyJoints = File.ReadAllLines(profile);
+            return Read(File.ReadAllBytes(path), profile);
+        var pack = FromScene(GlbMeshImporter.LoadScene(path), profile: profile);
+        var directionPath = Path.ChangeExtension(path, ".direction-only.txt");
+        if (File.Exists(directionPath))
+            pack._directionOnlyJoints = File.ReadAllLines(directionPath);
         var motionSidecar = Path.ChangeExtension(path, ".motion.json");
         if (File.Exists(motionSidecar))
             pack = ApplyMotionSidecar(pack, path, motionSidecar);
@@ -190,7 +191,7 @@ public sealed class AnimationPack
         Write(file);
     }
 
-    public static AnimationPack Read(ReadOnlySpan<byte> file)
+    public static AnimationPack Read(ReadOnlySpan<byte> file, HumanoidRigProfile? profile = null)
     {
         if (file.Length < HeaderSize || BinaryPrimitives.ReadUInt32LittleEndian(file) != Magic)
             throw new InvalidDataException("Not a Smoke animation pack.");
@@ -221,7 +222,7 @@ public sealed class AnimationPack
         using var reader = new BinaryReader(new MemoryStream(raw, writable: false), Encoding.UTF8);
         try
         {
-            return ReadPayload(reader);
+            return ReadPayload(reader, profile);
         }
         catch (EndOfStreamException exception)
         {
@@ -294,7 +295,7 @@ public sealed class AnimationPack
         }
     }
 
-    private static AnimationPack ReadPayload(BinaryReader reader)
+    private static AnimationPack ReadPayload(BinaryReader reader, HumanoidRigProfile? profile)
     {
         var targetReady = reader.ReadByte() switch
         {
@@ -327,7 +328,7 @@ public sealed class AnimationPack
             inverseBind[joint] = ReadMatrix(reader);
             rootParents[joint] = ReadMatrix(reader);
         }
-        var skeleton = new Skeleton(names, parents, rest, inverseBind, rootParents);
+        var skeleton = new Skeleton(names, parents, rest, inverseBind, rootParents, profile);
 
         var clipCount = reader.ReadInt32();
         if (clipCount < 0)

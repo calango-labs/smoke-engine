@@ -9,7 +9,7 @@ public enum PoseLayerStage : byte
     UpperBody = 1,
     BodyAction = 2,
     FootPlacement = 3,
-    AimAndWeapon = 4,
+    Attachments = 4,
     Secondary = 5
 }
 

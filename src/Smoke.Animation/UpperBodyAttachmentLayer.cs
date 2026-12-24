@@ -3,25 +3,14 @@ using System.Numerics;
 namespace Smoke.Animation;
 
 /// <summary>
-/// Reusable upper-body weapon layering and left-hand support-grip IK rig for humanoid skeletons.
+/// Reusable upper-body attachment layering and left-hand support-grip IK rig for humanoid skeletons.
 /// </summary>
 /// <remarks>
-/// Resolves both Smoke canonical (<c>Spine</c>, <c>UpperArm.L</c>, <c>LowerArm.L</c>, <c>Hand.L</c>) and Mixamo
-/// (<c>mixamorig:Spine</c>, <c>mixamorig:LeftArm</c>, <c>mixamorig:LeftForeArm</c>, <c>mixamorig:LeftHand</c>)
-/// joint conventions, builds an upper-body <see cref="BoneMask"/>, and applies masked blending, optional additive
-/// recoil, and <see cref="TwoBoneIK"/> on the support hand with zero per-frame allocations.
+/// Uses the skeleton’s humanoid profile to build an upper-body mask and apply support-hand IK.
 /// </remarks>
-public sealed class UpperBodyWeaponLayer
+public sealed class UpperBodyAttachmentLayer
 {
-    private static readonly string[] SpineNames = ["Spine", "mixamorig:Spine", "B-spine", "spine_01"];
-    private static readonly string[] LeftUpperArmNames = ["UpperArm.L", "mixamorig:LeftArm", "B-upperArm.L", "upperarm_l"];
-    private static readonly string[] LeftLowerArmNames = ["LowerArm.L", "mixamorig:LeftForeArm", "B-forearm.L", "lowerarm_l"];
-    private static readonly string[] LeftHandNames = ["Hand.L", "mixamorig:LeftHand", "B-hand.L", "hand_l"];
-    private static readonly string[] RightHandNames = ["Hand.R", "mixamorig:RightHand", "B-hand.R", "hand_r"];
-    private static readonly string[] RightHandSocketNames = ["Socket_Hand_R", "Hand.R", "mixamorig:RightHand"];
-    private static readonly string[] LeftHandSocketNames = ["Socket_Hand_L", "Hand.L", "mixamorig:LeftHand"];
-
-    public UpperBodyWeaponLayer(
+    public UpperBodyAttachmentLayer(
         Skeleton skeleton,
         BoneMask upperBodyMask,
         int spineJoint,
@@ -66,23 +55,24 @@ public sealed class UpperBodyWeaponLayer
         Skeleton.Parents[LeftLowerArmJoint] == LeftUpperArmJoint &&
         Skeleton.Parents[LeftHandJoint] == LeftLowerArmJoint;
 
-    /// <summary>Creates an <see cref="UpperBodyWeaponLayer"/> by resolving standard canonical or Mixamo bone names.</summary>
-    public static UpperBodyWeaponLayer CreateHumanoid(Skeleton skeleton)
+    /// <summary>Creates an <see cref="UpperBodyAttachmentLayer"/> by resolving the skeleton’s humanoid landmarks.</summary>
+    public static UpperBodyAttachmentLayer CreateHumanoid(Skeleton skeleton)
     {
         ArgumentNullException.ThrowIfNull(skeleton);
-        var spine = FindFirst(skeleton, SpineNames);
+        var spine = skeleton.Humanoid[HumanoidBone.Spine];
         if (spine < 0)
             throw new ArgumentException("Could not resolve a Spine joint on the skeleton.", nameof(skeleton));
 
         var mask = BoneMask.FromSubtree(skeleton, spine);
-        var leftUpper = FindFirst(skeleton, LeftUpperArmNames);
-        var leftLower = FindFirst(skeleton, LeftLowerArmNames);
-        var leftHand = FindFirst(skeleton, LeftHandNames);
-        var rightHand = FindFirst(skeleton, RightHandNames);
-        var rightSocket = FindFirst(skeleton, RightHandSocketNames);
-        var leftSocket = FindFirst(skeleton, LeftHandSocketNames);
+        var leftUpper = skeleton.Humanoid[HumanoidBone.LeftUpperArm];
+        var leftLower = skeleton.Humanoid[HumanoidBone.LeftLowerArm];
+        var leftHand = skeleton.Humanoid[HumanoidBone.LeftHand];
+        var rightHand = skeleton.Humanoid[HumanoidBone.RightHand];
+        var rightSocket = skeleton.IndexOf("Socket_Hand_R");
+        var leftSocket = skeleton.IndexOf("Socket_Hand_L");
 
-        return new UpperBodyWeaponLayer(skeleton, mask, spine, leftUpper, leftLower, leftHand, rightHand, rightSocket, leftSocket);
+        return new UpperBodyAttachmentLayer(skeleton, mask, spine, leftUpper, leftLower, leftHand, rightHand,
+            rightSocket >= 0 ? rightSocket : rightHand, leftSocket >= 0 ? leftSocket : leftHand);
     }
 
     /// <summary>
@@ -171,14 +161,14 @@ public sealed class UpperBodyWeaponLayer
     }
 
     /// <summary>
-    /// Computes the model-space position of a weapon's <c>Socket_Grip_Support</c> given its local offset from
-    /// <c>Socket_Grip_Main</c> (attached to <see cref="RightHandSocketJoint"/>).
+    /// Computes the model-space position of an object's secondary grip given its local offset from
+    /// its primary grip (attached to <see cref="RightHandSocketJoint"/>).
     /// </summary>
-    public Vector3 ComputeSupportGripTarget(ReadOnlySpan<Matrix4x4> modelTransforms, Vector3 weaponSupportGripLocalOffset)
+    public Vector3 ComputeSupportGripTarget(ReadOnlySpan<Matrix4x4> modelTransforms, Vector3 secondaryGripLocalOffset)
     {
         if (RightHandSocketJoint < 0)
             throw new InvalidOperationException("No right-hand socket joint was resolved on this skeleton.");
-        return Vector3.Transform(weaponSupportGripLocalOffset, modelTransforms[RightHandSocketJoint]);
+        return Vector3.Transform(secondaryGripLocalOffset, modelTransforms[RightHandSocketJoint]);
     }
 
     private Vector3 ComputeDefaultLeftElbowPole(ReadOnlySpan<Matrix4x4> modelTransforms)
@@ -190,16 +180,5 @@ public sealed class UpperBodyWeaponLayer
         outward.Y = 0f;
         var side = outward.LengthSquared() > 1e-6f ? Vector3.Normalize(outward) : new Vector3(-1f, 0f, 0f);
         return elbow + side * 0.25f + new Vector3(0f, -0.35f, 0f);
-    }
-
-    private static int FindFirst(Skeleton skeleton, string[] names)
-    {
-        foreach (var name in names)
-        {
-            var index = skeleton.IndexOf(name);
-            if (index >= 0)
-                return index;
-        }
-        return -1;
     }
 }
