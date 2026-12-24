@@ -255,6 +255,7 @@ public sealed unsafe partial class VulkanViewportRenderer
     }
 
     private int _localLightCount;
+    private bool _localLightsAllSimplePoints = true;
     private readonly ReflectionProbe[] _reflectionProbes = new ReflectionProbe[ReflectionProbe.MaxProbes];
     private int _reflectionProbeCount;
 
@@ -679,6 +680,7 @@ public sealed unsafe partial class VulkanViewportRenderer
                 _localLightsScratch.AsSpan(0, _localLightCount).CopyTo(new Span<GpuLocalLight>(&localPtr->Lights, _localLightCount));
         }
         _activeLocalShadowCount = localShadowCount;
+        _localLightsAllSimplePoints = _localLightCount == 0 || allSimplePoints;
 
         uniforms.LocalLightCount = LocalLightParameters(_localLightCount, _atmosphereTime, SpecularLightingEnabled, allSimplePoints);
 

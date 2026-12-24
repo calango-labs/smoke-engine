@@ -40,6 +40,8 @@ internal static unsafe class VulkanScenePipelines
         ref PipelineLayout pipelineLayout,
         out Pipeline prelimPipeline,
         out Pipeline prelimInstancedPipeline,
+        out Pipeline simplePointOpaquePipeline,
+        out Pipeline simplePointDepthEqualPipeline,
         ref ScenePipelineSet pipelines,
         ref Pipeline shadowPipeline,
         ref Pipeline maskedShadowPipeline,
@@ -107,6 +109,30 @@ internal static unsafe class VulkanScenePipelines
 
             pipelines.CreateVariants(new SceneVariantFactory(vk, device, pipelineCache, asyncCompiler, generation,
                 staticOpaque, vertexShader, instancedShader, fragmentShader, simpleFragmentShader, depthMaskFragmentShader));
+
+            var simplePointOpaqueRecipe = staticOpaque with
+            {
+                Slot = AsyncPipelineSlot.SceneInstancedSimpleOpaque,
+                VertexMode = PipelineVertexMode.Instanced,
+                ColorMode = PipelineColorMode.Opaque,
+                SimpleFragment = true
+            };
+            VulkanResult.EnsureSuccess(
+                VulkanAsyncPipelineCompiler.TryCreateGraphicsPipeline(
+                    vk, device, pipelineCache, in simplePointOpaqueRecipe, instancedShader, simpleFragmentShader,
+                    PipelineCreateFlags.None, out simplePointOpaquePipeline, fragmentSpecializationMode: 1),
+                "vkCreateGraphicsPipelines(simple point opaque)");
+
+            var simplePointDepthEqualRecipe = simplePointOpaqueRecipe with
+            {
+                Slot = AsyncPipelineSlot.SceneInstancedSimpleDepthEqual,
+                ColorMode = PipelineColorMode.DepthEqual
+            };
+            VulkanResult.EnsureSuccess(
+                VulkanAsyncPipelineCompiler.TryCreateGraphicsPipeline(
+                    vk, device, pipelineCache, in simplePointDepthEqualRecipe, instancedShader, simpleFragmentShader,
+                    PipelineCreateFlags.None, out simplePointDepthEqualPipeline, fragmentSpecializationMode: 1),
+                "vkCreateGraphicsPipelines(simple point depth-equal)");
 
             var vertexBindings = stackalloc VertexInputBindingDescription[3];
             var vertexAttributes = stackalloc VertexInputAttributeDescription[12];

@@ -110,6 +110,58 @@ public sealed class PhysicsTests
     }
 
     [Fact]
+    public void ParallelRaycastBatchMatchesSequentialAndAllocatesZeroBytes()
+    {
+        using var world = new PhysicsWorld(Vector3.Zero, workerThreadCount: 4);
+        world.AddStaticBox(new(200, 1, 200), new(0, -0.5f, 0));
+        var rng = new Random(1337);
+        for (int i = 0; i < 120; i++)
+        {
+            float x = (float)(rng.NextDouble() * 40 - 20);
+            float y = (float)(rng.NextDouble() * 8 + 1);
+            float z = (float)(rng.NextDouble() * 40 - 20);
+            var rot = Quaternion.CreateFromYawPitchRoll((float)rng.NextDouble(), (float)rng.NextDouble() * 0.5f, 0f);
+            world.AddStaticBox(new(1.5f, 2f, 1.5f), new(x, y, z), rot);
+        }
+
+        using var stepper = world.AcquireStepController();
+        stepper.Step(1f / 60f);
+
+        const int rayCount = 1024;
+        var rays = new PhysicsWorld.RayInput[rayCount];
+        for (int i = 0; i < rayCount; i++)
+        {
+            var origin = new Vector3((float)(rng.NextDouble() * 40 - 20), 15f, (float)(rng.NextDouble() * 40 - 20));
+            var dir = new Vector3((float)(rng.NextDouble() - 0.5), -1f, (float)(rng.NextDouble() - 0.5));
+            rays[i] = new(origin, dir, 60f, CollisionLayer.All);
+        }
+
+        var hits = new PhysicsRayHit[rayCount];
+        var mask = new bool[rayCount];
+        var parallelHits = world.RaycastBatch(rays, hits, mask);
+
+        var expectedHits = 0;
+        for (int i = 0; i < rayCount; i++)
+        {
+            var hit = world.Raycast(rays[i].Origin, rays[i].Direction, rays[i].MaxDistance, rays[i].LayerMask, out var single);
+            Assert.Equal(hit, mask[i]);
+            if (hit)
+            {
+                expectedHits++;
+                Assert.Equal(single.Distance, hits[i].Distance);
+                Assert.Equal(single.Position, hits[i].Position);
+                Assert.Equal(single.Normal, hits[i].Normal);
+                Assert.Equal(single.Layer, hits[i].Layer);
+            }
+        }
+        Assert.Equal(expectedHits, parallelHits);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        world.RaycastBatch(rays, hits, mask);
+        Assert.Equal(0L, GC.GetAllocatedBytesForCurrentThread() - before);
+    }
+
+    [Fact]
     public void SphereSweepRespectsClearanceAndIgnoresTriggersAndCharacterProxies()
     {
         using var world = new PhysicsWorld(Vector3.Zero);

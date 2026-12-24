@@ -314,6 +314,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             _vk!, _device, _pipelineCache, asyncCompiler, _hdrFormat, _depthFormat, _msaaSamples,
             _baseColorLayout, _shadowSetLayout, _paletteLayout, _bindlessTable.SetLayout, (uint)sizeof(SceneConstants),
             ref _pipelineLayout, out _prelimPipeline, out _prelimInstancedPipeline,
+            out _sceneInstancedSimplePointOpaque, out _sceneInstancedSimplePointDepthEqual,
             ref _pipelines,
             ref _shadowPipeline, ref _maskedShadowPipeline,
             ref _instancedShadowPipeline, ref _instancedMaskedShadowPipeline,
@@ -400,6 +401,8 @@ public sealed unsafe partial class VulkanViewportRenderer
         _msaaColorTarget.Destroy();
         VulkanShadowPipelines.Destroy(_vk!, _device, ref _prelimPipeline);
         VulkanShadowPipelines.Destroy(_vk!, _device, ref _prelimInstancedPipeline);
+        VulkanShadowPipelines.Destroy(_vk!, _device, ref _sceneInstancedSimplePointOpaque);
+        VulkanShadowPipelines.Destroy(_vk!, _device, ref _sceneInstancedSimplePointDepthEqual);
         DestroyScenePipelines();
         _skyPass.DestroyPipeline();
         _debugDrawPass.DestroyPipelines();

@@ -272,4 +272,43 @@ public sealed class GameSceneTests
         var single = Assert.Single(renderer.Updates);
         Assert.Equal(new Vector3(7, 8, 9), single.Instance.Position);
     }
+
+    [Fact]
+    public void SetPositionsBatchUpdatesAndValidatesZeroAlloc()
+    {
+        var scene = new GameScene();
+        var other = new GameScene();
+        var renderer = new RecordingRenderer();
+        var foreign = other.Add(Primitives.Cube());
+
+        var entities = new Entity[64];
+        var positions = new Vector3[64];
+        for (int i = 0; i < entities.Length; i++)
+        {
+            entities[i] = scene.Add(Primitives.Cube(), new(i, 0, 0));
+            positions[i] = new(i, 1, 2);
+        }
+        scene.Initialize(renderer);
+
+        scene.SetPositions(entities, positions);
+        scene.Draw(renderer);
+        Assert.Equal(64, renderer.Updates.Count);
+
+        // Idempotent batch update must submit zero updates.
+        renderer.Updates.Clear();
+        scene.SetPositions(entities, positions);
+        scene.Draw(renderer);
+        Assert.Empty(renderer.Updates);
+
+        Assert.Throws<ArgumentException>(() => scene.SetPositions(entities.AsSpan(0, 2), positions.AsSpan(0, 3)));
+        Assert.Throws<ArgumentException>(() => scene.SetPositions([foreign], [Vector3.Zero]));
+        Assert.Throws<ArgumentOutOfRangeException>(() => scene.SetPositions([entities[0]], [new(float.NaN, 0, 0)]));
+
+        // Zero allocations in steady state.
+        for (int i = 0; i < positions.Length; i++)
+            positions[i] = new(i, 3, 4);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        scene.SetPositions(entities, positions);
+        Assert.Equal(0L, GC.GetAllocatedBytesForCurrentThread() - before);
+    }
 }

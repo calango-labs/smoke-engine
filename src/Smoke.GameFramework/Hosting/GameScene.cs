@@ -183,6 +183,45 @@ public sealed class GameScene
         slot = position;
     }
 
+    /// <summary>Updates the positions of multiple entities belonging to this scene in a single batch.</summary>
+    public void SetPositions(ReadOnlySpan<Entity> entities, ReadOnlySpan<Vector3> positions)
+    {
+        if (entities.Length != positions.Length)
+            throw new ArgumentException("Entities and positions spans must have the same length.", nameof(positions));
+
+        var sealedPositions = _positions;
+        var queued = _queued;
+        if (sealedPositions is not null && queued is not null)
+        {
+            for (var i = 0; i < entities.Length; i++)
+            {
+                var entity = entities[i];
+                if (entity.Owner != this)
+                    throw new ArgumentException("Expected an entity in this scene.", nameof(entities));
+                var pos = positions[i];
+                ArgumentOutOfRangeException.ThrowIfNotFinite(pos);
+                var index = entity.Index;
+                ref var slot = ref sealedPositions[index];
+                if (slot == pos) continue;
+                slot = pos;
+                if (!queued[index])
+                    AddDirty(queued, index);
+            }
+            return;
+        }
+
+        var loadSpan = CollectionsMarshal.AsSpan(_loadPositions);
+        for (var i = 0; i < entities.Length; i++)
+        {
+            var entity = entities[i];
+            if (entity.Owner != this)
+                throw new ArgumentException("Expected an entity in this scene.", nameof(entities));
+            var pos = positions[i];
+            ArgumentOutOfRangeException.ThrowIfNotFinite(pos);
+            loadSpan[entity.Index] = pos;
+        }
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void SetVisible(int index, bool visible)
     {

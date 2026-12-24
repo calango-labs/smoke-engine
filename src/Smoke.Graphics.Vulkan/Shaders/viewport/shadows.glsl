@@ -69,18 +69,15 @@ float sampleCascade(int cascade, vec3 position, vec3 normal, float lightCosine) 
         radius = clamp(gap * shadow.parameters.y * uvPerScene, radius, max(widest, radius));
     }
     float lit = 0.0;
+    mat2 rotRadius = mat2(c, s, -s, c) * radius;
     if (cascade == 0) {
         for (int i = 0; i < 12; i++) {
-            vec2 rotated = vec2(poisson12[i].x * c - poisson12[i].y * s,
-                                poisson12[i].x * s + poisson12[i].y * c);
-            lit += texture(shadowMap, vec4(coordinate.xy + rotated * radius, layer, coordinate.z));
+            lit += texture(shadowMap, vec4(coordinate.xy + rotRadius * poisson12[i], layer, coordinate.z));
         }
         return lit * (1.0 / 12.0);
     }
     for (int i = 0; i < 4; i++) {
-        vec2 rotated = vec2(poisson4[i].x * c - poisson4[i].y * s,
-                            poisson4[i].x * s + poisson4[i].y * c);
-        lit += texture(shadowMap, vec4(coordinate.xy + rotated * radius, layer, coordinate.z));
+        lit += texture(shadowMap, vec4(coordinate.xy + rotRadius * poisson4[i], layer, coordinate.z));
     }
     return lit * 0.25;
 }
@@ -90,7 +87,7 @@ float sampleShadow(vec3 position, vec3 normal, float lightCosine) {
     if (cascadeCount <= 0 || lightCosine <= 0.0)
         return 1.0;
     vec3 eye = vec3(scene.eyeX, scene.eyeY, scene.eyeZ);
-    float viewDepth = dot(position - eye, normalize(-eye));
+    float viewDepth = dot(position - eye, -eye) * inversesqrt(max(dot(eye, eye), 1e-12));
     if (viewDepth > shadow.splitDepths[cascadeCount - 1])
         return 1.0;
     int cascade = cascadeCount - 1;

@@ -18,7 +18,7 @@ public readonly record struct StaticBoxSpec(
     CollisionFilter? Filter = null);
 
 /// <summary>Owns a Bepu simulation and its memory. Access it from one thread and advance it with fixed time steps.</summary>
-public sealed partial class PhysicsWorld : IPhysicsReadView, IDisposable
+public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IDisposable
 {
     public const int DefaultVelocityIterationCount = 2;
     public const int DefaultSubstepCount = 2;
@@ -45,6 +45,12 @@ public sealed partial class PhysicsWorld : IPhysicsReadView, IDisposable
     private int _triggerEventCount;
     private readonly PreviousBodyOverlap[] _previousBodyOverlaps = new PreviousBodyOverlap[MaxTriggerEventsPerStep];
     private int _previousBodyOverlapCount;
+    private readonly Action<int> _parallelRaycastWorker;
+    private RawRayHit[] _rayBatchScratch = [];
+    private RayInput* _parallelRaysPtr;
+    private RawRayHit* _parallelHitsPtr;
+    private int _parallelRayCount;
+    private int _parallelWorkerCount;
     private bool _disposed;
 
     public static int RecommendedWorkerThreadCount => JobCoordinator.RecommendedWorkerCount;
@@ -67,6 +73,7 @@ public sealed partial class PhysicsWorld : IPhysicsReadView, IDisposable
         VelocityIterationCount = velocityIterationCount;
         SubstepCount = substepCount;
         JobCoordinator = jobCoordinator ?? new JobCoordinator(resolvedWorkers);
+        _parallelRaycastWorker = ExecuteParallelRaycastWorker;
 
         try
         {
@@ -697,7 +704,8 @@ public sealed partial class PhysicsWorld : IPhysicsReadView, IDisposable
 
     /// <summary>
     /// Casts a batch of rays against the world BVH with zero managed allocations, writing each hit and validity flag
-    /// into caller-supplied spans and returning the number of rays that hit.
+    /// into caller-supplied spans and returning the number of rays that hit. Uses persistent <see cref="JobCoordinator"/>
+    /// workers for large batches while preserving deterministic closest-hit results.
     /// </summary>
     public int RaycastBatch(ReadOnlySpan<RayInput> rays, Span<PhysicsRayHit> hits, Span<bool> hitMask)
     {
@@ -705,9 +713,18 @@ public sealed partial class PhysicsWorld : IPhysicsReadView, IDisposable
         if (hits.Length < rays.Length || hitMask.Length < rays.Length)
             throw new ArgumentException("Output spans must be at least as large as rays.");
 
+        var count = rays.Length;
+        if (count == 0)
+            return 0;
+
+        const int parallelThreshold = 256;
+        var workerCount = _threadDispatcher.ThreadCount;
+        if (count >= parallelThreshold && workerCount > 1)
+            return RaycastBatchParallel(rays, hits, hitMask, workerCount);
+
         var totalHits = 0;
         var hasBodies = _bodyIds.Count > 0;
-        for (var i = 0; i < rays.Length; i++)
+        for (var i = 0; i < count; i++)
         {
             ref readonly var ray = ref rays[i];
             var origin = ray.Origin;
@@ -749,6 +766,112 @@ public sealed partial class PhysicsWorld : IPhysicsReadView, IDisposable
             }
         }
         return totalHits;
+    }
+
+    private int RaycastBatchParallel(ReadOnlySpan<RayInput> rays, Span<PhysicsRayHit> hits, Span<bool> hitMask, int workerCount)
+    {
+        var count = rays.Length;
+        for (var i = 0; i < count; i++)
+        {
+            ref readonly var ray = ref rays[i];
+            ValidateFinite(ray.Origin, nameof(ray.Origin));
+            ValidateFinite(ray.Direction, nameof(ray.Direction));
+            if (ray.Direction == Vector3.Zero)
+                throw new ArgumentException("Ray direction must be nonzero.", nameof(ray.Direction));
+            ArgumentOutOfRangeException.ThrowIfNotFinitePositive(ray.MaxDistance);
+        }
+
+        if (_rayBatchScratch.Length < count)
+            _rayBatchScratch = new RawRayHit[count];
+
+        var activeWorkers = Math.Min(workerCount, (count + 255) / 256);
+        fixed (RayInput* raysPtr = rays)
+        fixed (RawRayHit* rawPtr = _rayBatchScratch)
+        {
+            _parallelRaysPtr = raysPtr;
+            _parallelHitsPtr = rawPtr;
+            _parallelRayCount = count;
+            _parallelWorkerCount = activeWorkers;
+            try
+            {
+                _threadDispatcher.DispatchWorkers(_parallelRaycastWorker, activeWorkers);
+            }
+            finally
+            {
+                _parallelRaysPtr = null;
+                _parallelHitsPtr = null;
+                _parallelRayCount = 0;
+                _parallelWorkerCount = 0;
+            }
+        }
+
+        var totalHits = 0;
+        var hasBodies = _bodyIds.Count > 0;
+        var scratch = _rayBatchScratch.AsSpan(0, count);
+        for (var i = 0; i < count; i++)
+        {
+            ref readonly var raw = ref scratch[i];
+            if (raw.Found)
+            {
+                var collidable = raw.Collidable;
+                var isCharacter = collidable.Mobility == CollidableMobility.Kinematic;
+                PhysicsBodyId? body = hasBodies && collidable.Mobility == CollidableMobility.Dynamic
+                    ? _bodyIds[collidable.BodyHandle]
+                    : null;
+                hits[i] = new PhysicsRayHit(raw.Distance, raw.HitPosition, raw.Normal, body)
+                {
+                    Layer = GetFilter(collidable).Layer,
+                    IsCharacter = isCharacter,
+                    Character = isCharacter ? _characterContacts[collidable.BodyHandle].Controller : null
+                };
+                hitMask[i] = true;
+                totalHits++;
+            }
+            else
+            {
+                hits[i] = default;
+                hitMask[i] = false;
+            }
+        }
+        return totalHits;
+    }
+
+    private void ExecuteParallelRaycastWorker(int workerIndex)
+    {
+        var count = _parallelRayCount;
+        var workers = _parallelWorkerCount;
+        var start = (int)((long)count * workerIndex / workers);
+        var end = (int)((long)count * (workerIndex + 1) / workers);
+        var rays = _parallelRaysPtr;
+        var results = _parallelHitsPtr;
+        var pool = _threadDispatcher.WorkerPools[workerIndex];
+
+        for (var i = start; i < end; i++)
+        {
+            ref readonly var ray = ref rays[i];
+            var unitDirection = NormalizeRayDirection(ray.Direction);
+            var closest = new BatchClosestRayHit
+            {
+                World = this,
+                Mask = ray.LayerMask
+            };
+            _simulation.RayCast(ray.Origin, unitDirection, ray.MaxDistance, pool, ref closest);
+            if (closest.Found)
+            {
+                results[i] = new RawRayHit
+                {
+                    Distance = closest.Distance,
+                    HitPosition = ray.Origin + unitDirection * closest.Distance,
+                    Normal = closest.Normal,
+                    Collidable = closest.Collidable,
+                    Found = true
+                };
+            }
+            else
+            {
+                results[i] = default;
+            }
+        }
     }
 
     /// <summary>Finds the closest static or dynamic collider within the given world-space distance (excludes character proxies and triggers).</summary>
@@ -1136,6 +1259,15 @@ public sealed partial class PhysicsWorld : IPhysicsReadView, IDisposable
     {
         if (!value.IsAllFinite)
             throw new ArgumentException("Vector components must be finite.", parameterName);
+    }
+
+    private struct RawRayHit
+    {
+        public float Distance;
+        public Vector3 HitPosition;
+        public Vector3 Normal;
+        public CollidableReference Collidable;
+        public bool Found;
     }
 
     private struct BatchClosestRayHit : IRayHitHandler

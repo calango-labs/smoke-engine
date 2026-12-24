@@ -161,9 +161,19 @@ internal sealed unsafe class VulkanAsyncPipelineCompiler : IDisposable
         ShaderModule vertexShader,
         ShaderModule fragmentShader,
         PipelineCreateFlags flags,
-        out Pipeline pipeline)
+        out Pipeline pipeline,
+        uint fragmentSpecializationMode = 0)
     {
         byte* entryPoint = stackalloc byte[5] { (byte)'m', (byte)'a', (byte)'i', (byte)'n', 0 };
+        var specEntry = new SpecializationMapEntry { ConstantID = 0, Offset = 0, Size = sizeof(uint) };
+        var specValue = fragmentSpecializationMode;
+        var specInfo = new SpecializationInfo
+        {
+            MapEntryCount = 1,
+            PMapEntries = &specEntry,
+            DataSize = sizeof(uint),
+            PData = &specValue
+        };
         var stages = stackalloc PipelineShaderStageCreateInfo[2];
         stages[0] = new PipelineShaderStageCreateInfo
         {
@@ -177,7 +187,8 @@ internal sealed unsafe class VulkanAsyncPipelineCompiler : IDisposable
             SType = StructureType.PipelineShaderStageCreateInfo,
             Stage = ShaderStageFlags.FragmentBit,
             Module = fragmentShader,
-            PName = entryPoint
+            PName = entryPoint,
+            PSpecializationInfo = fragmentSpecializationMode != 0 ? &specInfo : null
         };
 
         var bindings = stackalloc VertexInputBindingDescription[3];

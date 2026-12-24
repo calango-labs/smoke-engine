@@ -80,6 +80,8 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
     private PipelineLayout _pipelineLayout;
     private Pipeline _prelimPipeline;
     private Pipeline _prelimInstancedPipeline;
+    private Pipeline _sceneInstancedSimplePointOpaque;
+    private Pipeline _sceneInstancedSimplePointDepthEqual;
     private const int MaxFramesInFlight = 2;
     public const int MaximumMemoryHeaps = VulkanMemoryBudgetTracker.MaximumMemoryHeaps;
     private readonly VulkanGpuTimer _gpuTimer = new(MaxFramesInFlight);

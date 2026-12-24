@@ -936,9 +936,14 @@ public sealed unsafe partial class VulkanViewportRenderer
 
         if (!translucentPass && minimumShader != OpaqueShader.Full && geometry.OpaqueShader >= minimumShader)
         {
+            var useSimplePoints = instanced && _localLightsAllSimplePoints;
             var simple = useDepthEqual
-                ? (instanced ? _pipelines.SceneInstancedSimpleDepthEqual : _pipelines.SceneSimpleDepthEqual)
-                : (instanced ? _pipelines.SceneInstancedSimpleOpaque : _pipelines.SceneSimpleOpaque);
+                ? (useSimplePoints && _sceneInstancedSimplePointDepthEqual.Handle != 0
+                    ? _sceneInstancedSimplePointDepthEqual
+                    : instanced ? _pipelines.SceneInstancedSimpleDepthEqual : _pipelines.SceneSimpleDepthEqual)
+                : (useSimplePoints && _sceneInstancedSimplePointOpaque.Handle != 0
+                    ? _sceneInstancedSimplePointOpaque
+                    : instanced ? _pipelines.SceneInstancedSimpleOpaque : _pipelines.SceneSimpleOpaque);
             if (simple.Handle != 0)
                 targetColorPipeline = simple;
         }

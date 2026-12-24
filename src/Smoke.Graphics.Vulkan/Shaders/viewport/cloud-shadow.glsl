@@ -4,6 +4,8 @@
 float cloudShadowFactor(vec3 worldPos) {
     float strength = shadow.cloudShadow.x;
     float coverage = shadow.cloudShadow.w;
+    if (shadow.cloudShadowMap.z <= 0.0 && (strength <= 0.0 || coverage <= 0.01))
+        return 1.0;
     vec3 sunDir = normalize(shadow.lightDirection.xyz);
     vec3 p = worldPos / max(scene.modelScale, 1e-4) + vec3(scene.modelCenterX, scene.modelCenterY, scene.modelCenterZ);
     if (shadow.cloudShadowMap.z > 0.0) {
@@ -14,8 +16,6 @@ float cloudShadowFactor(vec3 worldPos) {
         float light = mix(1.0, textureLod(cloudShadowTexture, uv, 0.0).r, smoothstep(0.0, 0.05, edge));
         return 1.0 - strength * (1.0 - light);
     }
-    if (strength <= 0.0 || coverage <= 0.01)
-        return 1.0;
     const float cloudAltitude = 1800.0;
     // A low sun would throw the lookup kilometres away; clamp the slant so the pattern stays coherent.
     float travel = max(cloudAltitude - p.y, 0.0) / max(sunDir.y, 0.15);

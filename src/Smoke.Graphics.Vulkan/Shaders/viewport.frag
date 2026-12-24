@@ -4,6 +4,8 @@
 #include "rain-density.glsl"
 #include "ground-cover.glsl"
 
+layout(constant_id = 0) const uint SMOKE_SIMPLE_POINT_LIGHTS_ONLY = 0u;
+
 layout(location = 0) in vec4 color;
 layout(location = 1) in vec3 worldPosition;
 layout(location = 2) in vec3 worldNormal;
@@ -875,7 +877,7 @@ void main() {
         if (lightRange.y > 0u) {
             bool localGgx = specularEnabled && shadow.skyAmbient.w > 0.5;
             vec3 diffuseScale = baseColor * ((specularEnabled ? (1.0 - metallic) : 1.0) * 0.78);
-            if (localLightsAllSimplePoints() && shaderPreset != 5) {
+            if ((SMOKE_SIMPLE_POINT_LIGHTS_ONLY != 0u || localLightsAllSimplePoints()) && shaderPreset != 5) {
                 if (!localGgx) {
                     vec3 pointAccum = vec3(0.0);
                     for (uint ci = 0u; ci < lightRange.y; ci++) {
@@ -926,7 +928,7 @@ void main() {
                             localAlpha2, localK, localG1V, diffuseScale, f0) * incident;
                     }
                 }
-            } else {
+            } else if (SMOKE_SIMPLE_POINT_LIGHTS_ONLY == 0u) {
                 float localNDotV = localGgx ? max(dot(normal, viewDirection), 1e-4) : 1.0;
                 float localAlpha = roughness * roughness;
                 float localAlpha2 = localAlpha * localAlpha;
