@@ -1,17 +1,44 @@
-# Naming conventions
+# Working on Smoke Engine
 
-Use uppercase D when 2D or 3D denotes dimensionality in C# identifiers and file names. Keep the D uppercase in camelCase as well.
+Smoke is a modular C# engine. Keep the workflow editor-free and the engine, samples and tools independent of game repositories and production content.
 
-For example, declare `Camera3D` in `Camera3D.cs`, use `camera3D` for a local variable and `_camera3D` for a private field. Use the same pattern for `Texture2D` and `texture2D`.
+## Choose where the change belongs
 
-Preserve established numeric type names such as `Vector3`. Use uppercase `UI` in identifiers and file names.
+Before adding an API, trace one existing caller to its implementation and tests. Check the project's references before introducing a dependency. Use the README and samples/BeaconRun/Program.cs to see how game code consumes the engine.
 
-# Project boundaries
+- Put reusable algorithms and data in the subsystem that owns them. Keep subsystem code usable without starting a game.
+- Put portable gameplay features such as scenes, input and UI in Smoke.GameFramework. Preserve headless use. Keep window creation and concrete graphics backends out of this assembly.
+- Put the Game lifecycle and game-facing window integration in Smoke.GameFramework.Runtime. Smoke.Runtime connects the lower-level engine services to platform and graphics backends.
+- Keep shared graphics contracts in Smoke.Graphics.Abstractions and Vulkan details in Smoke.Graphics.Vulkan. Keep native platform calls in the corresponding platform backend.
+- Keep sample rules and tuning in samples/BeaconRun. For example, changing beacon order or flight speed should only require sample code.
 
-Use direct namespaces such as `Smoke.Hosting` and `Smoke.Input` in the `Smoke.GameFramework` assembly. Keep the engine, samples and tools independent of game repositories, production content and Python. Run `dotnet test smoke.slnx -c Release` before submitting changes.
+## Design the smallest useful API
 
-# Design principles
+- Ask what a second game with different rules would reuse. Leave balancing, art direction, content taxonomies and production workflows to the game.
+- Expose a mechanism when callers need one. For example, HumanoidRigProfile lets callers map authored joint names. Keep a particular character's naming conventions in the caller.
+- Prefer removing unnecessary abstractions over adding configuration. Start with an internal implementation until a caller needs a public contract.
+- Breaking changes are welcome when they simplify the API or clarify a contract. Update callers, tests, samples and affected README snippets together. Remove obsolete paths instead of keeping forwarding aliases.
 
-Simplify whenever possible. Breaking changes are acceptable when they reduce API surface, remove compatibility shims, or make contracts clearer.
+## Preserve runtime contracts
 
-Keep the engine and game framework independent of game-specific rules, balancing, art direction, content taxonomies and production workflows. Provide reusable capabilities and let games define their own policies. Prefer removing unnecessary abstractions over making them configurable.
+- Check which thread owns a resource and who releases it. Game.RunAsync loads on a worker thread. Honor cancellation during loading, keep renderer calls in ConfigureRenderer and Draw, and mutate windows on their owning thread.
+- For per-frame or fixed-step changes, check for new allocations and blocking work. Preserve the distinction between frame updates and simulation steps, especially when consuming input.
+- Preserve Native AOT and trimming compatibility. Follow Directory.Build.props and the affected project settings. Address analyzer warnings at their source.
+
+## Naming conventions
+
+Use direct namespaces such as Smoke.Hosting and Smoke.Input in the Smoke.GameFramework assembly.
+
+Use uppercase D for dimensionality in C# identifiers and file names, including camelCase. Declare Camera3D in Camera3D.cs, use camera3D for a local and _camera3D for a private field. Apply the same rule to Texture2D and texture2D. Preserve numeric type names such as Vector3. Use uppercase UI in identifiers and file names.
+
+## Verify the change
+
+- For behavior changes, add or update a focused test under tests/Integration. Search by behavior as well as project name. Smoke.Platform.Tests covers game lifecycle, scenes, windows and input. Prefer headless tests when the behavior permits.
+- Before submitting changes, run this from the repository root with the SDK specified in global.json.
+
+```sh
+dotnet test smoke.slnx -c Release
+```
+
+- For visible changes, check the affected behavior in Beacon Run when applicable on Windows with Vulkan 1.3 or newer. Run `dotnet run --project samples/BeaconRun -c Release`.
+- Report what you verified, any failures and any checks you could not run. Distinguish automated test results from visual checks and Native AOT publishing.
