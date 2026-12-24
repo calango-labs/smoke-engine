@@ -1,0 +1,33 @@
+﻿=== MODULARITY BENCHMARK: after_p3 ===
+Date: 2026-12-24T14:08:31.7468094-03:00
+SDK: 11.0.101
+
+AOT Bench.MinimalAot exeBytes=1119744 distBytes=1119744 pdbBytes=6688768 files=1 publishMs=1450.1 run=ok (minimal-ok)
+AOT Bench.CoreMath exeBytes=1150464 distBytes=1150464 pdbBytes=6488172 files=1 publishMs=2285.7 run=ok (coremath-ok inside=100)
+MAP Bench.CoreMath hits=
+AOT Bench.PhysicsEmpty exeBytes=4344832 distBytes=4344832 pdbBytes=13948748 files=1 publishMs=7573.4 run=ok (physics-empty-ok workers=1)
+MAP Bench.PhysicsEmpty hits=VehicleContactTracker
+AOT Bench.PhysicsRigidBodies exeBytes=4371968 distBytes=4371968 pdbBytes=13989708 files=1 publishMs=6063 run=ok (physics-rigid-ok y=0,500)
+MAP Bench.PhysicsRigidBodies hits=VehicleContactTracker
+AOT Bench.PhysicsCharacters exeBytes=4471296 distBytes=4471296 pdbBytes=14219084 files=1 publishMs=5107.2 run=ok (physics-characters-ok x=6,000)
+MAP Bench.PhysicsCharacters hits=VehicleContactTracker,CharacterController
+AOT Bench.PhysicsVehiclesNoContacts exeBytes=4470784 distBytes=4470784 pdbBytes=14243660 files=1 publishMs=5577.7 run=ok (physics-vehicles-nocontacts-ok z=-7,266)
+MAP Bench.PhysicsVehiclesNoContacts hits=VehicleContactTracker,VehicleController
+AOT Bench.PhysicsVehiclesWithContacts exeBytes=4495360 distBytes=4495360 pdbBytes=14251852 files=1 publishMs=4698.7 run=ok (physics-vehicles-contacts-ok z=-11,169 contacts=2)
+MAP Bench.PhysicsVehiclesWithContacts hits=VehicleContactBuffer,VehicleContactTracker,RagdollFlingEvent,VehicleController,CharacterController
+AOT Bench.PhysicsFull exeBytes=4587520 distBytes=4587520 pdbBytes=14423884 files=1 publishMs=4955.3 run=ok (physics-full-ok z=-10,043 contacts=0 charX=1,250)
+MAP Bench.PhysicsFull hits=VehicleContactBuffer,VehicleContactTracker,RagdollFlingEvent,VehicleController,RagdollRig,CharacterController
+AOT Smoke.Audio.Aot exeBytes=1415168 distBytes=1415168 pdbBytes=7284848 files=1 publishMs=1636 run=ok (Native AOT 3D audio spatialization, attenuation, Doppler, bus submixing, stealing, WAV decode, zero-alloc render, and default backend: PASS)
+AOT Smoke.Physics.Aot exeBytes=4816896 distBytes=4816896 pdbBytes=14858060 files=1 publishMs=6528.7 run=ok (Native AOT 4-wheel raycast suspension vehicle controller, steering/braking, and zero-allocation hot loop: PASS)
+AOT Smoke.Platform.Aot exeBytes=3098112 distBytes=3098112 pdbBytes=15100804 files=1 publishMs=8388.4 run=ok (Native AOT gamepad deadzones, input action mapping, active device, display labels, capture, overlay canvas, zero-alloc hot path, scripted parsing, control preferences, and backend normalization: PASS)
+AOT BeaconRun exeBytes=4420096 distBytes=4420096 pdbBytes=15327020 files=1 publishMs=9052.9 run=skipped
+
+ENV os=Microsoft Windows NT 10.0.26300.0 arch=X64 cpus=16 runtime=.NET 11.0.1
+CONSTRUCT_EMPTY workers=1 medianMs=0,5878 avgAllocBytes=97192 avgManagedDeltaBytes=109641 threadsBefore=8 threadsDuring=8
+CONSTRUCT_EMPTY workers=4 medianMs=0,8770 avgAllocBytes=107248 avgManagedDeltaBytes=146217 threadsBefore=8 threadsDuring=11
+STEP RIGID_100_w1 steps=300 meanMs=0,3022 medianMs=0,0339 p95Ms=0,4465 p99Ms=3,2978 allocBytes=12360 gc=0/0/0 wsBytes=36601856
+STEP RIGID_100_w4 steps=300 meanMs=0,1894 medianMs=0,0525 p95Ms=0,4394 p99Ms=0,5319 allocBytes=0 gc=0/0/0 wsBytes=37253120
+STEP VEHICLE_UNTRACKED_w1 steps=300 meanMs=0,3195 medianMs=0,1231 p95Ms=0,7920 p99Ms=6,1841 allocBytes=24648 gc=0/0/0 wsBytes=40935424
+STEP VEHICLE_TRACKED_w1 steps=300 meanMs=0,1235 medianMs=0,1310 p95Ms=0,1903 p99Ms=0,2875 allocBytes=0 gc=0/0/0 wsBytes=40828928
+STEP FULL_w1 steps=300 meanMs=0,3025 medianMs=0,3079 p95Ms=0,4806 p99Ms=0,5265 allocBytes=80 gc=0/0/0 wsBytes=42741760
+STEP FULL_w4 steps=300 meanMs=0,2911 medianMs=0,3159 p95Ms=0,5861 p99Ms=0,6570 allocBytes=120 gc=0/0/0 wsBytes=43139072

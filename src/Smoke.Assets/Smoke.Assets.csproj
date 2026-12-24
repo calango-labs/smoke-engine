@@ -7,6 +7,10 @@
     <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Smoke.Assets.Authoring" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../Smoke.Animation/Smoke.Animation.csproj" />
     <ProjectReference Include="../Smoke.Core/Smoke.Core.csproj" />
     <ProjectReference Include="../Smoke.Graphics.Abstractions/Smoke.Graphics.Abstractions.csproj" />

@@ -20,6 +20,8 @@ internal sealed unsafe class VulkanDebugDrawPass(IVulkanPassHost host, int maxFr
     private Pipeline _depthTestedPipeline;
     private Pipeline _overlayPipeline;
 
+    public bool IsPipelineCreated => _depthTestedPipeline.Handle != 0 && _overlayPipeline.Handle != 0;
+
     public void SetDebugDrawList(DebugDrawList? debugDrawList) => _debugDrawList = debugDrawList;
 
     public void CreatePipelines(GraphicsPipelineCreateInfo basePipelineInfo, Format colorFormat, Format depthFormat, byte* entryPoint)

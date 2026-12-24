@@ -227,6 +227,8 @@ internal sealed unsafe class VulkanShadowDescriptors(IVulkanPassHost host, int m
         where TProbe : unmanaged
         where TLattice : unmanaged
     {
+        Array.Clear(_lastOpaqueColor);
+        Array.Clear(_lastOpaqueDepth);
         var imageInfo = new DescriptorImageInfo { ImageView = shadowArrayView, ImageLayout = ImageLayout.ShaderReadOnlyOptimal };
         var atlasImageInfo = new DescriptorImageInfo { ImageView = localShadowAtlasView, ImageLayout = ImageLayout.ShaderReadOnlyOptimal };
         var brdfInfo = new DescriptorImageInfo { Sampler = iblResources.BrdfLutSampler, ImageView = iblResources.BrdfLutView, ImageLayout = ImageLayout.ShaderReadOnlyOptimal };
@@ -402,6 +404,8 @@ internal sealed unsafe class VulkanShadowDescriptors(IVulkanPassHost host, int m
 
     public void UpdateShadowMapView(ImageView shadowArrayView)
     {
+        Array.Clear(_lastOpaqueColor);
+        Array.Clear(_lastOpaqueDepth);
         var imageInfo = new DescriptorImageInfo { ImageView = shadowArrayView, ImageLayout = ImageLayout.ShaderReadOnlyOptimal };
         var writes = stackalloc WriteDescriptorSet[2 * maxFramesInFlight];
         for (var slot = 0; slot < maxFramesInFlight; slot++)
@@ -422,8 +426,53 @@ internal sealed unsafe class VulkanShadowDescriptors(IVulkanPassHost host, int m
         host.Vk.UpdateDescriptorSets(host.Device, (uint)(2 * maxFramesInFlight), writes, 0, null);
     }
 
+    private readonly ImageView[] _lastOpaqueColor = new ImageView[maxFramesInFlight];
+    private readonly ImageView[] _lastOpaqueDepth = new ImageView[maxFramesInFlight];
+
+    public void UpdateLocalShadowAtlasView(ImageView localShadowAtlasView)
+    {
+        var imageInfo = new DescriptorImageInfo { ImageView = localShadowAtlasView, ImageLayout = ImageLayout.ShaderReadOnlyOptimal };
+        var writes = stackalloc WriteDescriptorSet[maxFramesInFlight];
+        for (var slot = 0; slot < maxFramesInFlight; slot++)
+        {
+            writes[slot] = new WriteDescriptorSet
+            {
+                SType = StructureType.WriteDescriptorSet,
+                DstSet = _sets[slot],
+                DstBinding = 4,
+                DescriptorCount = 1,
+                DescriptorType = DescriptorType.CombinedImageSampler,
+                PImageInfo = &imageInfo
+            };
+        }
+        host.Vk.UpdateDescriptorSets(host.Device, (uint)maxFramesInFlight, writes, 0, null);
+    }
+
+    public void UpdateCloudShadowView(DescriptorImageInfo cloudShadow)
+    {
+        var writes = stackalloc WriteDescriptorSet[maxFramesInFlight];
+        for (var slot = 0; slot < maxFramesInFlight; slot++)
+        {
+            writes[slot] = new WriteDescriptorSet
+            {
+                SType = StructureType.WriteDescriptorSet,
+                DstSet = _sets[slot],
+                DstBinding = 9,
+                DescriptorCount = 1,
+                DescriptorType = DescriptorType.CombinedImageSampler,
+                PImageInfo = &cloudShadow
+            };
+        }
+        host.Vk.UpdateDescriptorSets(host.Device, (uint)maxFramesInFlight, writes, 0, null);
+    }
+
     public void BindOpaqueScene(ImageView color, ImageView depth)
     {
+        var slot = host.FrameIndex;
+        if (_lastOpaqueColor[slot].Handle == color.Handle && _lastOpaqueDepth[slot].Handle == depth.Handle)
+            return;
+        _lastOpaqueColor[slot] = color;
+        _lastOpaqueDepth[slot] = depth;
         var infos = stackalloc DescriptorImageInfo[2]
         {
             new() { ImageView = color, ImageLayout = ImageLayout.ShaderReadOnlyOptimal },

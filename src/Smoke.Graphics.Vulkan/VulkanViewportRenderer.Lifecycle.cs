@@ -318,7 +318,29 @@ public sealed unsafe partial class VulkanViewportRenderer
             ref _pipelines,
             ref _shadowPipeline, ref _maskedShadowPipeline,
             ref _instancedShadowPipeline, ref _instancedMaskedShadowPipeline,
-            CreateShadowPipeline, CreateSkinnedPipeline, _skyPass, _debugDrawPass, _shaderOverrideDirectory);
+            CreateShadowPipeline, _shaderOverrideDirectory);
+        if (_skinnedBatches.Count > 0)
+            EnsureSkinnedPipelines();
+        if (Atmosphere.HasValue)
+            EnsureSkyPipeline();
+    }
+
+    private unsafe void EnsureSkyPipeline()
+    {
+        if (_skyPass.IsPipelineCreated || _device.Handle == 0 || _pipelineLayout.Handle == 0)
+            return;
+        VulkanScenePipelines.CreateAuxiliaryPipeline(_pipelineLayout, _hdrFormat, _depthFormat, _msaaSamples,
+            (template, colorFormat, depthFormat, entryPoint) =>
+                _skyPass.CreatePipeline(template, colorFormat, depthFormat, (byte*)entryPoint));
+    }
+
+    private unsafe void EnsureDebugDrawPipelines()
+    {
+        if (_debugDrawPass.IsPipelineCreated || _device.Handle == 0 || _pipelineLayout.Handle == 0)
+            return;
+        VulkanScenePipelines.CreateAuxiliaryPipeline(_pipelineLayout, _hdrFormat, _depthFormat, _msaaSamples,
+            (template, colorFormat, depthFormat, entryPoint) =>
+                _debugDrawPass.CreatePipelines(template, colorFormat, depthFormat, (byte*)entryPoint));
     }
 
     string? IViewportShaderHotReload.DefaultShaderDirectory
@@ -353,7 +375,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             EnsureSuccess(_vk!.DeviceWaitIdle(_device), "vkDeviceWaitIdle(shader reload)");
             _asyncPipelineCompiler.CancelAndWait(_vk!, _device);
             DestroyShadowPipelines();
-            _cloudPass.DestroyPipelines();
+            DestroyCloudPipelines();
             DestroyFogPipelines();
             VulkanShadowPipelines.Destroy(_vk!, _device, ref _skinnedShadowPipeline);
             VulkanShadowPipelines.Destroy(_vk!, _device, ref _skinnedMaskedShadowPipeline);
@@ -362,6 +384,7 @@ public sealed unsafe partial class VulkanViewportRenderer
                 _computePost.DestroyAll();
                 _hiZPyramid.DestroyAll();
                 _gpuCuller.Destroy();
+                _hiZAndCullerPipelinesCreated = false;
                 _autoExposureLut.Destroy();
                 _computePipelinesCreated = false;
             }
@@ -406,7 +429,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         DestroyScenePipelines();
         _skyPass.DestroyPipeline();
         _debugDrawPass.DestroyPipelines();
-        _grassPass.DestroyPipelines();
+        DestroyGrassPipelines();
         _overlayPass.DestroyPipeline();
         _uiMsdfPass.DestroyPipeline();
         VulkanShadowPipelines.Destroy(_vk!, _device, ref _prelimSkinnedPipeline);
@@ -439,13 +462,14 @@ public sealed unsafe partial class VulkanViewportRenderer
             DestroySwapchainResources();
             DestroySkinnedPipeline();
             DestroyShadowPipelines();
-            _cloudPass.DestroyAll();
+            DestroyClouds();
             DestroyFog();
             if (_computePipelinesCreated)
             {
                 _computePost.DestroyAll();
                 _hiZPyramid.DestroyAll();
                 _gpuCuller.Destroy();
+                _hiZAndCullerPipelinesCreated = false;
                 _autoExposureLut.Destroy();
                 _computePipelinesCreated = false;
             }
@@ -473,7 +497,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             DestroyInstanceBuffer();
             _overlayPass.DestroyBuffers();
             _debugDrawPass.DestroyBuffers();
-            _grassPass.Destroy();
+            DestroyGrass();
             _uiMsdfPass.DestroyResources();
             DestroySkinningResources();
             DestroyShadowResources();

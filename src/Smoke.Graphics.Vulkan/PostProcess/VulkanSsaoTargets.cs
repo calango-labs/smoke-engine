@@ -18,6 +18,7 @@ internal sealed unsafe class VulkanSsaoTargets(IVulkanPassHost host)
     public ImageView ViewA => _viewA;
     public Image ImageB => _imageB;
     public ImageView ViewB => _viewB;
+    public Extent2D CurrentExtent { get; private set; }
 
     // R: ambient occlusion, G: sun contact shadow (ssao.comp).
     // RGBA8 ensures mandatory Vulkan 1.3 StorageImageBit support.
@@ -28,6 +29,7 @@ internal sealed unsafe class VulkanSsaoTargets(IVulkanPassHost host)
 
     public void Create(Extent2D halfExtent)
     {
+        CurrentExtent = halfExtent;
         VulkanPostProcessHelpers.CreateImage2D(
             host, halfExtent, SsaoFormat, 1,
             ImageUsageFlags.SampledBit | ImageUsageFlags.StorageBit,
@@ -54,5 +56,6 @@ internal sealed unsafe class VulkanSsaoTargets(IVulkanPassHost host)
         _viewA = default;
         _imageA = default;
         _memoryA = default;
+        CurrentExtent = default;
     }
 }

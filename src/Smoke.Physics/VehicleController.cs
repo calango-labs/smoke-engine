@@ -30,7 +30,7 @@ public sealed class VehicleController : IDisposable
     private readonly PhysicsWorld _world;
     private readonly Vector3[] _localWheelOffsets = new Vector3[WheelCount];
     private readonly float[] _wheelSpinRadians = new float[WheelCount];
-    private readonly VehicleContactBuffer? _contacts;
+    private VehicleContactBuffer? _contacts;
     private VehicleWheelBuffer _wheels;
     private float _smoothedSteer;
     private float _steerVelocity;
@@ -43,8 +43,7 @@ public sealed class VehicleController : IDisposable
         Vector3 initialPosition,
         Quaternion initialOrientation,
         VehicleSettings? settings = null,
-        CollisionFilter? filter = null,
-        bool trackContacts = false)
+        CollisionFilter? filter = null)
     {
         _world = world ?? throw new ArgumentNullException(nameof(world));
         Settings = settings ?? VehicleSettings.DefaultUtility;
@@ -62,8 +61,6 @@ public sealed class VehicleController : IDisposable
             Settings.ChassisMassKg,
             resolvedFilter with { VehicleResistance = VehicleContactResistance.Vehicle },
             continuousCollision: true);
-        if (trackContacts)
-            _contacts = _world.TrackVehicleContacts(ChassisBodyId);
 
         var halfTrack = Settings.TrackHalfWidth;
         var halfWheelbase = Settings.WheelbaseHalfLength;
@@ -101,6 +98,16 @@ public sealed class VehicleController : IDisposable
     /// <summary>Steering input after the critically damped smoothing the wheels follow, in [-1, 1]; positive steers right.</summary>
     public float SmoothedSteer => _smoothedSteer;
     public PhysicsBodyId ChassisBodyId { get; }
+
+    /// <summary>
+    /// Enables per-step closing-contact tracking and ragdoll fling handling for this vehicle.
+    /// Calling this method only from games that need contact telemetry allows Native AOT to trim the tracker when unused.
+    /// </summary>
+    public void EnableContactTracking()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        _contacts ??= VehicleContactTracker.Attach(_world, ChassisBodyId);
+    }
 
     /// <summary>Consumes contacts from the last world step, retaining any events that do not fit.</summary>
     public int DrainContacts(Span<VehicleContact> destination) => _contacts?.Drain(destination) ?? 0;
@@ -569,6 +576,6 @@ public sealed class VehicleController : IDisposable
         if (_disposed)
             return;
         _disposed = true;
-        _world.RemoveBody(ChassisBodyId);
+        _world.TryRemoveBody(ChassisBodyId);
     }
 }

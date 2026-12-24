@@ -48,9 +48,6 @@ internal static unsafe class VulkanScenePipelines
         ref Pipeline instancedShadowPipeline,
         ref Pipeline instancedMaskedShadowPipeline,
         ShadowPipelineFactory createShadowPipeline,
-        SkinnedPipelineFactory createSkinnedPipeline,
-        VulkanSkyPass skyPass,
-        VulkanDebugDrawPass debugDrawPass,
         string? shaderOverrideDirectory = null)
     {
         var vertexShader = VulkanShaderLoader.CreateModule(vk, device, "Smoke.Graphics.Vulkan.Shaders.viewport.vert.spv", overrideDirectory: shaderOverrideDirectory);
@@ -180,65 +177,6 @@ internal static unsafe class VulkanScenePipelines
                     &instancedVertexInput, pipelineLayout, "vkCreateGraphicsPipelines(instanced masked shadow)",
                     "Smoke.Graphics.Vulkan.Shaders.viewport.shadow.mask.frag.spv");
             }
-
-            createSkinnedPipeline(fragmentShader, prelimFragmentShader, depthMaskFragmentShader, pushRange, asyncCompiler, generation);
-
-            byte* entryPoint = stackalloc byte[5] { (byte)'m', (byte)'a', (byte)'i', (byte)'n', 0 };
-            var inputAssembly = new PipelineInputAssemblyStateCreateInfo
-            {
-                SType = StructureType.PipelineInputAssemblyStateCreateInfo,
-                Topology = PrimitiveTopology.TriangleList
-            };
-            var viewportState = new PipelineViewportStateCreateInfo
-            {
-                SType = StructureType.PipelineViewportStateCreateInfo,
-                ViewportCount = 1,
-                ScissorCount = 1
-            };
-            var rasterization = new PipelineRasterizationStateCreateInfo
-            {
-                SType = StructureType.PipelineRasterizationStateCreateInfo,
-                PolygonMode = PolygonMode.Fill,
-                CullMode = CullModeFlags.None,
-                FrontFace = FrontFace.CounterClockwise,
-                LineWidth = 1f
-            };
-            var multisampling = new PipelineMultisampleStateCreateInfo
-            {
-                SType = StructureType.PipelineMultisampleStateCreateInfo,
-                RasterizationSamples = msaaSamples
-            };
-            var blendAttachment = new PipelineColorBlendAttachmentState
-            {
-                ColorWriteMask = ColorComponentFlags.RBit | ColorComponentFlags.GBit | ColorComponentFlags.BBit | ColorComponentFlags.ABit
-            };
-            var blend = new PipelineColorBlendStateCreateInfo
-            {
-                SType = StructureType.PipelineColorBlendStateCreateInfo,
-                AttachmentCount = 1,
-                PAttachments = &blendAttachment
-            };
-            var dynamicStates = stackalloc DynamicState[3] { DynamicState.Viewport, DynamicState.Scissor, DynamicState.CullMode };
-            var dynamicState = new PipelineDynamicStateCreateInfo
-            {
-                SType = StructureType.PipelineDynamicStateCreateInfo,
-                DynamicStateCount = 3,
-                PDynamicStates = dynamicStates
-            };
-            var skyTemplate = new GraphicsPipelineCreateInfo
-            {
-                SType = StructureType.GraphicsPipelineCreateInfo,
-                StageCount = 2,
-                PInputAssemblyState = &inputAssembly,
-                PViewportState = &viewportState,
-                PRasterizationState = &rasterization,
-                PMultisampleState = &multisampling,
-                PColorBlendState = &blend,
-                PDynamicState = &dynamicState,
-                Layout = pipelineLayout
-            };
-            skyPass.CreatePipeline(skyTemplate, hdrFormat, depthFormat, entryPoint);
-            debugDrawPass.CreatePipelines(skyTemplate, hdrFormat, depthFormat, entryPoint);
         }
         finally
         {
@@ -254,5 +192,69 @@ internal static unsafe class VulkanScenePipelines
             if (depthMaskFragmentShader.Handle != 0)
                 vk.DestroyShaderModule(device, depthMaskFragmentShader, null);
         }
+    }
+
+    public static void CreateAuxiliaryPipeline(
+        PipelineLayout pipelineLayout,
+        Format hdrFormat,
+        Format depthFormat,
+        SampleCountFlags msaaSamples,
+        Action<GraphicsPipelineCreateInfo, Format, Format, nint> create)
+    {
+        byte* entryPoint = stackalloc byte[5] { (byte)'m', (byte)'a', (byte)'i', (byte)'n', 0 };
+        var inputAssembly = new PipelineInputAssemblyStateCreateInfo
+        {
+            SType = StructureType.PipelineInputAssemblyStateCreateInfo,
+            Topology = PrimitiveTopology.TriangleList
+        };
+        var viewportState = new PipelineViewportStateCreateInfo
+        {
+            SType = StructureType.PipelineViewportStateCreateInfo,
+            ViewportCount = 1,
+            ScissorCount = 1
+        };
+        var rasterization = new PipelineRasterizationStateCreateInfo
+        {
+            SType = StructureType.PipelineRasterizationStateCreateInfo,
+            PolygonMode = PolygonMode.Fill,
+            CullMode = CullModeFlags.None,
+            FrontFace = FrontFace.CounterClockwise,
+            LineWidth = 1f
+        };
+        var multisampling = new PipelineMultisampleStateCreateInfo
+        {
+            SType = StructureType.PipelineMultisampleStateCreateInfo,
+            RasterizationSamples = msaaSamples
+        };
+        var blendAttachment = new PipelineColorBlendAttachmentState
+        {
+            ColorWriteMask = ColorComponentFlags.RBit | ColorComponentFlags.GBit | ColorComponentFlags.BBit | ColorComponentFlags.ABit
+        };
+        var blend = new PipelineColorBlendStateCreateInfo
+        {
+            SType = StructureType.PipelineColorBlendStateCreateInfo,
+            AttachmentCount = 1,
+            PAttachments = &blendAttachment
+        };
+        var dynamicStates = stackalloc DynamicState[3] { DynamicState.Viewport, DynamicState.Scissor, DynamicState.CullMode };
+        var dynamicState = new PipelineDynamicStateCreateInfo
+        {
+            SType = StructureType.PipelineDynamicStateCreateInfo,
+            DynamicStateCount = 3,
+            PDynamicStates = dynamicStates
+        };
+        var template = new GraphicsPipelineCreateInfo
+        {
+            SType = StructureType.GraphicsPipelineCreateInfo,
+            StageCount = 2,
+            PInputAssemblyState = &inputAssembly,
+            PViewportState = &viewportState,
+            PRasterizationState = &rasterization,
+            PMultisampleState = &multisampling,
+            PColorBlendState = &blend,
+            PDynamicState = &dynamicState,
+            Layout = pipelineLayout
+        };
+        create(template, hdrFormat, depthFormat, (nint)entryPoint);
     }
 }

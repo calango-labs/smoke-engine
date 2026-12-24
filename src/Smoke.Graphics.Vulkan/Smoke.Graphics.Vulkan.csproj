@@ -43,19 +43,11 @@
     <EmbeddedResource Include="Shaders\fullscreen.vert.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.fullscreen.vert.spv" />
     <EmbeddedResource Include="Shaders\post.frag.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.post.frag.spv" />
     <EmbeddedResource Include="Shaders\ssao.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.ssao.comp.spv" />
-    <EmbeddedResource Include="Shaders\clouds_depth.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.clouds_depth.comp.spv" />
-    <EmbeddedResource Include="Shaders\clouds_march.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.clouds_march.comp.spv" />
-    <EmbeddedResource Include="Shaders\clouds_shadow.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.clouds_shadow.comp.spv" />
-    <EmbeddedResource Include="Shaders\clouds_composite.frag.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.clouds_composite.frag.spv" />
     <EmbeddedResource Include="Shaders\bloom_downsample.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.bloom_downsample.comp.spv" />
     <EmbeddedResource Include="Shaders\bloom_upsample.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.bloom_upsample.comp.spv" />
     <EmbeddedResource Include="Shaders\taa.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.taa.comp.spv" />
     <EmbeddedResource Include="Shaders\hiz_downsample.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.hiz_downsample.comp.spv" />
     <EmbeddedResource Include="Shaders\gpu_cull.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.gpu_cull.comp.spv" />
-    <EmbeddedResource Include="Shaders\grass_field.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.grass_field.comp.spv" />
-    <EmbeddedResource Include="Shaders\grass_field.vert.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.grass_field.vert.spv" />
-    <EmbeddedResource Include="Shaders\grass_field.shadow.vert.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.grass_field.shadow.vert.spv" />
-    <EmbeddedResource Include="Shaders\grass_field.frag.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.grass_field.frag.spv" />
     <EmbeddedResource Include="Shaders\exposure_histogram.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.exposure_histogram.comp.spv" />
     <EmbeddedResource Include="Shaders\exposure_adapt.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.exposure_adapt.comp.spv" />
     <EmbeddedResource Include="Shaders\msdf_ui.vert.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.msdf_ui.vert.spv" />
@@ -71,6 +63,24 @@
     <EmbeddedResource Include="Shaders\fog_inject.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.fog_inject.comp.spv" />
     <EmbeddedResource Include="Shaders\fog_integrate.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.fog_integrate.comp.spv" />
     <EmbeddedResource Include="Shaders\fog_composite.frag.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.fog_composite.frag.spv" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(SmokeVolumetricClouds)' == 'false'">
+    <Compile Remove="VulkanViewportRenderer.Clouds.cs;PostProcess/VulkanVolumetricCloudPass.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(SmokeVolumetricClouds)' != 'false'">
+    <EmbeddedResource Include="Shaders\clouds_depth.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.clouds_depth.comp.spv" />
+    <EmbeddedResource Include="Shaders\clouds_march.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.clouds_march.comp.spv" />
+    <EmbeddedResource Include="Shaders\clouds_shadow.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.clouds_shadow.comp.spv" />
+    <EmbeddedResource Include="Shaders\clouds_composite.frag.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.clouds_composite.frag.spv" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(SmokeGrass)' == 'false'">
+    <Compile Remove="VulkanViewportRenderer.Grass.cs;Passes/VulkanGrassFieldPass.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(SmokeGrass)' != 'false'">
+    <EmbeddedResource Include="Shaders\grass_field.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.grass_field.comp.spv" />
+    <EmbeddedResource Include="Shaders\grass_field.vert.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.grass_field.vert.spv" />
+    <EmbeddedResource Include="Shaders\grass_field.shadow.vert.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.grass_field.shadow.vert.spv" />
+    <EmbeddedResource Include="Shaders\grass_field.frag.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.grass_field.frag.spv" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../tools/Smoke.Generators/Smoke.Generators.csproj"

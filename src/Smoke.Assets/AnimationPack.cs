@@ -1,5 +1,4 @@
 using Smoke.Animation;
-using Smoke.Assets.Gltf;
 using System.Buffers;
 using System.IO.Compression;
 using System.Numerics;
@@ -29,7 +28,7 @@ public sealed class AnimationPack
 
     private readonly string[] _names;
     private readonly AnimationClip[] _clips;
-    private string[] _directionOnlyJoints = [];
+    internal string[] _directionOnlyJoints = [];
 
     public AnimationPack(Skeleton skeleton, ReadOnlySpan<string> names, ReadOnlySpan<AnimationClip> clips)
     {
@@ -128,7 +127,7 @@ public sealed class AnimationPack
         return new AnimationPack(skeleton, names, clips);
     }
 
-    /// <summary>Loads a cooked <c>.smanim</c> file, or imports a GLB.</summary>
+    /// <summary>Loads a cooked <c>.smanim</c> file. For GLB files, use <c>Smoke.Assets.Authoring</c>.</summary>
     public static AnimationPack Load(string path) => Load(path, null);
 
     public static AnimationPack Load(string path, HumanoidRigProfile? profile)
@@ -136,14 +135,9 @@ public sealed class AnimationPack
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         if (string.Equals(Path.GetExtension(path), CookedExtension, StringComparison.OrdinalIgnoreCase))
             return Read(File.ReadAllBytes(path), profile);
-        var pack = FromScene(GlbMeshImporter.LoadScene(path), profile: profile);
-        var directionPath = Path.ChangeExtension(path, ".direction-only.txt");
-        if (File.Exists(directionPath))
-            pack._directionOnlyJoints = File.ReadAllLines(directionPath);
-        var motionSidecar = Path.ChangeExtension(path, ".motion.json");
-        if (File.Exists(motionSidecar))
-            pack = ApplyMotionSidecar(pack, path, motionSidecar);
-        return pack;
+        if (string.Equals(Path.GetExtension(path), ".glb", StringComparison.OrdinalIgnoreCase))
+            throw new NotSupportedException("Loading .glb animations requires Smoke.Assets.Authoring (AnimationPackAuthoring.LoadGlb).");
+        throw new NotSupportedException($"Unsupported animation pack '{path}'.");
     }
 
     public void Write(Stream output)
@@ -409,7 +403,7 @@ public sealed class AnimationPack
         }
     }
 
-    private static AnimationPack ApplyMotionSidecar(AnimationPack pack, string sourcePath, string sidecarPath)
+    internal static AnimationPack ApplyMotionSidecar(AnimationPack pack, string sourcePath, string sidecarPath)
     {
         using var document = JsonDocument.Parse(File.ReadAllBytes(sidecarPath));
         var root = document.RootElement;

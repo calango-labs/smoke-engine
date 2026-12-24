@@ -12,6 +12,8 @@ internal sealed unsafe class VulkanSkyPass(IVulkanPassHost host)
 {
     private Pipeline _pipeline;
 
+    public bool IsPipelineCreated => _pipeline.Handle != 0;
+
     // Matches the push constants in sky.vert. The pipeline shares the viewport's larger push constant range.
     [StructLayout(LayoutKind.Sequential, Pack = 4)]
     private struct SkyConstants

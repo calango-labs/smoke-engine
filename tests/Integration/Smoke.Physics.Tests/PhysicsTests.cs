@@ -301,7 +301,8 @@ public sealed class PhysicsTests
         // Thin 0.10 m barrier at Z = -20 m; at 45 m/s (~162 km/h) a 1/60 s step travels 0.75 m (> 7x wall thickness).
         world.AddStaticBox(new Vector3(20f, 3f, 0.10f), new Vector3(0f, 1.5f, -20f));
 
-        using var vehicle = new VehicleController(world, new Vector3(0f, 1.0f, 0f), Quaternion.Identity, trackContacts: true);
+        using var vehicle = new VehicleController(world, new Vector3(0f, 1.0f, 0f), Quaternion.Identity);
+        vehicle.EnableContactTracking();
         world.SetBodyVelocity(vehicle.ChassisBodyId, new Vector3(0f, 0f, -45f), Vector3.Zero);
 
         const float dt = 1f / 60f;

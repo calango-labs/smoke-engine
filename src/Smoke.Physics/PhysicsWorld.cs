@@ -33,17 +33,19 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IDisposable
     private readonly PhysicsJobThreadDispatcher _threadDispatcher;
     private readonly Simulation _simulation;
     private readonly Dictionary<BodyHandle, PhysicsBodyId> _bodyIds = new();
-    private readonly Dictionary<BodyHandle, BodyInertia> _frozenDynamicInertias = new();
+    private Dictionary<BodyHandle, BodyInertia>? _frozenDynamicInertias;
     private readonly Dictionary<StaticHandle, StaticRecord> _statics = new();
-    private readonly Dictionary<uint, SharedShapeRecord> _sharedShapes = new();
-    private CollisionFilter[] _bodyFilters = new CollisionFilter[256];
-    private bool[] _hasBodyFilter = new bool[256];
-    private CollisionFilter[] _staticFilters = new CollisionFilter[1024];
-    private bool[] _hasStaticFilter = new bool[1024];
+    private Dictionary<uint, SharedShapeRecord>? _sharedShapes;
+    private CollisionFilter[] _bodyFilters = new CollisionFilter[32];
+    private bool[] _hasBodyFilter = new bool[32];
+    private CollisionFilter[] _staticFilters = new CollisionFilter[64];
+    private bool[] _hasStaticFilter = new bool[64];
+    private int _vehicleBodyCount;
+    private int _triggerColliderCount;
     private readonly List<PhysicsBodyId> _overlapScratch = [];
-    private readonly TriggerOverlapEvent[] _triggerEvents = new TriggerOverlapEvent[MaxTriggerEventsPerStep];
+    private TriggerOverlapEvent[] _triggerEvents = [];
     private int _triggerEventCount;
-    private readonly PreviousBodyOverlap[] _previousBodyOverlaps = new PreviousBodyOverlap[MaxTriggerEventsPerStep];
+    private PreviousBodyOverlap[] _previousBodyOverlaps = [];
     private int _previousBodyOverlapCount;
     private readonly Action<int> _parallelRaycastWorker;
     private RawRayHit[] _rayBatchScratch = [];
@@ -79,9 +81,6 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IDisposable
         try
         {
             _threadDispatcher = new PhysicsJobThreadDispatcher(JobCoordinator, ownsCoordinator: jobCoordinator is null);
-            _ragdollFlingsByWorker = new List<RagdollFlingEvent>[resolvedWorkers];
-            for (var i = 0; i < resolvedWorkers; i++)
-                _ragdollFlingsByWorker[i] = new List<RagdollFlingEvent>(16);
             _simulation = Simulation.Create(
                 _pool,
                 new ContactCallbacks(this),
@@ -112,7 +111,7 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IDisposable
     public int WorkerThreadCount => _threadDispatcher.ThreadCount;
     public JobCoordinator JobCoordinator { get; }
     public bool Deterministic => _simulation.Deterministic;
-    public int SharedShapeCount => _sharedShapes.Count;
+    public int SharedShapeCount => _sharedShapes?.Count ?? 0;
 
     /// <summary>Registers a reusable box shape in the BepuPhysics narrow-phase shape cache.</summary>
     public PhysicsShapeId RegisterSharedBoxShape(Vector3 size)
@@ -141,7 +140,7 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IDisposable
         if (record.ReferenceCount > 0)
             throw new InvalidOperationException($"Shared shape is still referenced by {record.ReferenceCount} static collider(s).");
 
-        _sharedShapes.Remove(shapeId.TypedIndex.Packed);
+        _sharedShapes?.Remove(shapeId.TypedIndex.Packed);
         _simulation.Shapes.RemoveAndDispose(shapeId.TypedIndex, _pool);
     }
 
@@ -307,7 +306,7 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IDisposable
 
         if (record.UsesSharedShape)
         {
-            if (_sharedShapes.TryGetValue(shape.Packed, out var shared))
+            if (_sharedShapes is not null && _sharedShapes.TryGetValue(shape.Packed, out var shared))
                 shared.ReferenceCount = Math.Max(0, shared.ReferenceCount - 1);
         }
         else
@@ -440,7 +439,8 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IDisposable
     {
         _bodyIds.EnsureCapacity(_bodyIds.Count + bodies);
         EnsureBodyFilterCapacity(_bodyIds.Count + bodies);
-        _constraints.EnsureCapacity(_constraints.Count + constraints);
+        if (constraints > 0)
+            (_constraints ??= new Dictionary<ConstraintHandle, PhysicsConstraintId>()).EnsureCapacity((_constraints?.Count ?? 0) + constraints);
     }
 
     /// <summary>Returns whether the specified body is currently awake in the simulation.</summary>
@@ -482,9 +482,9 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IDisposable
         var reference = _simulation.Bodies.GetBodyReference(handle);
         if (frozen)
         {
-            if (!_frozenDynamicInertias.ContainsKey(handle) && !reference.Kinematic)
+            if ((_frozenDynamicInertias is null || !_frozenDynamicInertias.ContainsKey(handle)) && !reference.Kinematic)
             {
-                _frozenDynamicInertias[handle] = reference.LocalInertia;
+                (_frozenDynamicInertias ??= new Dictionary<BodyHandle, BodyInertia>())[handle] = reference.LocalInertia;
                 reference.Velocity.Linear = Vector3.Zero;
                 reference.Velocity.Angular = Vector3.Zero;
                 reference.BecomeKinematic();
@@ -492,7 +492,7 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IDisposable
             return;
         }
 
-        if (_frozenDynamicInertias.Remove(handle, out var inertia))
+        if (_frozenDynamicInertias is not null && _frozenDynamicInertias.Remove(handle, out var inertia))
         {
             reference.SetLocalInertia(inertia);
             reference.Awake = true;
@@ -566,8 +566,25 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IDisposable
     public void RemoveBody(PhysicsBodyId body)
     {
         var handle = RequireBody(body);
-        _vehicleContacts.Remove(handle);
-        _frozenDynamicInertias.Remove(handle);
+        RemoveBodyCore(handle);
+    }
+
+    internal bool TryRemoveBody(PhysicsBodyId body)
+    {
+        if (_disposed)
+            return false;
+        var handle = new BodyHandle(body.Handle);
+        if (!_bodyIds.TryGetValue(handle, out var current) || current != body)
+            return false;
+        RemoveBodyCore(handle);
+        return true;
+    }
+
+    private void RemoveBodyCore(BodyHandle handle)
+    {
+        if (_vehicleContactTracker is { } tracker && tracker.Untrack(handle))
+            _vehicleContactTracker = null;
+        _frozenDynamicInertias?.Remove(handle);
         var shape = _simulation.Bodies.GetBodyReference(handle).Collidable.Shape;
         RemoveBodyFilter(handle);
         _simulation.Bodies.Remove(handle);
@@ -621,10 +638,14 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!float.IsFinite(deltaSeconds) || deltaSeconds <= 0 || !float.IsFinite(1 / deltaSeconds))
             throw new ArgumentOutOfRangeException(nameof(deltaSeconds), "The step must be finite and positive with a finite reciprocal.");
-        CapturePreviousBodyOverlaps();
-        Volatile.Write(ref _triggerEventCount, 0);
-        BeginCharacterContacts(deltaSeconds);
-        BeginVehicleContacts(deltaSeconds);
+        if (_triggerColliderCount > 0 || _previousBodyOverlapCount > 0 || _triggerEventCount > 0)
+            CapturePreviousBodyOverlaps();
+        if (_triggerEventCount != 0)
+            Volatile.Write(ref _triggerEventCount, 0);
+        if (_characterContacts is { Count: > 0 })
+            BeginCharacterContacts(deltaSeconds);
+        if (_vehicleContactTracker is { } vehicleTracker)
+            vehicleTracker.BeginStep(deltaSeconds);
         // Below ~64 active bodies, waking a full ThreadDispatcher across Bepu's internal barriers costs more than the
         // step itself and introduces 10–20 ms OS-scheduler preemption stalls on the main thread.
         const int MultithreadedActiveBodyThreshold = 64;
@@ -632,8 +653,10 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IDisposable
             ? _threadDispatcher
             : null;
         _simulation.Timestep(deltaSeconds, dispatcher);
-        FlushRagdollFlings();
-        CarrySleepingBodyOverlaps();
+        if (_vehicleContactTracker is { } postVehicleTracker)
+            postVehicleTracker.FlushPostStep();
+        if (_previousBodyOverlapCount > 0)
+            CarrySleepingBodyOverlaps();
     }
 
     /// <summary>
@@ -656,6 +679,10 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IDisposable
     {
         _previousBodyOverlapCount = 0;
         var recorded = Math.Min(Volatile.Read(ref _triggerEventCount), _triggerEvents.Length);
+        if (recorded == 0)
+            return;
+        if (_previousBodyOverlaps.Length == 0)
+            _previousBodyOverlaps = new PreviousBodyOverlap[MaxTriggerEventsPerStep];
         for (var i = 0; i < recorded; i++)
         {
             ref readonly var overlap = ref _triggerEvents[i];
@@ -754,7 +781,7 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IDisposable
                 {
                     Layer = GetFilter(collidable).Layer,
                     IsCharacter = isCharacter,
-                    Character = isCharacter ? _characterContacts[collidable.BodyHandle].Controller : null
+                    Character = isCharacter && _characterContacts is not null ? _characterContacts[collidable.BodyHandle].Controller : null
                 };
                 hitMask[i] = true;
                 totalHits++;
@@ -821,7 +848,7 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IDisposable
                 {
                     Layer = GetFilter(collidable).Layer,
                     IsCharacter = isCharacter,
-                    Character = isCharacter ? _characterContacts[collidable.BodyHandle].Controller : null
+                    Character = isCharacter && _characterContacts is not null ? _characterContacts[collidable.BodyHandle].Controller : null
                 };
                 hitMask[i] = true;
                 totalHits++;
@@ -939,7 +966,7 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IDisposable
         {
             Layer = GetFilter(closest.Collidable).Layer,
             IsCharacter = isCharacter,
-            Character = isCharacter ? _characterContacts[closest.Collidable.BodyHandle].Controller : null
+            Character = isCharacter && _characterContacts is not null ? _characterContacts[closest.Collidable.BodyHandle].Controller : null
         };
         return true;
     }
@@ -976,13 +1003,21 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IDisposable
         _threadDispatcher.Dispose();
         _pool.Clear();
         _bodyIds.Clear();
-        _vehicleContacts.Clear();
+        _frozenDynamicInertias?.Clear();
+        _vehicleContactTracker?.Clear();
+        _vehicleContactTracker = null;
         _statics.Clear();
-        _sharedShapes.Clear();
+        _sharedShapes?.Clear();
         Array.Clear(_hasBodyFilter);
         Array.Clear(_hasStaticFilter);
-        _characterContacts.Clear();
-        _constraints.Clear();
+        _vehicleBodyCount = 0;
+        _triggerColliderCount = 0;
+        _triggerEventCount = 0;
+        _previousBodyOverlapCount = 0;
+        _characterContacts?.Clear();
+        _constraints?.Clear();
+        _breakableConstraintCount = 0;
+        Array.Clear(_breakableConstraints);
         GC.SuppressFinalize(this);
     }
 
@@ -1044,7 +1079,7 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IDisposable
         CharacterController? character = null;
         if (otherRef.Mobility == CollidableMobility.Dynamic && _bodyIds.TryGetValue(otherRef.BodyHandle, out var resolvedBody))
             bodyId = resolvedBody;
-        else if (otherRef.Mobility == CollidableMobility.Kinematic && _characterContacts.TryGetValue(otherRef.BodyHandle, out var contact))
+        else if (otherRef.Mobility == CollidableMobility.Kinematic && _characterContacts is not null && _characterContacts.TryGetValue(otherRef.BodyHandle, out var contact))
             character = contact.Controller;
         else
             return;
@@ -1076,30 +1111,54 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IDisposable
     {
         var idx = handle.Value;
         EnsureBodyFilterCapacity(idx + 1);
+        if (_hasBodyFilter[idx])
+            TrackFilterCounts(_bodyFilters[idx], delta: -1);
         _bodyFilters[idx] = filter;
         _hasBodyFilter[idx] = true;
+        TrackFilterCounts(filter, delta: 1);
     }
 
     internal void RemoveBodyFilter(BodyHandle handle)
     {
         var idx = handle.Value;
-        if ((uint)idx < (uint)_hasBodyFilter.Length)
+        if ((uint)idx < (uint)_hasBodyFilter.Length && _hasBodyFilter[idx])
+        {
+            TrackFilterCounts(_bodyFilters[idx], delta: -1);
             _hasBodyFilter[idx] = false;
+        }
     }
 
     internal void SetStaticFilter(StaticHandle handle, CollisionFilter filter)
     {
         var idx = handle.Value;
         EnsureStaticFilterCapacity(idx + 1);
+        if (_hasStaticFilter[idx])
+            TrackFilterCounts(_staticFilters[idx], delta: -1);
         _staticFilters[idx] = filter;
         _hasStaticFilter[idx] = true;
+        TrackFilterCounts(filter, delta: 1);
     }
 
     internal void RemoveStaticFilter(StaticHandle handle)
     {
         var idx = handle.Value;
-        if ((uint)idx < (uint)_hasStaticFilter.Length)
+        if ((uint)idx < (uint)_hasStaticFilter.Length && _hasStaticFilter[idx])
+        {
+            TrackFilterCounts(_staticFilters[idx], delta: -1);
             _hasStaticFilter[idx] = false;
+        }
+    }
+
+    private void TrackFilterCounts(in CollisionFilter filter, int delta)
+    {
+        if (filter.VehicleResistance == VehicleContactResistance.Vehicle)
+            _vehicleBodyCount += delta;
+        if ((filter.Layer & CollisionLayer.Trigger) != 0)
+        {
+            _triggerColliderCount += delta;
+            if (delta > 0 && _triggerEvents.Length == 0)
+                _triggerEvents = new TriggerOverlapEvent[MaxTriggerEventsPerStep];
+        }
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
@@ -1156,7 +1215,7 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IDisposable
     private PhysicsShapeId RegisterSharedShape(TypedIndex typedIndex)
     {
         var id = new PhysicsShapeId(typedIndex, Interlocked.Increment(ref s_shapeGeneration));
-        _sharedShapes.Add(typedIndex.Packed, new SharedShapeRecord(id));
+        (_sharedShapes ??= new Dictionary<uint, SharedShapeRecord>()).Add(typedIndex.Packed, new SharedShapeRecord(id));
         return id;
     }
 
@@ -1164,6 +1223,7 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!shapeId.IsValid ||
+            _sharedShapes is null ||
             !_sharedShapes.TryGetValue(shapeId.TypedIndex.Packed, out var record) ||
             record.Id != shapeId)
         {
@@ -1332,6 +1392,7 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IDisposable
         public readonly bool AllowTest(CollidableReference collidable) =>
             (World.GetFilter(collidable).Layer & Mask) != 0 &&
             (IgnoredCharacter is null || collidable.Mobility != CollidableMobility.Kinematic ||
+                World._characterContacts is null ||
                 !ReferenceEquals(World._characterContacts[collidable.BodyHandle].Controller, IgnoredCharacter)) &&
             (!HasIgnoredBody || collidable.Mobility != CollidableMobility.Dynamic ||
                 collidable.BodyHandle.Value != IgnoredBodyHandle);

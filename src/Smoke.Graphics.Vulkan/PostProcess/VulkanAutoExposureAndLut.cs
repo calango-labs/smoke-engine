@@ -41,7 +41,7 @@ internal sealed unsafe class VulkanAutoExposureAndLut(IVulkanPassHost host)
     private ImageView _lutView;
     private Sampler _lutSampler;
     private GpuBuffer _lutStaging;
-    private readonly byte[] _lutScratch = new byte[ColorLut3DBuilder.ByteLength];
+    private byte[]? _lutScratch;
     private ColorGrade _uploadedGrade;
     private bool _hasUploadedGrade;
 
@@ -59,7 +59,32 @@ internal sealed unsafe class VulkanAutoExposureAndLut(IVulkanPassHost host)
     public ImageView LutView => _lutView;
     public Sampler LutSampler => _lutSampler;
 
-    public void Create(PipelineCache pipelineCache)
+    public void Create(PipelineCache pipelineCache, bool createAutoExposurePipelines = false)
+    {
+        if (_exposureBuffer.Handle.Handle == 0)
+        {
+            var vk = host.Vk;
+            var device = host.Device;
+
+            _exposureBuffer = new GpuBuffer { ExcludeFromMeshUsage = true };
+            host.CreateBuffer(
+                ExposureBufferBytes,
+                BufferUsageFlags.StorageBufferBit,
+                MemoryPropertyFlags.HostVisibleBit | MemoryPropertyFlags.HostCoherentBit,
+                ref _exposureBuffer);
+            void* mapped = null;
+            VulkanResult.EnsureSuccess(vk.MapMemory(device, _exposureBuffer.Memory, 0, ExposureBufferBytes, 0, &mapped), "vkMapMemory(auto exposure)");
+            _mappedExposure = (Vector4*)mapped;
+            *_mappedExposure = new Vector4(1f, 0.18f, 1f, 0f);
+
+            CreateLutResources(vk, device);
+        }
+
+        if (createAutoExposurePipelines)
+            EnsureAutoExposurePipelines(pipelineCache);
+    }
+
+    public void EnsureAutoExposurePipelines(PipelineCache pipelineCache, ImageView hdrColorView = default, Sampler nearestSampler = default)
     {
         if (_histogramPipeline.Handle != 0)
             return;
@@ -76,20 +101,10 @@ internal sealed unsafe class VulkanAutoExposureAndLut(IVulkanPassHost host)
         var zeros = new byte[HistogramBufferBytes];
         host.WriteHostBuffer(_histogramBuffer.Memory, zeros);
 
-        _exposureBuffer = new GpuBuffer { ExcludeFromMeshUsage = true };
-        host.CreateBuffer(
-            ExposureBufferBytes,
-            BufferUsageFlags.StorageBufferBit,
-            MemoryPropertyFlags.HostVisibleBit | MemoryPropertyFlags.HostCoherentBit,
-            ref _exposureBuffer);
-        void* mapped = null;
-        VulkanResult.EnsureSuccess(vk.MapMemory(device, _exposureBuffer.Memory, 0, ExposureBufferBytes, 0, &mapped), "vkMapMemory(auto exposure)");
-        _mappedExposure = (Vector4*)mapped;
-        *_mappedExposure = new Vector4(1f, 0.18f, 1f, 0f);
-
-        CreateLutResources(vk, device);
         CreateComputePipelines(vk, device, pipelineCache);
         CreateDescriptorSets(vk, device);
+        if (hdrColorView.Handle != 0 && nearestSampler.Handle != 0)
+            UpdateHdrColorDescriptor(hdrColorView, nearestSampler);
     }
 
     public void UpdateHdrColorDescriptor(ImageView hdrColorView, Sampler nearestSampler)
@@ -121,8 +136,9 @@ internal sealed unsafe class VulkanAutoExposureAndLut(IVulkanPassHost host)
             return;
 
         host.WaitAllInFlightFences("lut3d upload");
-        ColorLut3DBuilder.FillFromColorGrade(in grade, _lutScratch);
-        host.WriteHostBuffer(_lutStaging.Memory, _lutScratch);
+        var scratch = _lutScratch ??= new byte[ColorLut3DBuilder.ByteLength];
+        ColorLut3DBuilder.FillFromColorGrade(in grade, scratch);
+        host.WriteHostBuffer(_lutStaging.Memory, scratch);
         RecordLutCopy(host.Vk, cmd);
         _uploadedGrade = grade;
         _hasUploadedGrade = true;
@@ -347,8 +363,9 @@ internal sealed unsafe class VulkanAutoExposureAndLut(IVulkanPassHost host)
             MemoryPropertyFlags.HostVisibleBit | MemoryPropertyFlags.HostCoherentBit,
             ref _lutStaging);
 
-        ColorLut3DBuilder.FillFromColorGrade(ColorGrade.None, _lutScratch);
-        host.WriteHostBuffer(_lutStaging.Memory, _lutScratch);
+        var scratch = _lutScratch ??= new byte[ColorLut3DBuilder.ByteLength];
+        ColorLut3DBuilder.FillFromColorGrade(ColorGrade.None, scratch);
+        host.WriteHostBuffer(_lutStaging.Memory, scratch);
         UploadInitialLut(vk, device);
         _uploadedGrade = ColorGrade.None;
         _hasUploadedGrade = true;

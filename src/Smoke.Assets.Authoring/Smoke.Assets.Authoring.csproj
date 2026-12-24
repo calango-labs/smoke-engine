@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <RootNamespace>Smoke.Assets</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Smoke.Assets/Smoke.Assets.csproj" />
+    <ProjectReference Include="../Smoke.Animation/Smoke.Animation.csproj" />
+    <ProjectReference Include="../Smoke.Core/Smoke.Core.csproj" />
+    <ProjectReference Include="../Smoke.Graphics.Abstractions/Smoke.Graphics.Abstractions.csproj" />
+  </ItemGroup>
+
+</Project>

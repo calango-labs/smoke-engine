@@ -6,6 +6,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Smoke.Physics.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="BepuPhysics" />
     <ProjectReference Include="../Smoke.Core/Smoke.Core.csproj" />
     <ProjectReference Include="../Smoke.Mathematics/Smoke.Mathematics.csproj" />

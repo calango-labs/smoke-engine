@@ -4,6 +4,7 @@ using BepuPhysics.CollisionDetection;
 using BepuPhysics.Constraints;
 using BepuUtilities;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace Smoke.Physics;
 
@@ -22,7 +23,8 @@ public sealed partial class PhysicsWorld
             if (!filterA.CollidesWith(in filterB))
                 return false;
 
-            if ((filterA.Layer & CollisionLayer.Trigger) != 0 || (filterB.Layer & CollisionLayer.Trigger) != 0)
+            if (world._triggerColliderCount > 0 &&
+                ((filterA.Layer & CollisionLayer.Trigger) != 0 || (filterB.Layer & CollisionLayer.Trigger) != 0))
             {
                 if (a.Mobility == CollidableMobility.Static && b.Mobility == CollidableMobility.Static)
                     return false;
@@ -42,7 +44,8 @@ public sealed partial class PhysicsWorld
         {
             var filterA = world.GetFilter(pair.A);
             var filterB = world.GetFilter(pair.B);
-            if ((filterA.Layer & CollisionLayer.Trigger) != 0 || (filterB.Layer & CollisionLayer.Trigger) != 0)
+            if (world._triggerColliderCount > 0 &&
+                ((filterA.Layer & CollisionLayer.Trigger) != 0 || (filterB.Layer & CollisionLayer.Trigger) != 0))
             {
                 pairMaterial = default;
                 world.TryRecordTriggerOverlap(pair, ref manifold);
@@ -51,17 +54,23 @@ public sealed partial class PhysicsWorld
 
             // Sample vehicle impacts before character push so suppressed vehicle-character pairs do not also
             // enqueue a kinematic character push displacement on top of combat knockback.
-            if (world.CollectVehicleContacts(workerIndex, pair, ref manifold))
+            if (world._vehicleContactTracker is { } vehicleTracker)
             {
-                pairMaterial = default;
-                return false;
+                var suppress = typeof(TManifold) == typeof(ConvexContactManifold)
+                    ? vehicleTracker.CollectConvex(workerIndex, pair, ref Unsafe.As<TManifold, ConvexContactManifold>(ref manifold))
+                    : vehicleTracker.CollectNonconvex(workerIndex, pair, ref Unsafe.As<TManifold, NonconvexContactManifold>(ref manifold));
+                if (suppress)
+                {
+                    pairMaterial = default;
+                    return false;
+                }
             }
-            var softPropContact = world.CollectCharacterPush(pair, ref manifold);
+            var softPropContact = world._characterContacts is { Count: > 0 } && world.CollectCharacterPush(pair, ref manifold);
             var friction = CollisionFilter.ResolveFriction(filterA.SurfaceMaterial, filterB.SurfaceMaterial);
             var maxRecoveryVelocity = softPropContact ? 10f : 2f;
 
             // Cap lateral friction and recovery speed on shallow lateral vehicle contacts so scraping glides smoothly.
-            if (manifold.Count > 0)
+            if (world._vehicleBodyCount > 0 && manifold.Count > 0)
             {
                 var isVehicleVsStatic =
                     (filterA.VehicleResistance == VehicleContactResistance.Vehicle && pair.B.Mobility == CollidableMobility.Static) ||

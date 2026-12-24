@@ -1,4 +1,3 @@
-using Smoke.Assets.Gltf;
 using Smoke.Core;
 using Smoke.Graphics.Abstractions;
 using System.Buffers;
@@ -58,15 +57,17 @@ public sealed record StaticModelAsset(MeshData Mesh, RgbaTextureImage[] Images, 
         return false;
     }
 
-    public static StaticModelAsset Load(string path, IImageDecoder? decoder = null)
+    public static StaticModelAsset Load(string path)
     {
         if (Path.GetExtension(path).Equals(CookedExtension, StringComparison.OrdinalIgnoreCase))
-            return ReadCooked(path);
-        if (!Path.GetExtension(path).Equals(".glb", StringComparison.OrdinalIgnoreCase))
-            throw new NotSupportedException($"Unsupported static model '{path}'.");
-        var scene = GlbMeshImporter.LoadScene(path);
-        return FromImportedScene(scene, decoder ?? PngImageDecoder.Instance);
+            return LoadCooked(path);
+        if (Path.GetExtension(path).Equals(".glb", StringComparison.OrdinalIgnoreCase))
+            throw new NotSupportedException("Loading .glb files requires Smoke.Assets.Authoring (StaticModelAuthoring.LoadGlb).");
+        throw new NotSupportedException($"Unsupported static model '{path}'.");
     }
+
+    /// <summary>Loads a cooked <c>.smasset</c> model without referencing GLB or PNG importers.</summary>
+    public static StaticModelAsset LoadCooked(string path) => ReadCooked(path);
 
     internal static StaticModelAsset FromImportedScene(ImportedScene scene, IImageDecoder decoder)
     {

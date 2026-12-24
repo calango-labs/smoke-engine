@@ -17,6 +17,7 @@ internal sealed unsafe class VulkanBloomPyramid(IVulkanPassHost host, int maxMip
 
     public int MipCount => _mipCount;
     public Image Image => _image;
+    public Extent2D CurrentExtent => _baseExtent;
     public ImageView GetMipView(int mip) => _mipViews[mip];
 
     public Extent2D GetMipExtent(int mipLevel) => new(
@@ -66,6 +67,7 @@ internal sealed unsafe class VulkanBloomPyramid(IVulkanPassHost host, int maxMip
         _image = default;
         _memory = default;
         _mipCount = 0;
+        _baseExtent = default;
         _baseExtent = default;
     }
 }

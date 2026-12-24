@@ -53,7 +53,7 @@ internal sealed unsafe class VulkanVolumetricFogPass(IVulkanPassHost host, int m
     private Inputs _inputs;
     private bool _volumesInitialized;
     private bool _historyValid;
-    private VulkanVolumetricCloudPass.Camera _previousCamera;
+    private VulkanAtmosphereCamera _previousCamera;
     private int _parity;
     private int _slot;
     private float _jitter;
@@ -71,7 +71,7 @@ internal sealed unsafe class VulkanVolumetricFogPass(IVulkanPassHost host, int m
     public void ResetHistory() => _historyValid = false;
 
     /// <summary>Creates what is missing and writes this frame's uniforms.</summary>
-    public void Prepare(int slot, in VolumetricFogSettings settings, in VulkanVolumetricCloudPass.Camera camera, Vector3 sceneEye,
+    public void Prepare(int slot, in VolumetricFogSettings settings, in VulkanAtmosphereCamera camera, Vector3 sceneEye,
         float modelScale, Vector4 projection, in Inputs inputs, Format colorFormat, SampleCountFlags samples)
     {
         if (_sceneBuffers is null || _lightBuffers is null)

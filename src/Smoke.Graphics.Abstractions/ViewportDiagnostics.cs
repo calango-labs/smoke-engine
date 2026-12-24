@@ -87,6 +87,19 @@ public enum MeshMemoryCategory : byte
     Skinned = 5
 }
 
+/// <summary>Pipeline cache startup statistics exposed without referencing a concrete graphics backend.</summary>
+public readonly record struct PipelineCacheDiagnosticSummary(
+    bool LoadedFromDisk,
+    int LoadedBytes,
+    string? CachePath,
+    long PipelineCreationTicks);
+
+/// <summary>Optional diagnostics contract implemented by renderers that persist compiled pipelines.</summary>
+public interface IPipelineCacheDiagnostics
+{
+    PipelineCacheDiagnosticSummary PipelineCacheDiagnostics { get; }
+}
+
 /// <summary>One unique live mesh allocation set. Excludes pool slack, transient buffers and render targets.</summary>
 public readonly record struct MeshMemoryRecord(
     string Name,

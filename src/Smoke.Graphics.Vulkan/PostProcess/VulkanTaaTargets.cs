@@ -18,9 +18,11 @@ internal sealed unsafe class VulkanTaaTargets(IVulkanPassHost host)
 
     public Image GetImage(int index) => _images[index];
     public ImageView GetView(int index) => _views[index];
+    public Extent2D CurrentExtent { get; private set; }
 
     public void Create(Extent2D extent)
     {
+        CurrentExtent = extent;
         for (var k = 0; k < 2; k++)
         {
             VulkanPostProcessHelpers.CreateImage2D(
@@ -43,5 +45,6 @@ internal sealed unsafe class VulkanTaaTargets(IVulkanPassHost host)
             _images[k] = default;
             _memories[k] = default;
         }
+        CurrentExtent = default;
     }
 }

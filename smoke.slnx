@@ -2,6 +2,7 @@
   <Folder Name="/Engine/">
     <Project Path="src/Smoke.Animation/Smoke.Animation.csproj" />
     <Project Path="src/Smoke.Assets/Smoke.Assets.csproj" />
+    <Project Path="src/Smoke.Assets.Authoring/Smoke.Assets.Authoring.csproj" />
     <Project Path="src/Smoke.Audio/Smoke.Audio.csproj" />
     <Project Path="src/Smoke.Core/Smoke.Core.csproj" />
     <Project Path="src/Smoke.Diagnostics/Smoke.Diagnostics.csproj" />

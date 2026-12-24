@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../../src/Smoke.Core/Smoke.Core.csproj" />
+    <ProjectReference Include="../../../src/Smoke.Mathematics/Smoke.Mathematics.csproj" />
+    <ProjectReference Include="../../../src/Smoke.Physics/Smoke.Physics.csproj" />
+  </ItemGroup>
+</Project>
