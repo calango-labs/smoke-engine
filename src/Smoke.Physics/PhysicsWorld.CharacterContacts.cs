@@ -7,7 +7,7 @@ namespace Smoke.Physics;
 
 public sealed partial class PhysicsWorld
 {
-    private readonly Dictionary<BodyHandle, CharacterContact> _characterContacts = new();
+    private Dictionary<BodyHandle, CharacterContact>? _characterContacts;
     private float _characterContactDeltaSeconds;
 
     private sealed class CharacterContact(float radius, CharacterController controller)
@@ -23,6 +23,7 @@ public sealed partial class PhysicsWorld
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var contact = new CharacterContact(capsule.Radius, controller);
+        _characterContacts ??= new Dictionary<BodyHandle, CharacterContact>();
         _characterContacts.EnsureCapacity(_characterContacts.Count + 1);
         var shape = _simulation.Shapes.Add(capsule);
         BodyHandle? body = null;
@@ -59,7 +60,7 @@ public sealed partial class PhysicsWorld
         SetBodyFilter(handle, enabled
             ? CollisionFilter.DefaultCharacter
             : new CollisionFilter(CollisionLayer.None, CollisionLayer.None));
-        if (!enabled && _characterContacts.TryGetValue(handle, out var contact))
+        if (!enabled && _characterContacts is not null && _characterContacts.TryGetValue(handle, out var contact))
         {
             contact.Displacement = Vector3.Zero;
             contact.Distance = 0f;
@@ -69,7 +70,7 @@ public sealed partial class PhysicsWorld
     internal Vector3 TakeCharacterPush(BodyHandle handle)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        var contact = _characterContacts[handle];
+        var contact = _characterContacts![handle];
         var displacement = contact.Displacement;
         contact.Displacement = Vector3.Zero;
         contact.Distance = 0;
@@ -78,7 +79,7 @@ public sealed partial class PhysicsWorld
 
     internal void RemoveCharacterProxy(BodyHandle handle)
     {
-        if (_disposed || !_characterContacts.Remove(handle))
+        if (_disposed || _characterContacts is null || !_characterContacts.Remove(handle))
             return;
         RemoveBodyFilter(handle);
         var shape = _simulation.Bodies.GetBodyReference(handle).Collidable.Shape;
@@ -88,8 +89,10 @@ public sealed partial class PhysicsWorld
 
     private void BeginCharacterContacts(float deltaSeconds)
     {
+        if (_characterContacts is not { Count: > 0 } contacts)
+            return;
         _characterContactDeltaSeconds = deltaSeconds;
-        foreach (var contact in _characterContacts.Values)
+        foreach (var contact in contacts.Values)
         {
             contact.Displacement = Vector3.Zero;
             contact.Distance = 0;
@@ -99,11 +102,13 @@ public sealed partial class PhysicsWorld
     private bool CollectCharacterPush<TManifold>(CollidablePair pair, ref TManifold manifold)
         where TManifold : unmanaged, IContactManifold<TManifold>
     {
+        if (_characterContacts is not { Count: > 0 } contacts)
+            return false;
         var characterIsA = pair.A.Mobility == CollidableMobility.Kinematic;
         var character = characterIsA ? pair.A : pair.B;
         var other = characterIsA ? pair.B : pair.A;
         if (character.Mobility != CollidableMobility.Kinematic || other.Mobility != CollidableMobility.Dynamic ||
-            !_characterContacts.TryGetValue(character.BodyHandle, out var contact))
+            !contacts.TryGetValue(character.BodyHandle, out var contact))
             return false;
 
         var layer = GetFilter(other).Layer;

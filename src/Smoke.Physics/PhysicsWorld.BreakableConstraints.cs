@@ -18,7 +18,7 @@ public sealed partial class PhysicsWorld
         public float BreakRelativeSpeedSquared;
     }
 
-    private BreakableConstraintEntry[] _breakableConstraints = new BreakableConstraintEntry[64];
+    private BreakableConstraintEntry[] _breakableConstraints = [];
     private int _breakableConstraintCount;
 
     /// <summary>Number of constraints currently monitored for structural breakage.</summary>
@@ -70,7 +70,7 @@ public sealed partial class PhysicsWorld
         }
 
         if (_breakableConstraintCount == _breakableConstraints.Length)
-            Array.Resize(ref _breakableConstraints, _breakableConstraints.Length * 2);
+            Array.Resize(ref _breakableConstraints, _breakableConstraints.Length == 0 ? 16 : _breakableConstraints.Length * 2);
 
         _breakableConstraints[_breakableConstraintCount++] = new BreakableConstraintEntry
         {
@@ -98,7 +98,7 @@ public sealed partial class PhysicsWorld
         {
             ref readonly var entry = ref _breakableConstraints[index];
             var constraintHandle = new ConstraintHandle(entry.Id.Handle);
-            if (!_constraints.TryGetValue(constraintHandle, out var activeId) ||
+            if (_constraints is null || !_constraints.TryGetValue(constraintHandle, out var activeId) ||
                 activeId != entry.Id ||
                 !TryGetValidBodyHandle(entry.BodyA, out var handleA) ||
                 !TryGetValidBodyHandle(entry.BodyB, out var handleB))

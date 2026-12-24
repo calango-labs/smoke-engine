@@ -7,7 +7,7 @@ namespace Smoke.Physics;
 public sealed partial class PhysicsWorld
 {
     private static long s_constraintGeneration;
-    private readonly Dictionary<ConstraintHandle, PhysicsConstraintId> _constraints = new();
+    private Dictionary<ConstraintHandle, PhysicsConstraintId>? _constraints;
 
     internal PhysicsConstraintId AnchorDeformableParticle(PhysicsBodyId particle, Vector3 position, float frequency)
     {
@@ -161,14 +161,14 @@ public sealed partial class PhysicsWorld
     {
         var handle = RequireConstraint(constraintId);
         _simulation.Solver.Remove(handle);
-        _constraints.Remove(handle);
+        _constraints?.Remove(handle);
         UnregisterBreakableConstraint(constraintId);
     }
 
     private PhysicsConstraintId RegisterConstraint(ConstraintHandle handle)
     {
         var id = new PhysicsConstraintId(handle.Value, Interlocked.Increment(ref s_constraintGeneration));
-        _constraints.Add(handle, id);
+        (_constraints ??= new Dictionary<ConstraintHandle, PhysicsConstraintId>()).Add(handle, id);
         return id;
     }
 
@@ -176,7 +176,7 @@ public sealed partial class PhysicsWorld
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var handle = new ConstraintHandle(constraintId.Handle);
-        if (!constraintId.IsValid || !_constraints.TryGetValue(handle, out var current) || current != constraintId)
+        if (!constraintId.IsValid || _constraints is null || !_constraints.TryGetValue(handle, out var current) || current != constraintId)
             throw new ArgumentException("The constraint does not belong to this world or has already been removed.", nameof(constraintId));
         return handle;
     }

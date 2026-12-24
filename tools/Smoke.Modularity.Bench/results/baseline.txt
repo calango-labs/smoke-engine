@@ -1,0 +1,30 @@
+﻿=== MODULARITY BENCHMARK: baseline ===
+Date: 2026-12-24T13:37:11.3260312-03:00
+SDK: 11.0.101
+
+AOT Bench.MinimalAot exeBytes=1119744 distBytes=1119744 pdbBytes=6688768 files=2 publishMs=2969.9 run=ok (minimal-ok)
+AOT_FAIL Bench.CoreMath exit=1 err=D:\workspace\calango-labs\smoke-engine\tools\Smoke.Modularity.Bench\Bench.CoreMath\Program.cs(6,27): error CS0117: "ViewFrustum" não contém uma definição para "FromViewProjection" [D:\workspace\calango-labs\smoke-engine\tools\Smoke.Modularity.Bench\Bench.CoreMath\Bench.CoreMath.csproj]
+AOT Bench.PhysicsEmpty exeBytes=4365824 distBytes=4489508 pdbBytes=13234176 files=6 publishMs=7709.6 run=ok (physics-empty-ok workers=1)
+MAP Bench.PhysicsEmpty hits=VehicleContactBuffer,CollectVehicleContacts,FlushRagdollFlings,RagdollFlingEvent,CharacterController
+AOT Bench.PhysicsRigidBodies exeBytes=4392960 distBytes=4516644 pdbBytes=13275136 files=6 publishMs=6271 run=ok (physics-rigid-ok y=0,500)
+MAP Bench.PhysicsRigidBodies hits=VehicleContactBuffer,CollectVehicleContacts,FlushRagdollFlings,RagdollFlingEvent,CharacterController
+AOT Bench.PhysicsCharacters exeBytes=4489728 distBytes=4613412 pdbBytes=13488128 files=6 publishMs=6046 run=ok (physics-characters-ok x=6,000)
+MAP Bench.PhysicsCharacters hits=VehicleContactBuffer,CollectVehicleContacts,FlushRagdollFlings,RagdollFlingEvent,CharacterController
+AOT Bench.PhysicsVehiclesNoContacts exeBytes=4499456 distBytes=4623140 pdbBytes=13488128 files=6 publishMs=5966.4 run=ok (physics-vehicles-nocontacts-ok z=-7,266)
+MAP Bench.PhysicsVehiclesNoContacts hits=VehicleContactBuffer,CollectVehicleContacts,FlushRagdollFlings,RagdollFlingEvent,VehicleController,CharacterController
+AOT_FAIL Bench.PhysicsVehiclesWithContacts exit=1 err=D:\workspace\calango-labs\smoke-engine\tools\Smoke.Modularity.Bench\Bench.PhysicsVehiclesWithContacts\Program.cs(9,42): error CS0208: Não é possível obter o endereço, obter o tamanho ou declarar um ponteiro para um tipo gerenciado ("VehicleContact") [D:\workspace\calango-labs\smoke-engine\tools\Smoke.Modularity.Bench\Bench.PhysicsVehiclesWithContacts\Bench.PhysicsVehiclesWithContacts.csproj]
+AOT_FAIL Bench.PhysicsFull exit=1 err=D:\workspace\calango-labs\smoke-engine\tools\Smoke.Modularity.Bench\Bench.PhysicsFull\Program.cs(19,42): error CS0208: Não é possível obter o endereço, obter o tamanho ou declarar um ponteiro para um tipo gerenciado ("VehicleContact") [D:\workspace\calango-labs\smoke-engine\tools\Smoke.Modularity.Bench\Bench.PhysicsFull\Bench.PhysicsFull.csproj]
+AOT Smoke.Audio.Aot exeBytes=1415168 distBytes=1536112 pdbBytes=7163904 files=7 publishMs=5061.5 run=ok (Native AOT 3D audio spatialization, attenuation, Doppler, bus submixing, stealing, WAV decode, zero-alloc render, and default backend: PASS)
+AOT Smoke.Physics.Aot exeBytes=4838912 distBytes=4962596 pdbBytes=14053376 files=6 publishMs=6909.3 run=ok (Native AOT 4-wheel raycast suspension vehicle controller, steering/braking, and zero-allocation hot loop: PASS)
+AOT Smoke.Platform.Aot exeBytes=3098112 distBytes=3904156 pdbBytes=13447168 files=14 publishMs=9093.4 run=ok (Native AOT gamepad deadzones, input action mapping, active device, display labels, capture, overlay canvas, zero-alloc hot path, scripted parsing, control preferences, and backend normalization: PASS)
+AOT BeaconRun exeBytes=4410880 distBytes=5507612 pdbBytes=14200832 files=18 publishMs=7665.8 run=skipped
+
+ENV os=Microsoft Windows NT 10.0.26300.0 arch=X64 cpus=16 runtime=.NET 11.0.1
+CONSTRUCT_EMPTY workers=1 medianMs=0,4027 avgAllocBytes=144144 avgManagedDeltaBytes=154614 threadsBefore=8 threadsDuring=8
+CONSTRUCT_EMPTY workers=4 medianMs=0,7482 avgAllocBytes=165000 avgManagedDeltaBytes=201070 threadsBefore=8 threadsDuring=11
+STEP RIGID_100_w1 steps=300 meanMs=0,2568 medianMs=0,0470 p95Ms=0,4068 p99Ms=2,4031 allocBytes=12360 gc=0/0/0 wsBytes=36925440
+STEP RIGID_100_w4 steps=300 meanMs=0,1418 medianMs=0,0340 p95Ms=0,3392 p99Ms=0,4231 allocBytes=0 gc=0/0/0 wsBytes=37777408
+STEP VEHICLE_UNTRACKED_w1 steps=300 meanMs=0,2601 medianMs=0,1125 p95Ms=0,6710 p99Ms=4,6462 allocBytes=0 gc=0/0/0 wsBytes=41246720
+STEP VEHICLE_TRACKED_w1 steps=300 meanMs=0,1200 medianMs=0,1219 p95Ms=0,2092 p99Ms=0,3711 allocBytes=0 gc=0/0/0 wsBytes=41373696
+STEP FULL_w1 steps=300 meanMs=0,2773 medianMs=0,2682 p95Ms=0,4533 p99Ms=0,5084 allocBytes=80 gc=0/0/0 wsBytes=43208704
+STEP FULL_w4 steps=300 meanMs=0,2416 medianMs=0,2545 p95Ms=0,4643 p99Ms=0,5214 allocBytes=120 gc=0/0/0 wsBytes=43831296

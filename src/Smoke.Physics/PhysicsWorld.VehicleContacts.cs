@@ -6,30 +6,58 @@ using System.Numerics;
 
 namespace Smoke.Physics;
 
-public sealed partial class PhysicsWorld
+internal interface IVehicleContactTracker
 {
-    private readonly Dictionary<BodyHandle, VehicleContactBuffer> _vehicleContacts = new();
-    private readonly record struct RagdollFlingEvent(BodyHandle Bone, Vector3 Impulse);
-    private readonly List<RagdollFlingEvent>[] _ragdollFlingsByWorker = [];
-    private float _vehicleContactStepSeconds;
+    void BeginStep(float deltaSeconds);
+    void FlushPostStep();
+    bool CollectConvex(int workerIndex, CollidablePair pair, ref ConvexContactManifold manifold);
+    bool CollectNonconvex(int workerIndex, CollidablePair pair, ref NonconvexContactManifold manifold);
+    bool Untrack(BodyHandle handle);
+    void Clear();
+}
 
-    internal VehicleContactBuffer TrackVehicleContacts(PhysicsBodyId chassis)
+internal sealed class VehicleContactTracker : IVehicleContactTracker
+{
+    private readonly record struct RagdollFlingEvent(BodyHandle Bone, Vector3 Impulse);
+
+    private readonly PhysicsWorld _world;
+    private readonly Dictionary<BodyHandle, VehicleContactBuffer> _vehicleContacts = new();
+    private readonly List<RagdollFlingEvent>[] _ragdollFlingsByWorker;
+    private float _stepSeconds;
+
+    private VehicleContactTracker(PhysicsWorld world, int workerCount)
     {
-        var contacts = new VehicleContactBuffer(_threadDispatcher.ThreadCount);
-        _vehicleContacts.Add(RequireBody(chassis), contacts);
+        _world = world;
+        _ragdollFlingsByWorker = new List<RagdollFlingEvent>[workerCount];
+        for (var i = 0; i < workerCount; i++)
+            _ragdollFlingsByWorker[i] = new List<RagdollFlingEvent>(16);
+    }
+
+    internal static VehicleContactBuffer Attach(PhysicsWorld world, PhysicsBodyId chassis)
+    {
+        var handle = world.RequireBodyForExtension(chassis);
+        var tracker = world._vehicleContactTracker as VehicleContactTracker;
+        if (tracker is null)
+        {
+            tracker = new VehicleContactTracker(world, world.WorkerThreadCount);
+            world._vehicleContactTracker = tracker;
+        }
+
+        var contacts = new VehicleContactBuffer(world.WorkerThreadCount);
+        tracker._vehicleContacts.Add(handle, contacts);
         return contacts;
     }
 
-    private void BeginVehicleContacts(float deltaSeconds)
+    public void BeginStep(float deltaSeconds)
     {
-        _vehicleContactStepSeconds = deltaSeconds;
+        _stepSeconds = deltaSeconds;
         foreach (var buffer in _vehicleContacts.Values)
             buffer.Reset();
         for (var i = 0; i < _ragdollFlingsByWorker.Length; i++)
             _ragdollFlingsByWorker[i].Clear();
     }
 
-    private void FlushRagdollFlings()
+    public void FlushPostStep()
     {
         for (var i = 0; i < _ragdollFlingsByWorker.Length; i++)
         {
@@ -37,21 +65,35 @@ public sealed partial class PhysicsWorld
             for (var j = 0; j < list.Count; j++)
             {
                 var fling = list[j];
-                if (_simulation.Bodies.BodyExists(fling.Bone))
-                {
-                    var bone = _simulation.Bodies.GetBodyReference(fling.Bone);
-                    if (!bone.Kinematic)
-                    {
-                        bone.Awake = true;
-                        bone.ApplyLinearImpulse(fling.Impulse);
-                    }
-                }
+                _world.TryApplyDynamicLinearImpulse(fling.Bone, fling.Impulse);
             }
             list.Clear();
         }
     }
 
-    private bool CollectVehicleContacts<TManifold>(int workerIndex, CollidablePair pair, ref TManifold manifold)
+    public bool Untrack(BodyHandle handle)
+    {
+        _vehicleContacts.Remove(handle);
+        if (_vehicleContacts.Count > 0)
+            return false;
+        Clear();
+        return true;
+    }
+
+    public void Clear()
+    {
+        _vehicleContacts.Clear();
+        for (var i = 0; i < _ragdollFlingsByWorker.Length; i++)
+            _ragdollFlingsByWorker[i].Clear();
+    }
+
+    public bool CollectConvex(int workerIndex, CollidablePair pair, ref ConvexContactManifold manifold) =>
+        CollectCore(workerIndex, pair, ref manifold);
+
+    public bool CollectNonconvex(int workerIndex, CollidablePair pair, ref NonconvexContactManifold manifold) =>
+        CollectCore(workerIndex, pair, ref manifold);
+
+    private bool CollectCore<TManifold>(int workerIndex, CollidablePair pair, ref TManifold manifold)
         where TManifold : unmanaged, IContactManifold<TManifold>
     {
         if (_vehicleContacts.Count == 0)
@@ -59,28 +101,28 @@ public sealed partial class PhysicsWorld
         var suppressSolver = false;
         if (pair.A.Mobility == CollidableMobility.Dynamic &&
             _vehicleContacts.TryGetValue(pair.A.BodyHandle, out var a))
-            suppressSolver |= CollectVehicleContacts(workerIndex, pair.A, pair.B, true, a, ref manifold);
+            suppressSolver |= CollectForChassis(workerIndex, pair.A, pair.B, true, a, ref manifold);
         if (pair.B.Mobility == CollidableMobility.Dynamic &&
             _vehicleContacts.TryGetValue(pair.B.BodyHandle, out var b))
-            suppressSolver |= CollectVehicleContacts(workerIndex, pair.B, pair.A, false, b, ref manifold);
+            suppressSolver |= CollectForChassis(workerIndex, pair.B, pair.A, false, b, ref manifold);
         return suppressSolver;
     }
 
-    private bool CollectVehicleContacts<TManifold>(int workerIndex, CollidableReference chassis, CollidableReference other, bool chassisIsA,
+    private bool CollectForChassis<TManifold>(int workerIndex, CollidableReference chassis, CollidableReference other, bool chassisIsA,
         VehicleContactBuffer buffer, ref TManifold manifold)
         where TManifold : unmanaged, IContactManifold<TManifold>
     {
-        var body = _simulation.Bodies.GetBodyReference(chassis.BodyHandle);
-        var inverseMass = body.LocalInertia.InverseMass;
-        var inverseOrientation = Quaternion.Conjugate(body.Pose.Orientation);
-        var aPosition = body.Pose.Position;
+        _world.ReadVehicleContactChassis(chassis.BodyHandle, out var aPosition, out var chassisOrientation,
+            out var chassisVelocity, out var inverseMass, out var chassisLocalInverseInertia);
+        var inverseOrientation = Quaternion.Conjugate(chassisOrientation);
+        var chassisPosition = aPosition;
         var otherPosition = Vector3.Zero;
         var otherOrientation = Quaternion.Identity;
         var otherVelocity = default(BodyVelocity);
         var otherInverseMass = 0f;
         var otherInverseInertia = default(Symmetric3x3);
         var otherHasRotationalInertia = false;
-        var otherFilter = GetFilter(other);
+        var otherFilter = _world.GetFilter(other);
         var resistance = otherFilter.VehicleResistance;
         var otherBody = default(PhysicsBodyId);
         var otherStatic = default(PhysicsStaticId);
@@ -88,25 +130,17 @@ public sealed partial class PhysicsWorld
 
         if (other.Mobility == CollidableMobility.Static)
         {
-            otherPosition = _simulation.Statics.GetStaticReference(other.StaticHandle).Pose.Position;
-            if (_statics.TryGetValue(other.StaticHandle, out var record))
-                otherStatic = record.Id;
+            _world.ReadStaticForVehicleContact(other.StaticHandle, out otherPosition, out otherStatic);
         }
         else
         {
-            var reference = _simulation.Bodies.GetBodyReference(other.BodyHandle);
-            otherPosition = reference.Pose.Position;
-            otherOrientation = reference.Pose.Orientation;
-            otherVelocity = reference.Velocity;
-            otherInverseMass = reference.LocalInertia.InverseMass;
-            otherInverseInertia = reference.LocalInertia.InverseInertiaTensor;
-            otherHasRotationalInertia = other.Mobility == CollidableMobility.Dynamic && otherInverseMass > 0f;
-            _bodyIds.TryGetValue(other.BodyHandle, out otherBody);
-            if (other.Mobility == CollidableMobility.Kinematic &&
-                _characterContacts.TryGetValue(other.BodyHandle, out var proxy))
+            _world.ReadBodyForVehicleContact(other, out otherPosition, out otherOrientation, out otherVelocity,
+                out otherInverseMass, out otherInverseInertia, out otherHasRotationalInertia, out otherBody,
+                out var characterOverride);
+            if (characterOverride is not null)
             {
                 resistance = VehicleContactResistance.Character;
-                character = proxy.Controller;
+                character = characterOverride;
                 otherInverseMass = 1f / character.Settings.VehicleContactMassKg;
                 otherVelocity.Linear = character.State.Velocity;
                 otherHasRotationalInertia = false;
@@ -123,13 +157,13 @@ public sealed partial class PhysicsWorld
         {
             manifold.GetContact(index, out var offset, out var normal, out var depth, out _);
             var point = aPosition + offset;
-            var relativePoint = point - body.Pose.Position;
+            var relativePoint = point - chassisPosition;
             var outwardNormal = chassisIsA ? -normal : normal;
             var otherRelPoint = point - otherPosition;
-            var relativeVelocity = body.Velocity.Linear + Vector3.Cross(body.Velocity.Angular, relativePoint) -
+            var relativeVelocity = chassisVelocity.Linear + Vector3.Cross(chassisVelocity.Angular, relativePoint) -
                 otherVelocity.Linear - Vector3.Cross(otherVelocity.Angular, otherRelPoint);
             var closing = Vector3.Dot(relativeVelocity, outwardNormal);
-            if (closing < 0.5f || depth + closing * _vehicleContactStepSeconds < -1e-4f)
+            if (closing < 0.5f || depth + closing * _stepSeconds < -1e-4f)
                 continue;
 
             if (isRagdoll)
@@ -143,7 +177,7 @@ public sealed partial class PhysicsWorld
             }
 
             var effectiveInvMass = inverseMass + otherInverseMass +
-                AngularEffectiveInverseMass(relativePoint, outwardNormal, inverseOrientation, in body.LocalInertia.InverseInertiaTensor);
+                AngularEffectiveInverseMass(relativePoint, outwardNormal, inverseOrientation, in chassisLocalInverseInertia);
             if (otherHasRotationalInertia)
             {
                 effectiveInvMass += AngularEffectiveInverseMass(
@@ -180,5 +214,59 @@ public sealed partial class PhysicsWorld
         var iy = local.X * localInverseInertia.YX + local.Y * localInverseInertia.YY + local.Z * localInverseInertia.ZY;
         var iz = local.X * localInverseInertia.ZX + local.Y * localInverseInertia.ZY + local.Z * localInverseInertia.ZZ;
         return MathF.Max(0f, local.X * ix + local.Y * iy + local.Z * iz);
+    }
+}
+
+public sealed partial class PhysicsWorld
+{
+    internal IVehicleContactTracker? _vehicleContactTracker;
+
+    internal BodyHandle RequireBodyForExtension(PhysicsBodyId body) => RequireBody(body);
+
+    internal void TryApplyDynamicLinearImpulse(BodyHandle boneHandle, Vector3 impulse)
+    {
+        if (!_simulation.Bodies.BodyExists(boneHandle))
+            return;
+        var bone = _simulation.Bodies.GetBodyReference(boneHandle);
+        if (bone.Kinematic)
+            return;
+        bone.Awake = true;
+        bone.ApplyLinearImpulse(impulse);
+    }
+
+    internal void ReadVehicleContactChassis(BodyHandle handle, out Vector3 position, out Quaternion orientation,
+        out BodyVelocity velocity, out float inverseMass, out Symmetric3x3 localInverseInertia)
+    {
+        var body = _simulation.Bodies.GetBodyReference(handle);
+        position = body.Pose.Position;
+        orientation = body.Pose.Orientation;
+        velocity = body.Velocity;
+        inverseMass = body.LocalInertia.InverseMass;
+        localInverseInertia = body.LocalInertia.InverseInertiaTensor;
+    }
+
+    internal void ReadStaticForVehicleContact(StaticHandle handle, out Vector3 position, out PhysicsStaticId staticId)
+    {
+        position = _simulation.Statics.GetStaticReference(handle).Pose.Position;
+        staticId = _statics.TryGetValue(handle, out var record) ? record.Id : default;
+    }
+
+    internal void ReadBodyForVehicleContact(CollidableReference other, out Vector3 position, out Quaternion orientation,
+        out BodyVelocity velocity, out float inverseMass, out Symmetric3x3 inverseInertia,
+        out bool hasRotationalInertia, out PhysicsBodyId bodyId, out CharacterController? character)
+    {
+        var reference = _simulation.Bodies.GetBodyReference(other.BodyHandle);
+        position = reference.Pose.Position;
+        orientation = reference.Pose.Orientation;
+        velocity = reference.Velocity;
+        inverseMass = reference.LocalInertia.InverseMass;
+        inverseInertia = reference.LocalInertia.InverseInertiaTensor;
+        hasRotationalInertia = other.Mobility == CollidableMobility.Dynamic && inverseMass > 0f;
+        _bodyIds.TryGetValue(other.BodyHandle, out bodyId);
+        character = other.Mobility == CollidableMobility.Kinematic &&
+            _characterContacts is { } contacts &&
+            contacts.TryGetValue(other.BodyHandle, out var proxy)
+                ? proxy.Controller
+                : null;
     }
 }

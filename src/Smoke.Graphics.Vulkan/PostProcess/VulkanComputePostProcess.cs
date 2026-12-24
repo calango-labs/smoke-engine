@@ -258,6 +258,9 @@ internal sealed unsafe class VulkanComputePostProcess(IVulkanPassHost host, int 
         var bloomIntensity = postEnabled && ctx.BloomEnabled && !blurActive ? atmo.BloomIntensity : 0f;
         var bloomActive = bloomIntensity > 1e-4f;
 
+        if (!(ctx.Taa.Active || aoActive || contactActive || blurActive || bloomActive))
+            return -1;
+
         // Ensure scene color/depth attachment writes from graphics pass are visible to compute shader stages.
         VulkanDynamicRendering.MemoryBarrier2(
             vk,

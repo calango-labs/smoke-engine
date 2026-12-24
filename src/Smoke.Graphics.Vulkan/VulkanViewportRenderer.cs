@@ -11,7 +11,7 @@ using VkSemaphore = Silk.NET.Vulkan.Semaphore;
 namespace Smoke.Graphics.Vulkan;
 
 /// <summary>Owns a Vulkan instance, presentation surface, swapchain, and sample geometry pipeline for one native window.</summary>
-public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanPassHost, IViewportShaderHotReload
+public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanPassHost, IViewportShaderHotReload, IPipelineCacheDiagnostics
 {
     // The compiler removes these calls when the fog module is excluded.
     partial void InitializeFog();
@@ -21,6 +21,39 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
     partial void RecordFogComposite();
     partial void DestroyFogPipelines();
     partial void DestroyFog();
+
+    // The compiler removes these calls when the clouds module is excluded.
+    partial void InitializeClouds();
+    partial void CreateCloudShadowTarget();
+    partial void GetCloudShadowDescriptor(ref DescriptorImageInfo info);
+    partial void PrepareVolumetricClouds(int slot, Vector3 eye, Vector3 worldEye, float modelScale, Vector4 projection, ref bool active);
+    partial void RecordCloudShadow(bool draw);
+    partial void RecordCloudMarch();
+    partial void RecordCloudComposite();
+    partial void DestroyCloudTargets();
+    partial void DestroyCloudPipelines();
+    partial void DestroyClouds();
+    partial void FillCloudShadowUniforms(Vector3 worldEye, ref Vector4 cloudShadowMap, ref ViewportRainCloud rainCloud, ref float rainCellBase);
+
+    // The compiler removes these calls when the grass module is excluded.
+    partial void InitializeGrass();
+    partial void CheckGrassActive(ref bool active);
+    partial void InvalidateGrassHiZ();
+    partial void PrepareAndRecordGrassPlacement(int frameSlot, in Matrix4x4 worldToClip, Vector3 worldEye);
+    partial void RecordGrassPass(int frameSlot, in SceneConstants constants, ref int drawCount);
+    partial void RecordGrassShadowPass(int frameSlot, int cascade, in SceneConstants constants, ref int draws);
+    partial void DestroyGrassPipelines();
+    partial void DestroyGrass();
+
+    private bool IsGrassActive
+    {
+        get
+        {
+            var active = false;
+            CheckGrassActive(ref active);
+            return active;
+        }
+    }
 
     /// <summary>
     /// Environment variable that requests (<c>1</c> or <c>true</c>) or declines (<c>0</c> or <c>false</c>) the Khronos
@@ -236,9 +269,9 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
         _computePost = new VulkanComputePostProcess(this, MaxBloomMips);
         _hiZPyramid = new VulkanHiZPyramid(this);
         _gpuCuller = new VulkanGpuDrivenCuller(this, MaxFramesInFlight);
-        _grassPass = new VulkanGrassFieldPass(this, MaxFramesInFlight);
+        InitializeGrass();
         _autoExposureLut = new VulkanAutoExposureAndLut(this);
-        _cloudPass = new VulkanVolumetricCloudPass(this, MaxFramesInFlight);
+        InitializeClouds();
         InitializeFog();
         _bindlessTable = new VulkanBindlessMaterialTable(this, MaxFramesInFlight);
         _msaaColorTarget = new VulkanMsaaColorTarget(this);
@@ -331,9 +364,10 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
         _pipelines.SceneInstancedDepthMask.Handle != 0 &&
         _pipelines.SceneDepthEqual.Handle != 0 &&
         _pipelines.SceneInstancedDepthEqual.Handle != 0 &&
-        _pipelines.SkinnedDepthOnly.Handle != 0 &&
-        _pipelines.SkinnedDepthMask.Handle != 0 &&
-        _pipelines.SkinnedDepthEqual.Handle != 0;
+        (_skinnedBatches.Count == 0 ||
+            (_pipelines.SkinnedDepthOnly.Handle != 0 &&
+             _pipelines.SkinnedDepthMask.Handle != 0 &&
+             _pipelines.SkinnedDepthEqual.Handle != 0));
 
     internal uint ReadLastGpuCullIndirectInstanceCount(int batchCommandSlot) =>
         _gpuCuller.ReadLastIndirectInstanceCountForDiagnostics(batchCommandSlot);
@@ -361,6 +395,8 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
     internal ulong GeometryUploadCount { get; private set; }
     public VulkanMeshResources MeshResourcesUsage => _meshUsage.Snapshot;
     public VulkanPipelineCacheStats PipelineCacheStats { get; private set; }
+    PipelineCacheDiagnosticSummary IPipelineCacheDiagnostics.PipelineCacheDiagnostics =>
+        new(PipelineCacheStats.LoadedFromDisk, PipelineCacheStats.LoadedBytes, PipelineCacheStats.CachePath, PipelineCacheStats.PipelineCreationTicks);
 
     /// <summary>
     /// When true (default), prefers Mailbox (tear-free, low-latency) with FIFO fallback.

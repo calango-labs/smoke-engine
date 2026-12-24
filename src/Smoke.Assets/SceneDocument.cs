@@ -210,8 +210,9 @@ public sealed record SceneDocument(int Version, ScenePlacement[] Entities)
     private static string? RelativePath(string? path, string directory) =>
         path is null ? null : Path.GetRelativePath(directory, path).Replace('\\', '/');
 
-    public SceneProjection Project(IImageDecoder? decoder = null)
+    public SceneProjection Project(Func<string, StaticModelAsset>? loadModel = null)
     {
+        loadModel ??= StaticModelAsset.Load;
         Validate();
         var models = new Dictionary<string, int>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         var nodes = new ImportedSceneNode[Entities.Length];
@@ -229,7 +230,7 @@ public sealed record SceneDocument(int Version, ScenePlacement[] Entities)
                 {
                     binding = meshes.Count;
                     models.Add(path, binding);
-                    var asset = StaticModelAsset.Load(path, decoder);
+                    var asset = loadModel(path);
                     var materialOffset = (uint)materials.Count;
                     var textureOffset = textures.Count;
                     var imageOffset = images.Count;

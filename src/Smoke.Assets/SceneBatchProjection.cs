@@ -38,8 +38,9 @@ public sealed class SceneBatchProjection
     public BoundingBox3 Bounds { get; }
     public int InstanceCount { get; }
 
-    public static SceneBatchProjection Create(SceneDocument document, IImageDecoder? decoder = null)
+    public static SceneBatchProjection Create(SceneDocument document, Func<string, StaticModelAsset>? loadModel = null)
     {
+        loadModel ??= StaticModelAsset.Load;
         var (transforms, colliders) = document.ProjectWorld();
         var paths = new string?[document.Entities.Length];
         var groups = new Dictionary<string, List<int>>(ModelPaths);
@@ -61,7 +62,7 @@ public sealed class SceneBatchProjection
         Parallel.For(0, groupList.Length, i =>
         {
             var group = groupList[i];
-            models[i] = new ModelBatch(StaticModelAsset.Load(group.Key, decoder), group.Value.ToArray());
+            models[i] = new ModelBatch(loadModel(group.Key), group.Value.ToArray());
         });
         return new SceneBatchProjection(models, paths, transforms, colliders, null);
     }

@@ -161,7 +161,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         var instancingEnabled = GpuInstancingEnabled;
         var useGpuCull = GpuDrivenCullingEnabled && instancingEnabled && !_loadingFrame && hasGeometry;
         var hasDebugLines = !_loadingFrame && (debugDepthVerts > 0 || debugOverlayVerts > 0);
-        var worldToClip = (hasGeometry && (FrustumCullingEnabled || (OcclusionCullingEnabled && _occluderCount > 0) || useGpuCull || _grassPass.IsActive)) || hasDebugLines
+        var worldToClip = (hasGeometry && (FrustumCullingEnabled || (OcclusionCullingEnabled && _occluderCount > 0) || useGpuCull || IsGrassActive)) || hasDebugLines
             ? CreateWorldToClip(sceneConstants, eye)
             : default;
         ViewFrustum? frustum = FrustumCullingEnabled && hasGeometry ? new ViewFrustum(worldToClip) : null;
@@ -253,6 +253,10 @@ public sealed unsafe partial class VulkanViewportRenderer
         var primaryGpuCmdStart = -1;
         var primaryGpuBatchIndex = -1;
         var primaryGpuCmdCount = 0;
+        if (useGpuCull || IsGrassActive)
+            EnsureHiZAndGpuCuller();
+        if (skinnedVisible != 0 || _skinnedBatches.Count > 0)
+            EnsureSkinnedPipelines();
         if (useGpuCull)
         {
             var maxGpuInstances = (instanced && !_primaryHasPartialOpacity ? visibleCount : 0);
@@ -333,13 +337,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             // The sky reads a set cloud shadow map as the sign that the volumetric layer draws the clouds: it then leaves out its
             // painted clouds, and the rain falls from the floor of the layer.
             var rainCellBase = _rainCellCloudBaseAltitude;
-            if (VolumetricClouds is { } cloudSettings && !_loadingFrame && _cloudPass.HasNoise)
-            {
-                var region = VulkanVolumetricCloudPass.ShadowMapRegion(worldEye, CloudSun.DirectionToLight, in cloudSettings);
-                uniforms.CloudShadowMap = region with { W = cloudSettings.Floor };
-                rainCloud = rainCloud with { BaseAltitude = cloudSettings.Floor };
-                rainCellBase = cloudSettings.Floor;
-            }
+            FillCloudShadowUniforms(worldEye, ref uniforms.CloudShadowMap, ref rainCloud, ref rainCellBase);
             if (rainCloud is { IsActive: true } rain)
             {
                 uniforms.RainRegion = new Vector4(rain.Center.X, rain.Center.Y, rain.Radii.X, rain.Radii.Y);
@@ -483,10 +481,30 @@ public sealed unsafe partial class VulkanViewportRenderer
             ? UploadSkinnedInstances(skinnedVisible, totalSkinnedCasters, activeCascades, localShadowCount, in opacityContext)
             : default;
 
-        var clouds = PrepareVolumetricClouds(
-            frameSlot, eye, worldEye, modelScale, sceneConstants.Projection);
+        var clouds = false;
+        PrepareVolumetricClouds(frameSlot, eye, worldEye, modelScale, sceneConstants.Projection, ref clouds);
         var fog = false;
         PrepareVolumetricFog(frameSlot, eye, worldEye, modelScale, sceneConstants.Projection, ref fog);
+
+        if (activeCascades != 0 && _shadowMap.CurrentMapSize < _shadowMapSize)
+        {
+            _shadowMap.RecreateImage(_shadowMapSize);
+            _shadowMap.TransitionForSampling();
+            _shadowDescriptors.UpdateShadowMapView(_shadowMap.ArrayView);
+        }
+        if (localShadowCount != 0 && _localShadowAtlas.CurrentResolution < LocalShadowAtlasLayout.AtlasResolution)
+        {
+            _localShadowAtlas.Recreate(LocalShadowAtlasLayout.AtlasResolution);
+            _localShadowAtlas.TransitionForSampling();
+            _shadowDescriptors.UpdateLocalShadowAtlasView(_localShadowAtlas.View);
+        }
+
+        var needPostAtmo = atmosphere.HasValue && PostProcessingEnabled;
+        EnsurePostProcessTargetsForFrame(
+            needSsao: needPostAtmo && (AmbientOcclusionEnabled || ContactShadowMeters > 0f),
+            needBloom: needPostAtmo && (BloomEnabled || BackdropBlur > 1e-3f),
+            needTaa: _taa.Active,
+            needAutoExposure: needPostAtmo && _autoExposure.Enabled);
 
         var recordingStart = Stopwatch.GetTimestamp();
         EnsureSuccess(_vk.ResetCommandBuffer(_commandBuffer, 0), "vkResetCommandBuffer");
@@ -494,15 +512,12 @@ public sealed unsafe partial class VulkanViewportRenderer
         EnsureSuccess(_vk.BeginCommandBuffer(_commandBuffer, &beginInfo), "vkBeginCommandBuffer");
         _iblResources.RecordPendingSkyCopy(_commandBuffer);
         _bindlessTable.FlushMaterialUploads(_commandBuffer);
-        _cloudPass.RecordShadow(_commandBuffer, clouds);
+        RecordCloudShadow(clouds);
         if (recordGpuTiming)
             _gpuTimer.BeginFrame(_vk, _commandBuffer, frameSlot);
-        var hasGrass = _grassPass.IsActive && !_loadingFrame;
+        var hasGrass = IsGrassActive && !_loadingFrame;
         if (hasGrass)
-        {
-            _grassPass.Prepare(_hdrFormat, _depthFormat, _msaaSamples, _shadowMap.Format, _shadowSetLayout, (uint)sizeof(SceneConstants));
-            _grassPass.RecordPlacement(_commandBuffer, frameSlot, in worldToClip, worldEye, _hiZPyramid, _renderExtent);
-        }
+            PrepareAndRecordGrassPlacement(frameSlot, in worldToClip, worldEye);
         var shadowDraws = 0;
         LastShadowSubmittedStaticTriangles = 0;
         var shadowFirstInstance = packedCount;
@@ -679,12 +694,12 @@ public sealed unsafe partial class VulkanViewportRenderer
             drawCount += RecordSkinnedCommands(sceneConstants, translucentPass: false, useDepthEqual: useDepthPrePass,
                 ref hasSkinnedTranslucent, ref drawnBatches, ref submittedTriangles);
         if (hasGrass)
-        {
-            RecordGrass(frameSlot, sceneConstants);
-            drawCount += VulkanGrassFieldPass.LodCount;
-        }
+            RecordGrassPass(frameSlot, in sceneConstants, ref drawCount);
         if (atmosphere is { } skyAtmo)
+        {
+            EnsureSkyPipeline();
             _skyPass.Record(in skyAtmo, _light, eye, worldEye, CloudShadowDrift, sceneConstants.Projection, _atmosphereTime, rainCloud);
+        }
         if (refract)
         {
             _vk.CmdEndRendering(_commandBuffer);
@@ -720,13 +735,13 @@ public sealed unsafe partial class VulkanViewportRenderer
             _renderGraph.DeclareUsage(colorHandle, RenderGraphImageUsage.ColorAttachmentWrite);
             _renderGraph.FlushBarriers(_vk, _commandBuffer);
             if (clouds)
-                _cloudPass.RecordMarch(_commandBuffer);
+                RecordCloudMarch();
             VulkanDynamicRendering.BeginColorRendering(
                 _vk, _commandBuffer, colorAttachment.ImageView, _renderExtent, AttachmentLoadOp.Load);
             _vk.CmdSetViewport(_commandBuffer, 0, 1, &viewport);
             _vk.CmdSetScissor(_commandBuffer, 0, 1, &scissor);
             if (clouds)
-                _cloudPass.RecordComposite(_commandBuffer);
+                RecordCloudComposite();
             if (fog)
                 RecordFogComposite();
             _vk.CmdEndRendering(_commandBuffer);
@@ -781,7 +796,10 @@ public sealed unsafe partial class VulkanViewportRenderer
                 ref unusedSkinnedTranslucent, ref drawnBatches, ref submittedTriangles);
         }
         if (hasDebugLines)
+        {
+            EnsureDebugDrawPipelines();
             _debugDrawPass.Record(worldToClip, debugDepthVerts, debugOverlayVerts);
+        }
         _vk.CmdEndRendering(_commandBuffer);
         _renderGraph.DeclareUsage(hdrGraphHandle, RenderGraphImageUsage.ShaderRead);
         _renderGraph.DeclareUsage(msaa ? resolvedDepthHandle : depthGraphHandle, RenderGraphImageUsage.ShaderRead);

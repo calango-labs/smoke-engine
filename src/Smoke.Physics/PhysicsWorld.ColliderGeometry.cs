@@ -34,8 +34,11 @@ public sealed partial class PhysicsWorld
 
         foreach (var handle in _bodyIds.Keys)
             VisitBody(handle, isCharacter: false);
-        foreach (var handle in _characterContacts.Keys)
-            VisitBody(handle, isCharacter: true);
+        if (_characterContacts is { Count: > 0 } characterContacts)
+        {
+            foreach (var handle in characterContacts.Keys)
+                VisitBody(handle, isCharacter: true);
+        }
 
         // Heightmap meshes are stored in world space at the identity pose.
         var terrainMin = observer - new Vector3(terrainRange);

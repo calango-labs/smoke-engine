@@ -197,6 +197,41 @@ public sealed unsafe partial class VulkanViewportRenderer
 
     private void CreatePaletteLayout() => _paletteDescriptors.Create();
 
+    private void EnsureSkinnedPipelines()
+    {
+        if (_pipelines.SkinnedOpaque.Handle != 0 || _device.Handle == 0 || _pipelineLayout.Handle == 0)
+            return;
+
+        var asyncCompiler = AsyncPipelineCompilationEnabled && _pipelineCreationCacheControlEnabled
+            ? _asyncPipelineCompiler
+            : null;
+        var generation = asyncCompiler is not null ? asyncCompiler.BeginGeneration(_vk!, _device, _shaderOverrideDirectory) : 0;
+        var fragmentShader = VulkanShaderLoader.CreateModule(_vk!, _device, "Smoke.Graphics.Vulkan.Shaders.viewport.frag.spv", overrideDirectory: _shaderOverrideDirectory);
+        ShaderModule prelimFragmentShader = default;
+        ShaderModule depthMaskFragmentShader = default;
+        try
+        {
+            depthMaskFragmentShader = VulkanShaderLoader.CreateModule(_vk!, _device, "Smoke.Graphics.Vulkan.Shaders.viewport.depth.mask.frag.spv", overrideDirectory: _shaderOverrideDirectory);
+            if (asyncCompiler is not null)
+                prelimFragmentShader = VulkanShaderLoader.CreateModule(_vk!, _device, "Smoke.Graphics.Vulkan.Shaders.viewport.prelim.frag.spv", overrideDirectory: _shaderOverrideDirectory);
+            var pushRange = new PushConstantRange
+            {
+                StageFlags = ShaderStageFlags.VertexBit | ShaderStageFlags.FragmentBit,
+                Offset = 0,
+                Size = (uint)sizeof(SceneConstants)
+            };
+            CreateSkinnedPipeline(fragmentShader, prelimFragmentShader, depthMaskFragmentShader, pushRange, asyncCompiler, generation);
+        }
+        finally
+        {
+            _vk!.DestroyShaderModule(_device, fragmentShader, null);
+            if (prelimFragmentShader.Handle != 0)
+                _vk.DestroyShaderModule(_device, prelimFragmentShader, null);
+            if (depthMaskFragmentShader.Handle != 0)
+                _vk.DestroyShaderModule(_device, depthMaskFragmentShader, null);
+        }
+    }
+
     /// <summary>Creates the skinned variant of the instanced pipeline from the shared pipeline state.</summary>
     private void CreateSkinnedPipeline(
         ShaderModule fragmentShader,

@@ -17,13 +17,21 @@ internal sealed unsafe class VulkanLocalShadowAtlas(IVulkanPassHost host)
 
     public Format Format => _format;
     public ulong MemoryBytes => _memoryBytes;
+    public uint CurrentResolution { get; private set; }
     public Image Image => _image;
     public ImageView View => _view;
 
-    public void Create(Format depthFormat)
+    public void Create(Format depthFormat, uint resolution = 1)
     {
         _format = depthFormat;
-        CreateImageAndView();
+        CreateImageAndView(resolution);
+    }
+
+    public void Recreate(uint resolution)
+    {
+        VulkanResult.EnsureSuccess(host.Vk.DeviceWaitIdle(host.Device), "vkDeviceWaitIdle(local shadow atlas resize)");
+        Destroy();
+        CreateImageAndView(resolution);
     }
 
     /// <summary>
@@ -93,13 +101,14 @@ internal sealed unsafe class VulkanLocalShadowAtlas(IVulkanPassHost host)
         _image = default;
         _memory = default;
         _memoryBytes = 0;
+        CurrentResolution = 0;
     }
 
-    private void CreateImageAndView()
+    private void CreateImageAndView(uint atlasSize)
     {
         var vk = host.Vk;
         var device = host.Device;
-        const uint atlasSize = LocalShadowAtlasLayout.AtlasResolution;
+        CurrentResolution = atlasSize;
         var imageInfo = new ImageCreateInfo
         {
             SType = StructureType.ImageCreateInfo,

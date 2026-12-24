@@ -21,55 +21,6 @@ public static class CookedAssetCache
         !string.Equals(Environment.GetEnvironmentVariable("SMOKE_ASSET_CACHE"), "0", StringComparison.Ordinal);
 
     /// <summary>
-    /// Loads a <see cref="StaticModelAsset"/> with GPU-compressed textures, reusing a cached <c>.smasset</c> on disk
-    /// keyed by source path, file length, and last-write timestamp when available.
-    /// </summary>
-    public static StaticModelAsset LoadStaticModelCompressed(string path, string? cacheDirectory = null)
-    {
-        if (Path.GetExtension(path).Equals(StaticModelAsset.CookedExtension, StringComparison.OrdinalIgnoreCase))
-            return StaticModelAsset.Load(path);
-
-        var root = IsEnabled ? (cacheDirectory ?? DefaultCacheDirectory.Value) : null;
-        string? cachePath = null;
-        if (root is not null)
-        {
-            var info = new FileInfo(path);
-            if (info.Exists)
-            {
-                // Include CookedLayoutTag so schema/data additions (colliders, sockets) never reuse stale cache entries.
-                var key = ComputeFileKey($"smasset-v{StaticModelAsset.CookedVersion}-{StaticModelAsset.CookedLayoutTag}-bc-colliders-sockets", info.FullName, info.Length, info.LastWriteTimeUtc.Ticks);
-                var safeName = SanitizeFileStem(Path.GetFileNameWithoutExtension(info.Name));
-                cachePath = Path.Combine(root, "models", $"{safeName}_{key}{StaticModelAsset.CookedExtension}");
-                if (File.Exists(cachePath))
-                {
-                    try
-                    {
-                        return StaticModelAsset.Load(cachePath);
-                    }
-                    catch
-                    {
-                        try { File.Delete(cachePath); } catch { }
-                    }
-                }
-            }
-        }
-
-        var asset = StaticModelAsset.Load(path).CompressTexturesForGpu();
-        if (cachePath is not null && CanCacheImages(asset.Images))
-        {
-            try
-            {
-                asset.WriteCookedPrecompressed(cachePath);
-            }
-            catch
-            {
-                // Best-effort cache write; ignore races or read-only filesystems.
-            }
-        }
-        return asset;
-    }
-
-    /// <summary>
     /// Loads a cached precompressed <see cref="StaticModelAsset"/> keyed by <paramref name="sourcePaths"/>, or invokes
     /// <paramref name="buildCompressed"/> on a cache miss and persists the result to disk.
     /// </summary>
@@ -385,9 +336,6 @@ public static class CookedAssetCache
         }
         return true;
     }
-
-    private static string ComputeFileKey(string tag, string fullPath, long length, long lastWriteTicks) =>
-        HashHex16($"{tag}|{fullPath.ToLowerInvariant()}|{length}|{lastWriteTicks}");
 
     private static string HashHex16(string input)
     {

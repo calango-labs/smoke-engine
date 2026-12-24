@@ -19,6 +19,7 @@ internal sealed unsafe class VulkanShadowMapTarget(IVulkanPassHost host, int max
     public Format Format => _format;
     public bool LinearFiltering => _linearFiltering;
     public ulong MemoryBytes => _memoryBytes;
+    public int CurrentMapSize { get; private set; }
     public Image Image => _image;
     public ImageView ArrayView => _arrayView;
     public bool HasTarget => _image.Handle != 0;
@@ -129,6 +130,7 @@ internal sealed unsafe class VulkanShadowMapTarget(IVulkanPassHost host, int max
             InitialLayout = ImageLayout.Undefined
         };
         VulkanResult.EnsureSuccess(vk.CreateImage(device, &imageInfo, null, out _image), "vkCreateImage(shadow map)");
+        CurrentMapSize = mapSize;
         MemoryRequirements requirements = default;
         vk.GetImageMemoryRequirements(device, _image, &requirements);
         var allocateInfo = new MemoryAllocateInfo
@@ -181,5 +183,6 @@ internal sealed unsafe class VulkanShadowMapTarget(IVulkanPassHost host, int max
         _image = default;
         _memory = default;
         _memoryBytes = 0;
+        CurrentMapSize = 0;
     }
 }

@@ -510,9 +510,9 @@ public static class SmokeRuntime
             {
                 loggedFirstPresent = true;
                 Console.WriteLine($"[startup] firstPresent @ {Stopwatch.GetElapsedTime(startupStart).TotalMilliseconds:F1} ms (loadingFrames={loadingFrames}, firstUpdate={Stopwatch.GetElapsedTime(updateStart, renderStart).TotalMilliseconds:F1} ms, firstRender={Stopwatch.GetElapsedTime(renderStart, renderEnd).TotalMilliseconds:F1} ms)");
-                if (renderer is VulkanViewportRenderer vulkanRenderer)
+                if (renderer is IPipelineCacheDiagnostics cacheDiagnostics)
                 {
-                    var cache = vulkanRenderer.PipelineCacheStats;
+                    var cache = cacheDiagnostics.PipelineCacheDiagnostics;
                     var cacheMode = cache.CachePath is null ? "disabled" : cache.LoadedFromDisk ? "warm" : "cold";
                     var pipelineMs = Stopwatch.GetElapsedTime(0, cache.PipelineCreationTicks).TotalMilliseconds;
                     Console.WriteLine($"[startup] pipelineCache={cacheMode} loadedBytes={cache.LoadedBytes} pipelines={pipelineMs:F1} ms");

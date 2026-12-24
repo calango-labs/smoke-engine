@@ -134,7 +134,8 @@ public sealed class VehicleControllerTests
         using var character = new CharacterController(world, new CharacterControllerSettings(), new Vector3(0f, 0f, -5f));
         character.SetContactProxyEnabled(false);
 
-        using var vehicle = new VehicleController(world, new Vector3(0f, 0.95f, 0f), Quaternion.Identity, trackContacts: true);
+        using var vehicle = new VehicleController(world, new Vector3(0f, 0.95f, 0f), Quaternion.Identity);
+        vehicle.EnableContactTracking();
         var drive = new VehicleInput(Throttle: 1f, Steer: 0f);
         var contacts = new VehicleContact[24];
         var characterContacted = false;
@@ -213,7 +214,8 @@ public sealed class VehicleControllerTests
         // 3. Vehicle flings ragdoll bone instead of passing through or bouncing violently.
         var ragdollBone = world.AddDynamicBox(new Vector3(0.5f, 0.9f, 0.5f), new Vector3(0f, 0.65f, -6f), 25f,
             CollisionFilter.ForRagdoll(10u));
-        using var striker = new VehicleController(world, new Vector3(0f, 0.95f, 0f), Quaternion.Identity, trackContacts: true);
+        using var striker = new VehicleController(world, new Vector3(0f, 0.95f, 0f), Quaternion.Identity);
+        striker.EnableContactTracking();
         var drive = new VehicleInput(Throttle: 1f, Steer: 0f);
         for (var i = 0; i < 90; i++)
         {
@@ -272,7 +274,8 @@ public sealed class VehicleControllerTests
 
         // Slight inward yaw toward the wall so the vehicle presses laterally while accelerating forward.
         var slightInwardYaw = Quaternion.CreateFromAxisAngle(Vector3.UnitY, 0.14f);
-        using var vehicle = new VehicleController(world, new Vector3(0.15f, 0.95f, 0f), slightInwardYaw, trackContacts: true);
+        using var vehicle = new VehicleController(world, new Vector3(0.15f, 0.95f, 0f), slightInwardYaw);
+        vehicle.EnableContactTracking();
         var drive = new VehicleInput(Throttle: 1f, Steer: 0f);
         world.SetLinearVelocity(vehicle.ChassisBodyId, Vector3.Transform(-Vector3.UnitZ * 10f, slightInwardYaw));
 

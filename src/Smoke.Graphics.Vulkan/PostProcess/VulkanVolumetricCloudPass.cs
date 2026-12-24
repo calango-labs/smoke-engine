@@ -12,7 +12,7 @@ namespace Smoke.Graphics.Vulkan;
 internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int maxFramesInFlight)
 {
     private const int BindingCount = 20;
-    private const int ShadowSize = 512;
+    public const int ShadowSize = 512;
     private const int NoiseCount = VolumetricCloudNoise.TextureCount;
     private const int TargetCount = 6;
     // Targets: ray depth, colour history x2, data history x2, composite data.
@@ -126,6 +126,7 @@ internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int
 
     public ImageView ShadowView => _shadow.View;
     public Sampler ShadowSampler => _shadowSampler;
+    public uint ShadowResolution { get; private set; }
 
     /// <summary>
     /// Where the ground shadow map lies: xy its centre in world XZ metres, z one over its extent. It follows the point where the sun
@@ -140,16 +141,47 @@ internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int
         return new Vector4(entry, 1f / settings.ShadowExtent, 0f);
     }
 
-    /// <summary>Creates the ground shadow map, which the scene descriptor sets hold from the start.</summary>
-    public void CreateShadowTarget()
+    /// <summary>Creates the ground shadow map, starting as a 1×1 placeholder until volumetric clouds are enabled.</summary>
+    public void CreateShadowTarget(uint size = 1)
     {
-        if (_shadow.View.Handle != 0)
+        if (_shadow.View.Handle != 0 && ShadowResolution >= size)
             return;
-        VulkanPostProcessHelpers.CreateImage2D(host, new Extent2D(ShadowSize, ShadowSize), Format.R32Sfloat, 1,
+        if (_shadow.View.Handle != 0)
+        {
+            VulkanResult.EnsureSuccess(host.Vk.DeviceWaitIdle(host.Device), "vkDeviceWaitIdle(cloud shadow resize)");
+            DestroyTexture(ref _shadow);
+        }
+        VulkanPostProcessHelpers.CreateImage2D(host, new Extent2D(size, size), Format.R32Sfloat, 1,
             ImageUsageFlags.StorageBit | ImageUsageFlags.SampledBit, ImageAspectFlags.ColorBit,
             out _shadow.Image, out _shadow.Memory, out _shadow.View, "cloud shadow");
-        _shadowSampler = CreateSampler(Filter.Linear, SamplerAddressMode.ClampToEdge);
+        if (_shadowSampler.Handle == 0)
+            _shadowSampler = CreateSampler(Filter.Linear, SamplerAddressMode.ClampToEdge);
+        ShadowResolution = size;
         _shadowInitialized = false;
+    }
+
+    public void EnsureFullShadowTarget()
+    {
+        if (ShadowResolution >= ShadowSize)
+            return;
+        CreateShadowTarget(ShadowSize);
+        if (_sets[0].Handle == 0)
+            return;
+        var image = new DescriptorImageInfo(default, _shadow.View, ImageLayout.General);
+        var writes = stackalloc WriteDescriptorSet[_sets.Length];
+        for (var i = 0; i < _sets.Length; i++)
+        {
+            writes[i] = new WriteDescriptorSet
+            {
+                SType = StructureType.WriteDescriptorSet,
+                DstSet = _sets[i],
+                DstBinding = 19,
+                DescriptorCount = 1,
+                DescriptorType = DescriptorType.StorageImage,
+                PImageInfo = &image
+            };
+        }
+        host.Vk.UpdateDescriptorSets(host.Device, (uint)_sets.Length, writes, 0, null);
     }
 
     /// <summary>
@@ -329,6 +361,7 @@ internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int
         foreach (ref var texture in _noise.AsSpan())
             DestroyTexture(ref texture);
         DestroyTexture(ref _shadow);
+        ShadowResolution = 0;
         if (_shadowSampler.Handle != 0) vk.DestroySampler(device, _shadowSampler, null);
         _shadowSampler = default;
         _shadowInitialized = false;

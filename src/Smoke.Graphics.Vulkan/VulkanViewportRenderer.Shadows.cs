@@ -499,8 +499,8 @@ public sealed unsafe partial class VulkanViewportRenderer
     {
         _shadowMap.SelectFormat();
         _shadowDescriptors.Create(_shadowMap.LinearFiltering);
-        _shadowMap.Create(_shadowMapSize);
-        _localShadowAtlas.Create(_shadowMap.Format);
+        _shadowMap.Create(ShadowsEnabled ? _shadowMapSize : 1);
+        _localShadowAtlas.Create(_shadowMap.Format, resolution: 1);
         _iblResources.Create();
         _deformationLatticeBuffer.Create();
         _sceneUniformRing.Create();
@@ -524,10 +524,12 @@ public sealed unsafe partial class VulkanViewportRenderer
             };
             new Span<ClusterCell>(&clusterPtr->Cells, ClusteredLightGrid.ClusterCount).Clear();
         }
-        _cloudPass.CreateShadowTarget();
+        CreateCloudShadowTarget();
         SetFogSceneBuffers();
         CreateRainOcclusionBuffers();
         CreateWaterRippleBuffers();
+        var cloudShadowInfo = new DescriptorImageInfo(_iblResources.BrdfLutSampler, _defaultTextures.WhiteLinearView, ImageLayout.ShaderReadOnlyOptimal);
+        GetCloudShadowDescriptor(ref cloudShadowInfo);
         _shadowDescriptors.WriteInitial(
             _shadowMap.ArrayView,
             _sceneUniformRing,
@@ -537,7 +539,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             _iblResources,
             _iblResources.ProbeRing,
             _deformationLatticeBuffer.Ring,
-            new DescriptorImageInfo(_cloudPass.ShadowSampler, _cloudPass.ShadowView, ImageLayout.General),
+            cloudShadowInfo,
             _rainOcclusionRing,
             _waterRippleRing);
         // The post-processing targets replace these once they exist.
@@ -604,6 +606,8 @@ public sealed unsafe partial class VulkanViewportRenderer
     /// shadow texels in world space, so a moving camera does not make shadow edges shimmer. Each cascade's depth range
     /// extends toward the light to the scene bounds so off-screen casters between the light and visible receivers still cast.
     /// </remarks>
+    private readonly bool[] _probeSlotZeroed = new bool[MaxFramesInFlight];
+
     private int UpdateShadowFit(in SceneConstants scene, Vector3 eye, float aspect, float focalLength,
         float nearPlane, float farPlane, ref SceneUniforms uniforms, Span<ViewFrustum> lightVolumes)
     {
@@ -676,7 +680,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         {
             if (allSimplePoints)
                 _pointLightsScratch.AsSpan(0, _localLightCount).CopyTo(new Span<GpuPointLight>(&localPtr->PointLights, _localLightCount));
-            if (!allSimplePoints || _grassPass.IsActive)
+            if (!allSimplePoints || IsGrassActive)
                 _localLightsScratch.AsSpan(0, _localLightCount).CopyTo(new Span<GpuLocalLight>(&localPtr->Lights, _localLightCount));
         }
         _activeLocalShadowCount = localShadowCount;
@@ -695,18 +699,22 @@ public sealed unsafe partial class VulkanViewportRenderer
                 _light.Color * _light.Intensity);
         }
 
-        var probePtr = _iblResources.ProbeRing.AcquireMappedPointer(_frameIndex, 1, out _);
-        probePtr->Count = (uint)_reflectionProbeCount;
-        for (var i = 0; i < _reflectionProbeCount; i++)
+        if (_reflectionProbeCount > 0 || !_probeSlotZeroed[_frameIndex])
         {
-            ref readonly var p = ref _reflectionProbes[i];
-            probePtr->Probes[i] = new GpuReflectionProbe
+            var probePtr = _iblResources.ProbeRing.AcquireMappedPointer(_frameIndex, 1, out _);
+            probePtr->Count = (uint)_reflectionProbeCount;
+            for (var i = 0; i < _reflectionProbeCount; i++)
             {
-                PositionRadius = new Vector4((p.Position - center) * scale, 0f),
-                BoxMinBlend = new Vector4((p.BoxMin - center) * scale, p.BlendDistance * scale),
-                BoxMaxIntensity = new Vector4((p.BoxMax - center) * scale, p.Intensity),
-                TintUnused = new Vector4(p.Tint, 1f)
-            };
+                ref readonly var p = ref _reflectionProbes[i];
+                probePtr->Probes[i] = new GpuReflectionProbe
+                {
+                    PositionRadius = new Vector4((p.Position - center) * scale, 0f),
+                    BoxMinBlend = new Vector4((p.BoxMin - center) * scale, p.BlendDistance * scale),
+                    BoxMaxIntensity = new Vector4((p.BoxMax - center) * scale, p.Intensity),
+                    TintUnused = new Vector4(p.Tint, 1f)
+                };
+            }
+            _probeSlotZeroed[_frameIndex] = _reflectionProbeCount == 0;
         }
         _deformationLatticeBuffer.FlushFrame(_frameIndex);
 
@@ -879,7 +887,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             if (skinnedCasters)
                 draws += RecordSkinnedShadowCommands(cascade, false, sceneConstants, ref skinnedFirstInstance);
             if (hasGrass)
-                draws += RecordGrassShadow(frameSlot, cascade, sceneConstants);
+                RecordGrassShadowPass(frameSlot, cascade, in sceneConstants, ref draws);
             _vk.CmdEndRendering(_commandBuffer);
             VulkanDynamicRendering.TransitionImageLayout2(
                 _vk, _commandBuffer, _shadowMap.Image, ImageAspectFlags.DepthBit,

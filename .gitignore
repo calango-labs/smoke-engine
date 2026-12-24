@@ -3,3 +3,4 @@ obj/
 .vs/
 *.user
 work/
+tools/Smoke.Modularity.Bench/results/publish/

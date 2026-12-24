@@ -73,22 +73,51 @@ public sealed unsafe partial class VulkanViewportRenderer
     private void CreateHdrSceneResources() =>
         _hdrSceneTarget.CreateImages(_hdrFormat, _depthFormat, _msaaSamples, _depthImage);
 
+    private bool _hiZAndCullerPipelinesCreated;
+
+    private void EnsureHiZAndGpuCuller(bool requireTargets = true)
+    {
+        if (_device.Handle == 0)
+            return;
+        if (!_hiZAndCullerPipelinesCreated)
+        {
+            _hiZPyramid.CreatePipeline(_pipelineCache, _shaderOverrideDirectory);
+            _gpuCuller.Create(_pipelineCache, _shaderOverrideDirectory);
+            _hiZAndCullerPipelinesCreated = true;
+        }
+        if (requireTargets && _hiZPyramid.BaseWidth == 0 && _maxRenderExtent.Width > 0 && _maxRenderExtent.Height > 0 && _sceneDepthSampledView.Handle != 0)
+        {
+            _hiZPyramid.CreateTargets(_maxRenderExtent, _sceneDepthSampledView);
+            _gpuCuller.InvalidateDescriptors();
+            InvalidateGrassHiZ();
+        }
+    }
+
     private void CreatePostProcessingResources()
     {
+        var hasAtmo = Atmosphere.HasValue;
+        var needSsao = PostProcessingEnabled && hasAtmo && (AmbientOcclusionEnabled || ContactShadowMeters > 0f);
+        var needBloom = PostProcessingEnabled && hasAtmo && (BloomEnabled || BackdropBlur > 1e-3f);
+        var needTaa = TemporalAARequested && hasAtmo;
+        var needAutoExposure = PostProcessingEnabled && _autoExposure.Enabled && hasAtmo;
+
         if (!_computePipelinesCreated)
         {
             _computePost.CreateLayoutsAndPipelines(_pipelineCache, _shaderOverrideDirectory);
-            _hiZPyramid.CreatePipeline(_pipelineCache, _shaderOverrideDirectory);
-            _gpuCuller.Create(_pipelineCache, _shaderOverrideDirectory);
-            _autoExposureLut.Create(_pipelineCache);
+            _autoExposureLut.Create(_pipelineCache, createAutoExposurePipelines: needAutoExposure);
             _computePipelinesCreated = true;
+        }
+        else if (needAutoExposure)
+        {
+            _autoExposureLut.EnsureAutoExposurePipelines(_pipelineCache, _hdrColorView, _postLayouts.NearestClampSampler);
         }
 
         _postHalfExtent = ComputeHalfExtent(_maxRenderExtent);
+        var placeholder = new Extent2D(1u, 1u);
 
-        _ssaoTargets.Create(_postHalfExtent);
-        _bloomPyramid.Create(_postHalfExtent, _hdrFormat);
-        _taaTargets.Create(_maxRenderExtent);
+        _ssaoTargets.Create(needSsao ? _postHalfExtent : placeholder);
+        _bloomPyramid.Create(needBloom ? _postHalfExtent : placeholder, _hdrFormat);
+        _taaTargets.Create(needTaa ? _maxRenderExtent : placeholder);
         _shadowDescriptors.UpdateReflectionHistory(_taaTargets.GetView(0), _taaTargets.GetView(1));
         _taa.Reset();
 
@@ -98,16 +127,61 @@ public sealed unsafe partial class VulkanViewportRenderer
             _autoExposureLut.LutView, _autoExposureLut.LutSampler,
             _autoExposureLut.ExposureBufferHandle, VulkanAutoExposureAndLut.ExposureBufferBytes);
         _postPipelines.Create(_postLayouts, _surfaceFormat);
-        if (_cloudDistanceView.Handle == 0)
-            _computePost.SetCloudDistance(_postLayouts.NearestClampSampler, _defaultTextures.BlackView, ImageLayout.ShaderReadOnlyOptimal);
+        // TAA binding 5 needs a valid sampler even in builds without volumetric clouds.
+        _computePost.SetCloudDistance(_postLayouts.NearestClampSampler, _defaultTextures.BlackView, ImageLayout.ShaderReadOnlyOptimal);
         _computePost.CreateDescriptorSets(_postLayouts, _ssaoTargets, _bloomPyramid, _taaTargets, _hdrColorView, _sceneDepthSampledView);
-        _hiZPyramid.CreateTargets(_maxRenderExtent, _sceneDepthSampledView);
-        _gpuCuller.InvalidateDescriptors();
-        _grassPass.InvalidateHiZDescriptors();
-        InitializePostImageLayouts();
+        if (GpuDrivenCullingEnabled || IsGrassActive || _hiZAndCullerPipelinesCreated)
+        {
+            EnsureHiZAndGpuCuller(requireTargets: false);
+            _hiZPyramid.CreateTargets(_maxRenderExtent, _sceneDepthSampledView);
+            _gpuCuller.InvalidateDescriptors();
+            InvalidateGrassHiZ();
+        }
+        InitializePostImageLayouts(ssao: true, bloom: true, taa: true);
     }
 
-    private void InitializePostImageLayouts()
+    private void EnsurePostProcessTargetsForFrame(bool needSsao, bool needBloom, bool needTaa, bool needAutoExposure)
+    {
+        if (needAutoExposure)
+            _autoExposureLut.EnsureAutoExposurePipelines(_pipelineCache, _hdrColorView, _postLayouts.NearestClampSampler);
+
+        var upgradeSsao = needSsao &&
+            (_ssaoTargets.CurrentExtent.Width < _postHalfExtent.Width || _ssaoTargets.CurrentExtent.Height < _postHalfExtent.Height);
+        var upgradeBloom = needBloom &&
+            (_bloomPyramid.CurrentExtent.Width < _postHalfExtent.Width || _bloomPyramid.CurrentExtent.Height < _postHalfExtent.Height);
+        var upgradeTaa = needTaa &&
+            (_taaTargets.CurrentExtent.Width < _maxRenderExtent.Width || _taaTargets.CurrentExtent.Height < _maxRenderExtent.Height);
+        if (!upgradeSsao && !upgradeBloom && !upgradeTaa)
+            return;
+
+        EnsureSuccess(_vk!.DeviceWaitIdle(_device), "vkDeviceWaitIdle(post target upgrade)");
+        _postDescriptors.Destroy();
+        if (upgradeSsao)
+        {
+            _ssaoTargets.Destroy();
+            _ssaoTargets.Create(_postHalfExtent);
+        }
+        if (upgradeBloom)
+        {
+            _bloomPyramid.Destroy();
+            _bloomPyramid.Create(_postHalfExtent, _hdrFormat);
+        }
+        if (upgradeTaa)
+        {
+            _taaTargets.Destroy();
+            _taaTargets.Create(_maxRenderExtent);
+            _shadowDescriptors.UpdateReflectionHistory(_taaTargets.GetView(0), _taaTargets.GetView(1));
+            _taa.Reset();
+        }
+        _postDescriptors.Create(
+            _postLayouts, _ssaoTargets, _bloomPyramid, _taaTargets, _hdrColorView, _sceneDepthSampledView,
+            _autoExposureLut.LutView, _autoExposureLut.LutSampler,
+            _autoExposureLut.ExposureBufferHandle, VulkanAutoExposureAndLut.ExposureBufferBytes);
+        _computePost.CreateDescriptorSets(_postLayouts, _ssaoTargets, _bloomPyramid, _taaTargets, _hdrColorView, _sceneDepthSampledView);
+        InitializePostImageLayouts(upgradeSsao, upgradeBloom, upgradeTaa);
+    }
+
+    private void InitializePostImageLayouts(bool ssao, bool bloom, bool taa)
     {
         var allocateInfo = new CommandBufferAllocateInfo
         {
@@ -126,7 +200,8 @@ public sealed unsafe partial class VulkanViewportRenderer
             };
             EnsureSuccess(_vk.BeginCommandBuffer(command, &beginInfo), "vkBeginCommandBuffer(post layout)");
             var barriers = stackalloc ImageMemoryBarrier2[5];
-            barriers[0] = new ImageMemoryBarrier2
+            var count = 0;
+            var barrier = new ImageMemoryBarrier2
             {
                 SType = StructureType.ImageMemoryBarrier2,
                 SrcStageMask = PipelineStageFlags2.TopOfPipeBit,
@@ -137,22 +212,31 @@ public sealed unsafe partial class VulkanViewportRenderer
                 NewLayout = ImageLayout.ShaderReadOnlyOptimal,
                 SrcQueueFamilyIndex = Vk.QueueFamilyIgnored,
                 DstQueueFamilyIndex = Vk.QueueFamilyIgnored,
-                Image = _ssaoImageA,
                 SubresourceRange = new ImageSubresourceRange(ImageAspectFlags.ColorBit, 0, 1, 0, 1)
             };
-            barriers[1] = barriers[0] with
+            if (ssao)
             {
-                Image = _bloomImage,
-                SubresourceRange = new ImageSubresourceRange(ImageAspectFlags.ColorBit, 0, (uint)_bloomMipCount, 0, 1)
-            };
-            // The TAA history images are sampled before they are first written.
-            barriers[2] = barriers[0] with { Image = _taaTargets.GetImage(0), SubresourceRange = new ImageSubresourceRange(ImageAspectFlags.ColorBit, 0, 1, 0, 1) };
-            barriers[3] = barriers[2] with { Image = _taaTargets.GetImage(1) };
-            barriers[4] = barriers[0] with { Image = _ssaoTargets.ImageB };
+                barriers[count++] = barrier with { Image = _ssaoImageA };
+                barriers[count++] = barrier with { Image = _ssaoTargets.ImageB };
+            }
+            if (bloom)
+            {
+                barriers[count++] = barrier with
+                {
+                    Image = _bloomImage,
+                    SubresourceRange = new ImageSubresourceRange(ImageAspectFlags.ColorBit, 0, (uint)_bloomMipCount, 0, 1)
+                };
+            }
+            // Transitioning from Undefined discards history, so only transition new TAA images.
+            if (taa)
+            {
+                barriers[count++] = barrier with { Image = _taaTargets.GetImage(0) };
+                barriers[count++] = barrier with { Image = _taaTargets.GetImage(1) };
+            }
             var dep = new DependencyInfo
             {
                 SType = StructureType.DependencyInfo,
-                ImageMemoryBarrierCount = 5,
+                ImageMemoryBarrierCount = (uint)count,
                 PImageMemoryBarriers = barriers
             };
             _vk.CmdPipelineBarrier2(command, &dep);
@@ -201,7 +285,7 @@ public sealed unsafe partial class VulkanViewportRenderer
     private void DestroyPostProcessingResources()
     {
         _computePost.DestroyDescriptorPool();
-        _cloudPass.DestroyTargets();
+        DestroyCloudTargets();
         DestroyFogPipelines();
         _hiZPyramid.DestroyTargets();
         _postPipelines.Destroy();

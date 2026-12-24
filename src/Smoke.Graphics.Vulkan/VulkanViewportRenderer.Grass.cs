@@ -6,7 +6,18 @@ namespace Smoke.Graphics.Vulkan;
 
 public sealed unsafe partial class VulkanViewportRenderer
 {
-    private readonly VulkanGrassFieldPass _grassPass;
+    private VulkanGrassFieldPass _grassPass = null!;
+
+    partial void InitializeGrass() => _grassPass = new VulkanGrassFieldPass(this, MaxFramesInFlight);
+    partial void CheckGrassActive(ref bool active) => active = _grassPass.IsActive;
+    partial void InvalidateGrassHiZ() => _grassPass.InvalidateHiZDescriptors();
+    partial void DestroyGrassPipelines() => _grassPass.DestroyPipelines();
+    partial void DestroyGrass() => _grassPass.Destroy();
+    partial void PrepareAndRecordGrassPlacement(int frameSlot, in Matrix4x4 worldToClip, Vector3 worldEye)
+    {
+        _grassPass.Prepare(_hdrFormat, _depthFormat, _msaaSamples, _shadowMap.Format, _shadowSetLayout, (uint)sizeof(SceneConstants));
+        _grassPass.RecordPlacement(_commandBuffer, frameSlot, in worldToClip, worldEye, _hiZPyramid, _renderExtent);
+    }
 
     public bool SetGrassField(GrassFieldDescription? field)
     {
@@ -60,4 +71,13 @@ public sealed unsafe partial class VulkanViewportRenderer
         _vk.CmdBindDescriptorSets(_commandBuffer, PipelineBindPoint.Graphics, _pipelineLayout, 1, 1, &scene, 0, null);
         return 1;
     }
+
+    partial void RecordGrassPass(int frameSlot, in SceneConstants constants, ref int drawCount)
+    {
+        RecordGrass(frameSlot, constants);
+        drawCount += VulkanGrassFieldPass.LodCount;
+    }
+
+    partial void RecordGrassShadowPass(int frameSlot, int cascade, in SceneConstants constants, ref int draws) =>
+        draws += RecordGrassShadow(frameSlot, cascade, constants);
 }
