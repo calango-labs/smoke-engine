@@ -1,0 +1,463 @@
+using DotRecast.Core;
+using DotRecast.Core.Numerics;
+using DotRecast.Detour;
+using System.Numerics;
+
+namespace Smoke.Navigation;
+
+/// <summary>
+/// Reusable, allocation-conscious 3D NavMesh query workspace wrapping <see cref="DtNavMeshQuery"/>
+/// with pre-allocated scratch buffers for corridors, straight paths, filters, and deterministic RNG.
+/// Intended for single-thread / per-simulation-owner usage.
+/// </summary>
+public sealed class NavMeshQuery
+{
+    private const int MaxCorridorPolys = 256;
+    private const int MaxStraightPathPoints = 256;
+
+    private readonly NavMeshWorld _world;
+    private readonly PrewarmableNavMeshQuery _query;
+    private readonly MutableQueryFilter _filter = new();
+    private readonly long[] _corridorBuffer = new long[MaxCorridorPolys];
+    private readonly DtStraightPath[] _straightPathBuffer = new DtStraightPath[MaxStraightPathPoints];
+    private readonly XorShiftRand _rand = new();
+
+    internal NavMeshQuery(NavMeshWorld world)
+    {
+        _world = world;
+        _query = new PrewarmableNavMeshQuery(world.RawNavMesh);
+    }
+
+    /// <summary>Finds the nearest walkable surface point within <paramref name="halfExtents"/> of <paramref name="position"/>.</summary>
+    public bool TryFindNearestPoint(
+        Vector3 position,
+        Vector3 halfExtents,
+        out Vector3 nearestPoint,
+        in NavMeshFilterConfig? filter = null)
+    {
+        nearestPoint = default;
+        if (_world.IsEmpty)
+            return false;
+
+        ApplyFilter(in filter);
+        var status = _query.FindNearestPoly(
+            ToRcVec(position),
+            ToRcVec(halfExtents),
+            _filter,
+            out var nearestRef,
+            out var pt,
+            out _);
+
+        if (status.Failed() || nearestRef == 0)
+            return false;
+
+        nearestPoint = ToVector3(pt);
+        return true;
+    }
+
+    /// <summary>
+    /// Computes a straight-pulled 3D waypoint path from <paramref name="start"/> to <paramref name="end"/>
+    /// into <paramref name="outWaypoints"/>, returning the number of points written.
+    /// Partial paths clamp their final point onto the closest reachable polygon.
+    /// </summary>
+    public int FindPath(
+        Vector3 start,
+        Vector3 end,
+        Span<Vector3> outWaypoints,
+        Vector3 halfExtents,
+        in NavMeshFilterConfig? filter = null) =>
+        FindPath(start, end, outWaypoints, halfExtents, out _, in filter);
+
+    /// <summary>
+    /// Computes a straight-pulled 3D waypoint path and indicates via <paramref name="isPartial"/>
+    /// whether the goal polygon could not be reached completely.
+    /// </summary>
+    public int FindPath(
+        Vector3 start,
+        Vector3 end,
+        Span<Vector3> outWaypoints,
+        Vector3 halfExtents,
+        out bool isPartial,
+        in NavMeshFilterConfig? filter = null)
+    {
+        isPartial = false;
+        if (outWaypoints.IsEmpty)
+            return 0;
+
+        var straightCount = PlanStraightPath(start, end, halfExtents, Math.Min(outWaypoints.Length, MaxStraightPathPoints),
+            out isPartial, in filter);
+        var written = Math.Min(straightCount, outWaypoints.Length);
+        for (var i = 0; i < written; i++)
+            outWaypoints[i] = ToVector3(_straightPathBuffer[i].pos);
+
+        return written;
+    }
+
+    /// <summary>
+    /// Like <see cref="TryFindNextWaypoint"/> but reports when the next leg is an off-mesh link (vault, window),
+    /// so the caller can play the crossing instead of walking to the link end.
+    /// </summary>
+    public bool TryFindNextStep(
+        Vector3 start,
+        Vector3 end,
+        Vector3 halfExtents,
+        out NavMeshStep step,
+        in NavMeshFilterConfig? filter = null)
+    {
+        step = default;
+        var count = PlanStraightPath(start, end, halfExtents, 8, out var isPartial, in filter);
+        if (count <= 0)
+            return false;
+
+        var last = ToVector3(_straightPathBuffer[count - 1].pos);
+        if (isPartial)
+        {
+            var dx = last.X - start.X;
+            var dz = last.Z - start.Z;
+            if (dx * dx + dz * dz < 0.35f * 0.35f)
+                return false;
+        }
+
+        // Standing on the link start, Detour merges the link point into the start vertex and drops its flag,
+        // so the corridor itself is the reliable record of an upcoming off-mesh crossing.
+        var hasFlaggedLink = false;
+        for (var i = 0; i < count; i++)
+            hasFlaggedLink |= (_straightPathBuffer[i].flags & DtStraightPathFlags.DT_STRAIGHTPATH_OFFMESH_CONNECTION) != 0;
+        if (!hasFlaggedLink && TryGetCorridorLink(out var corridorLinkStart, out var corridorLinkEnd) &&
+            Vector2.DistanceSquared(new Vector2(start.X, start.Z), new Vector2(corridorLinkStart.X, corridorLinkStart.Z)) < 0.5f * 0.5f)
+        {
+            step = new NavMeshStep(corridorLinkStart, true, corridorLinkEnd);
+            return true;
+        }
+
+        for (var i = 0; i < count; i++)
+        {
+            var candidate = ToVector3(_straightPathBuffer[i].pos);
+            if ((_straightPathBuffer[i].flags & DtStraightPathFlags.DT_STRAIGHTPATH_OFFMESH_CONNECTION) != 0 && i + 1 < count)
+            {
+                step = new NavMeshStep(candidate, true, ToVector3(_straightPathBuffer[i + 1].pos));
+                return true;
+            }
+
+            var ex = candidate.X - start.X;
+            var ez = candidate.Z - start.Z;
+            if (ex * ex + ez * ez > 0.25f * 0.25f || i == count - 1)
+            {
+                step = new NavMeshStep(candidate, false, candidate);
+                return true;
+            }
+        }
+
+        step = new NavMeshStep(last, false, last);
+        return true;
+    }
+
+    private int _corridorCount;
+
+    /// <summary>First off-mesh connection polygon of the last planned corridor, oriented in travel direction.</summary>
+    private bool TryGetCorridorLink(out Vector3 linkStart, out Vector3 linkEnd)
+    {
+        linkStart = linkEnd = default;
+        var navMesh = _world.RawNavMesh;
+        for (var i = 1; i < _corridorCount; i++)
+        {
+            if (navMesh.GetTileAndPolyByRef(_corridorBuffer[i], out _, out var poly).Failed() ||
+                poly.GetPolyType() != DtPolyTypes.DT_POLYTYPE_OFFMESH_CONNECTION)
+                continue;
+
+            var from = RcVec3f.Zero;
+            var to = RcVec3f.Zero;
+            if (navMesh.GetOffMeshConnectionPolyEndPoints(_corridorBuffer[i - 1], _corridorBuffer[i], ref from, ref to).Failed())
+                continue;
+
+            linkStart = ToVector3(from);
+            linkEnd = ToVector3(to);
+            return true;
+        }
+
+        return false;
+    }
+
+    private int PlanStraightPath(
+        Vector3 start,
+        Vector3 end,
+        Vector3 halfExtents,
+        int maxStraight,
+        out bool isPartial,
+        in NavMeshFilterConfig? filter)
+    {
+        isPartial = false;
+        if (_world.IsEmpty)
+            return 0;
+
+        ApplyFilter(in filter);
+        var extents = ToRcVec(halfExtents);
+        if (_query.FindNearestPoly(ToRcVec(start), extents, _filter, out var startRef, out var startPt, out _).Failed() || startRef == 0)
+            return 0;
+        if (_query.FindNearestPoly(ToRcVec(end), extents, _filter, out var endRef, out var endPt, out _).Failed() || endRef == 0)
+            return 0;
+
+        var pathStatus = _query.FindPath(startRef, endRef, startPt, endPt, _filter, _corridorBuffer, out var corridorCount, MaxCorridorPolys);
+        _corridorCount = pathStatus.Failed() ? 0 : corridorCount;
+        if (pathStatus.Failed() || corridorCount <= 0)
+            return 0;
+
+        var actualEnd = endPt;
+        isPartial = pathStatus.IsPartial() || _corridorBuffer[corridorCount - 1] != endRef;
+        if (isPartial)
+            _ = _query.ClosestPointOnPoly(_corridorBuffer[corridorCount - 1], endPt, out actualEnd, out _);
+
+        var straightStatus = _query.FindStraightPath(
+            startPt,
+            actualEnd,
+            _corridorBuffer,
+            corridorCount,
+            _straightPathBuffer,
+            out var straightCount,
+            maxStraight,
+            options: 0);
+
+        return straightStatus.Failed() || straightCount <= 0 ? 0 : straightCount;
+    }
+
+    /// <summary>
+    /// Resolves the next steering target along the NavMesh path from <paramref name="start"/> toward <paramref name="end"/>.
+    /// </summary>
+    public bool TryFindNextWaypoint(
+        Vector3 start,
+        Vector3 end,
+        Vector3 halfExtents,
+        out Vector3 nextWaypoint,
+        in NavMeshFilterConfig? filter = null)
+    {
+        nextWaypoint = default;
+        Span<Vector3> scratch = stackalloc Vector3[8];
+        var count = FindPath(start, end, scratch, halfExtents, out var isPartial, in filter);
+        if (count <= 0)
+            return false;
+
+        var clampedEnd = scratch[count - 1];
+        if (isPartial)
+        {
+            var dx = clampedEnd.X - start.X;
+            var dz = clampedEnd.Z - start.Z;
+            if (dx * dx + dz * dz < 0.35f * 0.35f)
+                return false;
+        }
+
+        for (var i = 0; i < count; i++)
+        {
+            var candidate = scratch[i];
+            var dx = candidate.X - start.X;
+            var dz = candidate.Z - start.Z;
+            if (dx * dx + dz * dz > 0.25f * 0.25f || i == count - 1)
+            {
+                nextWaypoint = candidate;
+                return true;
+            }
+        }
+
+        nextWaypoint = clampedEnd;
+        return true;
+    }
+
+    /// <summary>
+    /// Casts a navigation ray along walkable polygons from <paramref name="start"/> to <paramref name="end"/>.
+    /// Returns <see langword="true"/> when the ray hits a NavMesh wall/boundary before reaching <paramref name="end"/>.
+    /// </summary>
+    public bool TryRaycast(
+        Vector3 start,
+        Vector3 end,
+        Vector3 halfExtents,
+        out float hitFraction,
+        out Vector3 hitNormal,
+        in NavMeshFilterConfig? filter = null)
+    {
+        hitFraction = 1f;
+        hitNormal = Vector3.Zero;
+        if (_world.IsEmpty)
+            return false;
+
+        ApplyFilter(in filter);
+        if (_query.FindNearestPoly(ToRcVec(start), ToRcVec(halfExtents), _filter, out var startRef, out var startPt, out _).Failed() || startRef == 0)
+            return false;
+
+        var status = _query.Raycast(
+            startRef,
+            startPt,
+            ToRcVec(end),
+            _filter,
+            out var t,
+            out var rcNormal,
+            _corridorBuffer,
+            out _,
+            MaxCorridorPolys);
+
+        if (status.Failed() || t > 1f)
+            return false;
+
+        hitFraction = Math.Clamp(t, 0f, 1f);
+        hitNormal = ToVector3(rcNormal);
+        return true;
+    }
+
+    /// <summary>Finds a deterministic reachable point within <paramref name="radius"/> around <paramref name="center"/>.</summary>
+    public bool TryFindRandomPointAroundCircle(
+        Vector3 center,
+        float radius,
+        Vector3 halfExtents,
+        ref uint rngState,
+        out Vector3 point,
+        in NavMeshFilterConfig? filter = null)
+    {
+        point = default;
+        if (_world.IsEmpty || radius < 0f)
+            return false;
+
+        ApplyFilter(in filter);
+        if (_query.FindNearestPoly(ToRcVec(center), ToRcVec(halfExtents), _filter, out var centerRef, out var centerPt, out _).Failed() || centerRef == 0)
+            return false;
+
+        _rand.State = rngState == 0 ? 0x9E3779B9u : rngState;
+        var status = _query.FindRandomPointWithinCircle(centerRef, centerPt, radius, _filter, _rand, out var randomRef, out var randomPt);
+        rngState = _rand.State;
+
+        if (status.Failed() || randomRef == 0)
+            return false;
+
+        point = ToVector3(randomPt);
+        return true;
+    }
+
+    /// <summary>
+    /// Grows the search workspace to its final size before gameplay. DotRecast's node pool and open list have no
+    /// fixed capacity: they keep their storage across searches and allocate whenever a search needs more nodes than
+    /// any earlier one, so the first long route allocates mid-game (~44-170 KB on the Serrano patch) and
+    /// later record searches allocate again. A search holds at most one node per polygon and entry side
+    /// (<see cref="DtDetour.DT_MAX_STATES_PER_NODE"/>), and each node enters the open list at most once, so this
+    /// creates exactly that many nodes and reserves the open list for them. Dynamic obstacles rebuild tiles and can
+    /// split polygons, so call it again once a tile-cache update completes: an unchanged or smaller NavMesh costs a
+    /// walk over its polygons and allocates nothing. Returns the node capacity now reserved.
+    /// </summary>
+    public int Prewarm()
+    {
+        if (_world.IsEmpty)
+            return 0;
+
+        var nodes = _query.ReserveNodes(_world.RawNavMesh);
+        _query.ReserveOpenList(nodes);
+        return nodes;
+    }
+
+    private void ApplyFilter(in NavMeshFilterConfig? filter) =>
+        _filter.Apply(filter ?? NavMeshFilterConfig.AvoidHazards);
+
+    private static RcVec3f ToRcVec(Vector3 v) => new(v.X, v.Y, v.Z);
+    private static Vector3 ToVector3(RcVec3f v) => new(v.X, v.Y, v.Z);
+
+    /// <summary>
+    /// Exposes DotRecast's protected node pool and open list so <see cref="Prewarm"/> can size them without
+    /// reflection, which keeps the query trimming- and Native AOT-safe.
+    /// </summary>
+    private sealed class PrewarmableNavMeshQuery(DtNavMesh nav) : DtNavMeshQuery(nav)
+    {
+        private int _reservedOpenList;
+
+        /// <summary>
+        /// Creates a pool node for every polygon and entry state, then clears the pool. Cleared pools keep their
+        /// nodes, so later searches reuse them. Returns the node count, the most any single search can hold.
+        /// </summary>
+        public int ReserveNodes(DtNavMesh mesh)
+        {
+            m_nodePool.Clear();
+            for (var t = 0; t < mesh.GetMaxTiles(); t++)
+            {
+                var tile = mesh.GetTile(t);
+                if (tile?.data?.header is null)
+                    continue;
+
+                var refBase = mesh.GetPolyRefBase(tile);
+                for (var p = 0; p < tile.data.header.polyCount; p++)
+                {
+                    for (var state = 0; state < DtDetour.DT_MAX_STATES_PER_NODE; state++)
+                        m_nodePool.GetNode(refBase | (long)p, state);
+                }
+            }
+
+            var count = m_nodePool.GetNodeCount();
+            m_nodePool.Clear();
+            return count;
+        }
+
+        /// <summary>Grows the open list to hold <paramref name="capacity"/> nodes; a smaller request is a no-op.</summary>
+        public void ReserveOpenList(int capacity)
+        {
+            if (capacity <= _reservedOpenList)
+                return;
+
+            // Modify uses the queue's equality lookup, which can allocate on its first use even with spare capacity.
+            var placeholder = new DtNode(0);
+            m_openList.Clear();
+            m_openList.Push(placeholder);
+            m_openList.Modify(placeholder);
+            for (var i = 1; i < capacity; i++)
+                m_openList.Push(placeholder);
+            m_openList.Clear();
+            _reservedOpenList = capacity;
+        }
+    }
+
+    private sealed class MutableQueryFilter : IDtQueryFilter
+    {
+        private readonly float[] _areaCosts = new float[DtDetour.DT_MAX_AREAS];
+        private int _includeFlags;
+        private int _excludeFlags;
+
+        public MutableQueryFilter()
+        {
+            Array.Fill(_areaCosts, 1.0f);
+            Apply(NavMeshFilterConfig.AvoidHazards);
+        }
+
+        public void Apply(in NavMeshFilterConfig config)
+        {
+            _includeFlags = (int)config.IncludeFlags;
+            _excludeFlags = (int)config.ExcludeFlags;
+            _areaCosts[(int)NavMeshArea.Walkable] = 1.0f;
+            _areaCosts[(int)NavMeshArea.Road] = config.RoadCost;
+            _areaCosts[(int)NavMeshArea.Grass] = config.GrassCost;
+            _areaCosts[(int)NavMeshArea.Hazard] = config.HazardCost;
+            _areaCosts[(int)NavMeshArea.Door] = config.DoorCost;
+            _areaCosts[(int)NavMeshArea.JumpLink] = config.JumpCost;
+        }
+
+        public bool PassFilter(long refs, DtMeshTile tile, DtPoly poly) =>
+            (poly.flags & _includeFlags) != 0 && (poly.flags & _excludeFlags) == 0;
+
+        public float GetCost(
+            RcVec3f pa, RcVec3f pb,
+            long prevRef, DtMeshTile prevTile, DtPoly prevPoly,
+            long curRef, DtMeshTile curTile, DtPoly curPoly,
+            long nextRef, DtMeshTile nextTile, DtPoly nextPoly) =>
+            RcVec3f.Distance(pa, pb) * _areaCosts[curPoly.GetArea()];
+    }
+
+    private sealed class XorShiftRand : IRcRand
+    {
+        public uint State;
+
+        public float Next() => (NextInt32() & 0x00FFFFFF) / (float)0x01000000;
+
+        public double NextDouble() => (NextInt32() & 0x00FFFFFF) / (double)0x01000000;
+
+        public int NextInt32()
+        {
+            var x = State == 0 ? 0x6D2B79F5u : State;
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            State = x;
+            return (int)(x & 0x7FFFFFFFu);
+        }
+    }
+}

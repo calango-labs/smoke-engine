@@ -1,0 +1,201 @@
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D currentTex;
+layout(set = 0, binding = 1) uniform sampler2D historyTex;
+layout(set = 0, binding = 2) uniform sampler2D depthTex;
+layout(rgba16f, set = 0, binding = 3) uniform writeonly image2D dstHistory;
+
+// R: metres along the view ray to the first cloud, 0 where there is none. Sampled at the scene UV scale.
+layout(set = 0, binding = 5) uniform sampler2D cloudDistance;
+
+layout(std430, set = 0, binding = 4) readonly buffer MotionTransforms {
+    mat4 previousFromCurrent[];
+};
+layout(push_constant) uniform TaaComputeConstants {
+    vec4 eye;
+    vec4 center;
+    vec4 prevEye;
+    vec4 prevCenter;
+    vec4 projection;
+    vec4 historyFocalAndTexel;
+    vec4 uvScales;
+    vec4 dstBounds; // xy: active viewport extent in pixels, z: rigid motion transforms, w: 1 when HDR alpha holds motion codes (single sample) + 2 when cloudDistance is current
+} pc;
+
+float luma(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+vec3 compress(vec3 c) {
+    return c / (1.0 + luma(c));
+}
+
+vec3 expand(vec3 c) {
+    return c / max(1.0 - luma(c), 1e-4);
+}
+
+vec2 clampSubRect(vec2 viewportUv, vec2 scale, vec2 texelSize) {
+    vec2 halfTexel = texelSize * 0.5;
+    return clamp(viewportUv * scale, halfTexel, scale - halfTexel);
+}
+
+vec3 sampleHistory(vec2 prevViewportUv, vec2 historyTexelSize, vec2 prevScale) {
+    vec2 minUv = historyTexelSize * 0.5;
+    vec2 maxUv = max(minUv, prevScale - historyTexelSize * 0.5);
+    vec2 size = 1.0 / historyTexelSize;
+    vec2 samplePos = prevViewportUv * prevScale * size;
+    vec2 texPos1 = floor(samplePos - 0.5) + 0.5;
+    vec2 f = samplePos - texPos1;
+    vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    vec2 w3 = f * f * (-0.5 + 0.5 * f);
+    vec2 w12 = w1 + w2;
+    vec2 tc12 = clamp((texPos1 + w2 / w12) * historyTexelSize, minUv, maxUv);
+    vec2 tc0 = clamp((texPos1 - 1.0) * historyTexelSize, minUv, maxUv);
+    vec2 tc3 = clamp((texPos1 + 2.0) * historyTexelSize, minUv, maxUv);
+    float wA = w12.x * w0.y;
+    float wB = w0.x * w12.y;
+    float wC = w12.x * w12.y;
+    float wD = w3.x * w12.y;
+    float wE = w12.x * w3.y;
+    vec3 result = textureLod(historyTex, vec2(tc12.x, tc0.y), 0.0).rgb * wA
+        + textureLod(historyTex, vec2(tc0.x, tc12.y), 0.0).rgb * wB
+        + textureLod(historyTex, tc12, 0.0).rgb * wC
+        + textureLod(historyTex, vec2(tc3.x, tc12.y), 0.0).rgb * wD
+        + textureLod(historyTex, vec2(tc12.x, tc3.y), 0.0).rgb * wE;
+    return max(result / (wA + wB + wC + wD + wE), vec3(0.0));
+}
+
+void basis(vec3 eye, out vec3 forward, out vec3 right, out vec3 up) {
+    forward = normalize(-eye);
+    right = normalize(cross(forward, vec3(0.0, 1.0, 0.0)));
+    up = cross(right, forward);
+}
+
+// One compressed 8x8 workgroup plus its one-pixel neighbourhood.
+shared vec4 tile[100];
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 dstSize = ivec2(pc.dstBounds.xy);
+    // All lanes, including the padding at the viewport edge, must reach the barrier.
+    for (uint i = gl_LocalInvocationIndex; i < 100; i += 64) {
+        ivec2 p = ivec2(gl_WorkGroupID.xy) * 8 + ivec2(i % 10, i / 10) - 1;
+        vec4 sampleColor = texelFetch(currentTex, clamp(p, ivec2(0), dstSize - 1), 0);
+        tile[i] = vec4(compress(sampleColor.rgb), sampleColor.a);
+    }
+    barrier();
+    if (gid.x >= dstSize.x || gid.y >= dstSize.y)
+        return;
+
+    vec2 uv = (vec2(gid) + 0.5) / pc.dstBounds.xy;
+    vec2 prevScale = pc.uvScales.zw;
+    int center = int(gl_LocalInvocationID.y * 10 + gl_LocalInvocationID.x) + 11;
+    vec3 current = tile[center].rgb;
+    float zNdc = texelFetch(depthTex, gid, 0).r;
+    float depth = zNdc >= 0.99999 ? 60000.0 : pc.projection.w / min(zNdc - pc.projection.z, -1e-7);
+    if (pc.center.w < 0.5) {
+        imageStore(dstHistory, gid, vec4(expand(current), depth));
+        return;
+    }
+
+    vec3 m1 = vec3(0.0);
+    vec3 m2 = vec3(0.0);
+    for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+            vec3 c = tile[center + y * 10 + x].rgb;
+            m1 += c;
+            m2 += c * c;
+        }
+    }
+    m1 /= 9.0;
+    vec3 sigma = sqrt(max(m2 / 9.0 - m1 * m1, vec3(0.0)));
+    // A thin feature can lie outside one sigma. Clipping matching history toward
+    // the opposite surface would introduce a halo even at zero motion.
+    vec3 low = min(current, m1 - sigma);
+    vec3 high = max(current, m1 + sigma);
+
+    vec2 ndc = uv * 2.0 - 1.0;
+    vec3 forward, right, up;
+    basis(pc.eye.xyz, forward, right, up);
+    bool isSky = depth >= 60000.0;
+    float reprojectDepth = min(depth, 20000.0);
+    vec3 viewRay = right * (ndc.x / pc.projection.x) + up * (-ndc.y / pc.projection.y) + forward;
+    // Clouds over the sky are kilometres away, not infinitely far, and show parallax when the camera travels. Clouds in front of
+    // geometry keep its motion: trusting their history there measured worse.
+    float metres = isSky && pc.dstBounds.w > 1.5 ? textureLod(cloudDistance, uv * pc.uvScales.xy, 0.0).r : 0.0;
+    bool cloud = metres > 0.0;
+    if (cloud)
+        reprojectDepth = metres * pc.eye.w / length(viewRay);
+    vec3 sceneRelative = viewRay * reprojectDepth;
+    vec3 world = (pc.eye.xyz + sceneRelative) / pc.eye.w + pc.center.xyz;
+
+    // HDR alpha is one for static geometry. MSAA resolves cannot preserve discrete IDs or packed deformations.
+    if (!isSky && (int(pc.dstBounds.w + 0.5) & 1) != 0 && tile[center].a < 0.0) {
+        uint code = (packHalf2x16(vec2(tile[center].a, 0.0)) & 0xffffu) - 0x8400u;
+        if (code >= 31u * 31u * 31u) {
+            imageStore(dstHistory, gid, vec4(expand(current), depth));
+            return;
+        }
+        vec3 q = vec3(code % 31u, (code / 31u) % 31u, code / 961u) - 15.0;
+        world += q * abs(q) * (depth / (4096.0 * pc.eye.w));
+    } else if (!isSky && pc.dstBounds.z > 0.0) {
+        int id = int(tile[center].a) - 1;
+        if (id > 0 && id <= int(pc.dstBounds.z)) {
+            vec4 previousWorld = previousFromCurrent[id - 1] * vec4(world, 1.0);
+            if (previousWorld.w == 0.0) {
+                imageStore(dstHistory, gid, vec4(expand(current), depth));
+                return;
+            }
+            world = previousWorld.xyz;
+        }
+    }
+    vec3 prevForward, prevRight, prevUp;
+    basis(pc.prevEye.xyz, prevForward, prevRight, prevUp);
+    // A sky ray rotates with the camera but has no translation parallax.
+    vec3 prevRelative = isSky && !cloud ? sceneRelative : (world - pc.prevCenter.xyz) * pc.prevEye.w - pc.prevEye.xyz;
+    float prevDepth = dot(prevRelative, prevForward);
+    vec2 prevNdc = vec2(dot(prevRelative, prevRight), -dot(prevRelative, prevUp))
+        * pc.historyFocalAndTexel.xy / max(prevDepth, 1e-5);
+    vec2 prevUv = prevNdc * 0.5 + 0.5;
+
+    if (prevDepth <= 0.0 || any(lessThan(prevUv, vec2(0.0))) || any(greaterThan(prevUv, vec2(1.0)))) {
+        imageStore(dstHistory, gid, vec4(expand(current), depth));
+        return;
+    }
+
+    ivec2 historySize = textureSize(historyTex, 0);
+    ivec2 maxPrevTexel = clamp(ivec2(floor(vec2(historySize) * prevScale + 0.5)) - 1, ivec2(0), historySize - 1);
+    ivec2 prevTexel = clamp(ivec2(prevUv * prevScale * vec2(historySize)), ivec2(0), maxPrevTexel);
+    float storedDepth = texelFetch(historyTex, prevTexel, 0).a;
+    float mismatch = abs(storedDepth - prevDepth) / max(min(storedDepth, prevDepth), 0.05);
+    // Reject newly exposed sky and geometry before temporal accumulation.
+    bool previousSky = storedDepth >= 60000.0;
+    float trust = isSky != previousSky ? 0.0 : (isSky ? 1.0 : 1.0 - smoothstep(0.03, 0.10, mismatch));
+    // Reprojection gives combined motion in active viewport pixels, independent of texture padding.
+    vec2 motionPixels = (prevUv - uv) * pc.dstBounds.xy;
+#ifdef MOTION_READBACK
+    {
+        imageStore(dstHistory, gid, vec4(max(motionPixels.x, 0.0), max(-motionPixels.x, 0.0), abs(motionPixels.y), depth) / vec4(100,100,100,1));
+        return;
+    }
+#endif
+    trust *= 1.0 - 0.35 * smoothstep(2.0, 24.0, length(motionPixels));
+
+    vec2 historyTexelSize = 1.0 / vec2(historySize);
+    vec3 previous = compress(sampleHistory(prevUv, historyTexelSize, prevScale));
+    // Nearby surfaces can pass the broad depth test. Tighten it only when
+    // compressed HDR color also disagrees, preserving feedback on slopes and
+    // coplanar subpixel edges. Sky depth is a sentinel, not a distance.
+    vec3 delta = abs(previous - current);
+    float contrast = max(max(delta.r, delta.g), delta.b);
+    if (!isSky)
+        trust *= 1.0 - smoothstep(0.005, 0.018, mismatch) * smoothstep(0.08, 0.30, contrast);
+    vec3 history = clamp(previous, low, high);
+    vec3 result = mix(current, history, pc.prevCenter.w * trust);
+    result = max(result + (result - m1) * 0.15 * trust, vec3(0.0));
+    imageStore(dstHistory, gid, vec4(expand(min(result, vec3(0.999))), depth));
+}

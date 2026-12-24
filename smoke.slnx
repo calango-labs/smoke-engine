@@ -1,8 +1,29 @@
 <Solution>
+  <Project Path="samples/BeaconRun/BeaconRun.csproj" />
   <Project Path="samples/BufferedDash/BufferedDash.csproj" />
+  <Project Path="src/Smoke.Animation/Smoke.Animation.csproj" />
+  <Project Path="src/Smoke.Assets/Smoke.Assets.csproj" />
+  <Project Path="src/Smoke.Audio/Smoke.Audio.csproj" />
   <Project Path="src/Smoke.Core/Smoke.Core.csproj" />
   <Project Path="src/Smoke.Diagnostics/Smoke.Diagnostics.csproj" />
   <Project Path="src/Smoke.Extensions/Smoke.Extensions.csproj" />
-  <Project Path="src/Smoke.Mathematics/Smoke.Mathematics.csproj" />
   <Project Path="src/Smoke.GameFramework/Smoke.GameFramework.csproj" />
+  <Project Path="src/Smoke.Graphics.Abstractions/Smoke.Graphics.Abstractions.csproj" />
+  <Project Path="src/Smoke.Graphics.Vulkan/Smoke.Graphics.Vulkan.csproj" />
+  <Project Path="src/Smoke.Mathematics/Smoke.Mathematics.csproj" />
+  <Project Path="src/Smoke.Navigation/Smoke.Navigation.csproj" />
+  <Project Path="src/Smoke.Physics/Smoke.Physics.csproj" />
+  <Project Path="src/Smoke.Platform/Smoke.Platform.csproj" />
+  <Project Path="src/Smoke.Platform.Sdl/Smoke.Platform.Sdl.csproj" />
+  <Project Path="src/Smoke.Platform.Windows/Smoke.Platform.Windows.csproj" />
+  <Project Path="src/Smoke.Runtime/Smoke.Runtime.csproj" />
+  <Project Path="tests/Integration/Smoke.Audio.Tests/Smoke.Audio.Tests.csproj" />
+  <Project Path="tests/Integration/Smoke.Mathematics.Tests/Smoke.Mathematics.Tests.csproj" />
+  <Project Path="tests/Integration/Smoke.Navigation.Tests/Smoke.Navigation.Tests.csproj" />
+  <Project Path="tests/Integration/Smoke.Physics.Tests/Smoke.Physics.Tests.csproj" />
+  <Project Path="tests/Integration/Smoke.Platform.Tests/Smoke.Platform.Tests.csproj" />
+  <Project Path="tools/Smoke.Audio.Aot/Smoke.Audio.Aot.csproj" />
+  <Project Path="tools/Smoke.Physics.Aot/Smoke.Physics.Aot.csproj" />
+  <Project Path="tools/Smoke.Platform.Aot/Smoke.Platform.Aot.csproj" />
+  <Project Path="tools/Smoke.ShaderTool/Smoke.ShaderTool.csproj" />
 </Solution>

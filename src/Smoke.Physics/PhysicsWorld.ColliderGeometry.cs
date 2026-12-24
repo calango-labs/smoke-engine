@@ -1,0 +1,96 @@
+using BepuPhysics;
+using BepuPhysics.Collidables;
+using BepuUtilities;
+using System.Numerics;
+
+namespace Smoke.Physics;
+
+/// <summary>Receives live collision geometry on the physics thread. Callbacks must leave the world unchanged.</summary>
+public interface IColliderGeometryVisitor
+{
+    void Box(Vector3 center, Quaternion orientation, Vector3 halfSize, bool isStatic, bool isTrigger);
+    void Capsule(Vector3 center, Quaternion orientation, float radius, float halfLength, bool isCharacter);
+    void Sphere(Vector3 center, float radius);
+    void TerrainTriangle(Vector3 a, Vector3 b, Vector3 c);
+}
+
+public sealed partial class PhysicsWorld
+{
+    /// <summary>Visits rigid colliders and character contact proxies from their current simulation poses.</summary>
+    public void VisitColliderGeometry(IColliderGeometryVisitor visitor, Vector3 observer, float rigidRange, float terrainRange)
+    {
+        ArgumentNullException.ThrowIfNull(visitor);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var rigidMin = observer - new Vector3(rigidRange);
+        var rigidMax = observer + new Vector3(rigidRange);
+
+        foreach (var handle in _statics.Keys)
+        {
+            var item = _simulation.Statics.GetStaticReference(handle);
+            if (item.Shape.Type != Mesh.Id && Intersects(item.BoundingBox, rigidMin, rigidMax))
+                VisitPrimitive(visitor, item.Shape, item.Pose, isStatic: true, isCharacter: false,
+                    isTrigger: (GetFilter(new CollidableReference(handle)).Layer & CollisionLayer.Trigger) != 0);
+        }
+
+        foreach (var handle in _bodyIds.Keys)
+            VisitBody(handle, isCharacter: false);
+        foreach (var handle in _characterContacts.Keys)
+            VisitBody(handle, isCharacter: true);
+
+        // Heightmap meshes are stored in world space at the identity pose.
+        var terrainMin = observer - new Vector3(terrainRange);
+        var terrainMax = observer + new Vector3(terrainRange);
+        foreach (var handle in _statics.Keys)
+        {
+            var item = _simulation.Statics.GetStaticReference(handle);
+            if (item.Shape.Type != Mesh.Id || !Intersects(item.BoundingBox, terrainMin, terrainMax))
+                continue;
+            ref var mesh = ref _simulation.Shapes.GetShape<Mesh>(item.Shape.Index);
+            var triangles = new TerrainTriangleVisitor(mesh, visitor);
+            mesh.Tree.GetOverlaps(terrainMin, terrainMax, _pool, ref triangles);
+        }
+
+        void VisitBody(BodyHandle handle, bool isCharacter)
+        {
+            var item = _simulation.Bodies.GetBodyReference(handle);
+            if (Intersects(item.BoundingBox, rigidMin, rigidMax))
+                VisitPrimitive(visitor, item.Collidable.Shape, item.Pose, isStatic: false, isCharacter);
+        }
+    }
+
+    private void VisitPrimitive(IColliderGeometryVisitor visitor, TypedIndex index, in RigidPose pose,
+        bool isStatic, bool isCharacter, bool isTrigger = false)
+    {
+        if (index.Type == Box.Id)
+        {
+            ref var box = ref _simulation.Shapes.GetShape<Box>(index.Index);
+            visitor.Box(pose.Position, pose.Orientation, new Vector3(box.HalfWidth, box.HalfHeight, box.HalfLength),
+                isStatic, isTrigger);
+        }
+        else if (index.Type == Capsule.Id)
+        {
+            ref var capsule = ref _simulation.Shapes.GetShape<Capsule>(index.Index);
+            visitor.Capsule(pose.Position, pose.Orientation, capsule.Radius, capsule.HalfLength, isCharacter);
+        }
+        else if (index.Type == Sphere.Id)
+        {
+            ref var sphere = ref _simulation.Shapes.GetShape<Sphere>(index.Index);
+            visitor.Sphere(pose.Position, sphere.Radius);
+        }
+    }
+
+    private static bool Intersects(in BoundingBox bounds, Vector3 min, Vector3 max) =>
+        bounds.Min.X <= max.X && bounds.Max.X >= min.X &&
+        bounds.Min.Y <= max.Y && bounds.Max.Y >= min.Y &&
+        bounds.Min.Z <= max.Z && bounds.Max.Z >= min.Z;
+
+    private struct TerrainTriangleVisitor(Mesh mesh, IColliderGeometryVisitor visitor) : IBreakableForEach<int>
+    {
+        public readonly bool LoopBody(int index)
+        {
+            ref var triangle = ref mesh.Triangles[index];
+            visitor.TerrainTriangle(triangle.A, triangle.B, triangle.C);
+            return true;
+        }
+    }
+}

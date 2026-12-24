@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsAotCompatible>true</IsAotCompatible>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Smoke.Core/Smoke.Core.csproj" />
+    <ProjectReference Include="../Smoke.Mathematics/Smoke.Mathematics.csproj" />
+  </ItemGroup>
+</Project>

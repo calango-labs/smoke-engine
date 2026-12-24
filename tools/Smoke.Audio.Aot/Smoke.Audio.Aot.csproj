@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <PublishAot>true</PublishAot>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../tests/Integration/Smoke.Audio.Tests/AudioCases.cs" Link="AudioCases.cs" />
+    <ProjectReference Include="../../src/Smoke.Audio/Smoke.Audio.csproj" />
+    <ProjectReference Include="../../src/Smoke.Core/Smoke.Core.csproj" />
+    <ProjectReference Include="../../src/Smoke.Diagnostics/Smoke.Diagnostics.csproj" />
+    <ProjectReference Include="../../src/Smoke.Mathematics/Smoke.Mathematics.csproj" />
+  </ItemGroup>
+</Project>

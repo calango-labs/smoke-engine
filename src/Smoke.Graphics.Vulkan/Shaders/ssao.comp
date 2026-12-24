@@ -1,0 +1,213 @@
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D sceneDepth;
+layout(rgba8, set = 0, binding = 1) uniform writeonly image2D outAoImg;
+layout(set = 0, binding = 2) uniform sampler2D hdrColor;
+layout(rgba16f, set = 0, binding = 3) uniform writeonly image2D outSsilImg;
+
+layout(push_constant) uniform SsaoComputeConstants {
+    // x: focal/aspect, y: focal, z: far/(far-near), w: -near*far/(far-near)
+    vec4 projection;
+    // x: radiusScene, y: bias, z: strength, w: farPlane
+    vec4 aoParams;
+    // xy: 1/activeHalfExtent, zw: 1/activeRenderExtent
+    vec4 invExtent;
+    // xyz: sun dir in view space, w: contact shadow length in scene units (0 = off)
+    vec4 contact;
+    // xy: scene UV scale (active / max), zw: active render extent in pixels.
+    vec4 uvBounds;
+    // xy: active half extent in pixels, zw: unused
+    vec4 dstBounds;
+} pc;
+
+shared vec3 tileData[8][8]; // x: ao, y: contactLit, z: viewZ
+shared vec3 ssilTile[8][8]; // rgb: half-res indirect bounce radiance (SSIL)
+
+float interleavedGradientNoise(vec2 screenPos) {
+    vec3 magic = vec3(0.06711056, 0.00583715, 52.9829189);
+    return fract(magic.z * fract(dot(screenPos, magic.xy)));
+}
+
+vec2 projectToUv(vec3 viewPos) {
+    vec2 ndc = vec2(viewPos.x * pc.projection.x, -viewPos.y * pc.projection.y) / max(viewPos.z, 1e-4);
+    return ndc * 0.5 + 0.5;
+}
+
+vec3 reconstructViewPos(vec2 sampleUv, float rawDepth) {
+    float viewZ = pc.projection.w / (rawDepth - pc.projection.z);
+    vec2 ndc = sampleUv * 2.0 - 1.0;
+    return vec3(ndc.x * viewZ / pc.projection.x, -ndc.y * viewZ / pc.projection.y, viewZ);
+}
+
+ivec2 depthTexel(vec2 sampleUv, vec2 activeDepthSize, ivec2 maxDepthTexel) {
+    return clamp(ivec2(sampleUv * activeDepthSize), ivec2(0), maxDepthTexel);
+}
+
+vec2 texelUv(ivec2 texel, vec2 activeDepthSize) {
+    return (vec2(texel) + 0.5) / activeDepthSize;
+}
+
+vec3 viewPosAt(ivec2 texel, vec2 activeDepthSize, out float rawDepth) {
+    rawDepth = texelFetch(sceneDepth, texel, 0).r;
+    return reconstructViewPos(texelUv(texel, activeDepthSize), rawDepth);
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 lid = ivec2(gl_LocalInvocationID.xy);
+    ivec2 halfSize = ivec2(pc.dstBounds.xy);
+    bool inBounds = gid.x < halfSize.x && gid.y < halfSize.y;
+
+    float ao = 1.0;
+    float lit = 1.0;
+    float centerDepth = 60000.0;
+    vec3 bounce = vec3(0.0);
+
+    if (inBounds) {
+        ivec2 depthSize = textureSize(sceneDepth, 0);
+        vec2 activeDepthSize = max(pc.uvBounds.zw, vec2(1.0));
+        ivec2 maxDepthTexel = clamp(ivec2(activeDepthSize + 0.5) - 1, ivec2(0), depthSize - 1);
+        ivec2 tC = min(gid * 2, maxDepthTexel);
+        float dC;
+        vec3 pos = viewPosAt(tC, activeDepthSize, dC);
+        if (dC < 0.99999) {
+            centerDepth = pos.z;
+            float dL, dR, dT, dB;
+            vec3 pL = viewPosAt(max(tC - ivec2(1, 0), ivec2(0)), activeDepthSize, dL);
+            vec3 pR = viewPosAt(min(tC + ivec2(1, 0), maxDepthTexel), activeDepthSize, dR);
+            vec3 pT = viewPosAt(max(tC - ivec2(0, 1), ivec2(0)), activeDepthSize, dT);
+            vec3 pB = viewPosAt(min(tC + ivec2(0, 1), maxDepthTexel), activeDepthSize, dB);
+
+            vec3 dH = abs(dR - dC) < abs(dC - dL) ? pR - pos : pos - pL;
+            vec3 dV = abs(dT - dC) < abs(dC - dB) ? pT - pos : pos - pB;
+            vec3 crossN = cross(dV, dH);
+            float crossLen = length(crossN);
+            vec3 normal = crossLen > 1e-6 ? crossN / crossLen : vec3(0.0, 0.0, -1.0);
+            if (dot(normal, pos) > 0.0)
+                normal = -normal;
+
+            // Detect sub-pixel / thin foliage silhouettes (both opposite depth neighbours jump away from center)
+            // so half-res SSAO and contact shadows do not paint dark noisy halos around individual grass blades.
+            float minDzH = min(abs(pR.z - pos.z), abs(pos.z - pL.z));
+            float minDzV = min(abs(pB.z - pos.z), abs(pos.z - pT.z));
+            float thinThreshold = max(0.035, abs(pos.z) * 0.015);
+            float thinSurface = smoothstep(thinThreshold, thinThreshold * 3.0, max(minDzH, minDzV));
+
+            float radius = pc.aoParams.x;
+            vec2 radiusUv = vec2(radius * pc.projection.x * 0.5, radius * pc.projection.y * 0.5) / max(pos.z, 0.1);
+            float radiusPixels = radiusUv.y / pc.invExtent.w;
+            if (radiusPixels > 44.0)
+                radiusUv *= 44.0 / radiusPixels;
+            else if (radiusPixels < 3.0)
+                radiusUv *= 3.0 / max(radiusPixels, 1e-4);
+
+            vec2 centerUv = texelUv(tC, activeDepthSize);
+            float noise = interleavedGradientNoise(vec2(gid) + 0.5);
+            float jitter = fract(noise * 7.31);
+            const int dirCount = 6;
+            const int stepCount = 2;
+            float maxDist = radius * 1.35;
+            float occ = 0.0;
+            float weightSum = 0.0;
+            vec3 bounceAccum = vec3(0.0);
+            vec2 colorHalfTexel = 0.5 / vec2(textureSize(hdrColor, 0));
+            int dirs = pc.aoParams.z > 0.0 ? dirCount : 0;
+            for (int d = 0; d < dirs; d++) {
+                float angle = (noise + float(d) / float(dirCount)) * 6.28318530718;
+                vec2 dir = vec2(cos(angle), sin(angle));
+                for (int s = 0; s < stepCount; s++) {
+                    float t = (float(s) + 0.35 + jitter * 0.45) / float(stepCount);
+                    vec2 sampleUv = centerUv + dir * radiusUv * t;
+                    if (any(lessThan(sampleUv, vec2(0.0))) || any(greaterThan(sampleUv, vec2(1.0))))
+                        continue;
+                    float sd;
+                    vec3 samplePos = viewPosAt(depthTexel(sampleUv, activeDepthSize, maxDepthTexel), activeDepthSize, sd);
+                    if (sd >= 0.99999)
+                        continue;
+                    vec3 delta = samplePos - pos;
+                    float dist = length(delta);
+                    if (dist <= 1e-4)
+                        continue;
+                    float falloff = clamp(1.0 - dist / maxDist, 0.0, 1.0);
+                    float planeMargin = radius * 0.04 + abs(pos.z) * 0.004;
+                    float height = dot(normal, delta) - planeMargin;
+                    float nDotD = height / dist - pc.aoParams.y;
+                    float sampleWeight = max(nDotD, 0.0) * falloff * falloff;
+                    occ += sampleWeight;
+                    if (sampleWeight > 0.01) {
+                        vec2 colorUv = clamp(sampleUv * pc.uvBounds.xy, colorHalfTexel, pc.uvBounds.xy - colorHalfTexel);
+                        vec3 sampleRadiance = min(max(textureLod(hdrColor, colorUv, 0.0).rgb, vec3(0.0)), vec3(2.8));
+                        bounceAccum += sampleRadiance * sampleWeight;
+                    }
+                    weightSum += 1.0;
+                }
+            }
+            float normalized = weightSum > 0.0 ? occ / float(dirCount * stepCount) : 0.0;
+            ao = pow(clamp(1.0 - normalized * 2.35, 0.0, 1.0), 1.35);
+            ao = mix(ao, 1.0, thinSurface * 0.85);
+            bounce = (bounceAccum / float(dirCount * stepCount)) * 2.2 * (1.0 - thinSurface * 0.55);
+
+            float rayLength = pc.contact.w;
+            if (rayLength > 0.0 && thinSurface < 0.95 && dot(normal, pc.contact.xyz) > 0.0) {
+                const int contactSteps = 10;
+                vec3 start = pos + normal * (0.02 * rayLength + abs(pos.z) * 0.0015);
+                vec2 depthHalfTexel = 0.5 / vec2(depthSize);
+                float shadow = 0.0;
+                for (int i = 1; i <= contactSteps; i++) {
+                    float t = (float(i) - jitter) / float(contactSteps);
+                    vec3 p = start + pc.contact.xyz * (rayLength * t * t);
+                    vec2 sampleUv = projectToUv(p);
+                    if (any(lessThan(sampleUv, vec2(0.0))) || any(greaterThan(sampleUv, vec2(1.0))) || p.z <= 0.0)
+                        break;
+                    vec2 texUv = clamp(sampleUv * pc.uvBounds.xy, depthHalfTexel, pc.uvBounds.xy - depthHalfTexel);
+                    float sd = texture(sceneDepth, texUv).r;
+                    if (sd >= 0.99999)
+                        continue;
+                    float sceneZ = pc.projection.w / (sd - pc.projection.z);
+                    float gap = p.z - sceneZ;
+                    float thickness = rayLength * 0.35 + abs(p.z) * 0.01;
+                    if (gap > abs(p.z) * 0.002 && gap < thickness) {
+                        shadow = max(shadow, 1.0 - t * 0.6);
+                        break;
+                    }
+                }
+                float distanceFade = 1.0 - smoothstep(25.0, 60.0, abs(pos.z) / max(pc.aoParams.x / 1.25, 1e-3));
+                lit = 1.0 - shadow * distanceFade * (1.0 - thinSurface * 0.90);
+            }
+        }
+    }
+
+    tileData[lid.y][lid.x] = vec3(ao, lit, centerDepth);
+    ssilTile[lid.y][lid.x] = bounce;
+    barrier();
+
+    if (!inBounds)
+        return;
+
+    if (centerDepth >= 59999.0) {
+        imageStore(outAoImg, gid, vec4(1.0, 1.0, 0.0, 1.0));
+        imageStore(outSsilImg, gid, vec4(0.0, 0.0, 0.0, 1.0));
+        return;
+    }
+
+    // Intra-workgroup depth-aware cross smooth eliminates noise in both SSAO and SSIL with zero extra pass.
+    vec2 sum = vec2(ao, lit);
+    vec3 ssilSum = bounce;
+    float wSum = 1.0;
+    const ivec2 offsets[4] = ivec2[4](ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1));
+    for (int k = 0; k < 4; k++) {
+        ivec2 nb = clamp(lid + offsets[k], ivec2(0), ivec2(7));
+        vec3 nVal = tileData[nb.y][nb.x];
+        float dz = abs(nVal.z - centerDepth);
+        float w = 0.55 * exp(-dz * 4.0);
+        sum += nVal.xy * w;
+        ssilSum += ssilTile[nb.y][nb.x] * w;
+        wSum += w;
+    }
+    vec2 smoothed = sum / wSum;
+    vec3 ssilSmoothed = ssilSum / wSum;
+    imageStore(outAoImg, gid, vec4(smoothed.x, smoothed.y, 0.0, 1.0));
+    imageStore(outSsilImg, gid, vec4(max(ssilSmoothed, vec3(0.0)), 1.0));
+}

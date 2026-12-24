@@ -1,0 +1,40 @@
+#version 450
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D hdrColor;
+layout(std430, set = 0, binding = 1) buffer HistogramBuffer {
+    uint bins[256];
+} histogram;
+
+layout(push_constant) uniform HistogramConstants {
+    // xy: scene UV scale (unused for texelFetch), z: minLog2Luminance, w: invLog2Range (1 / (maxLog2 - minLog2))
+    vec4 params;
+    // xy: active render extent in pixels, zw: max hdrColor extent in pixels
+    uvec4 activeSize;
+} pc;
+
+shared uint localBins[256];
+
+void main() {
+    uint localIdx = gl_LocalInvocationIndex;
+    localBins[localIdx] = 0u;
+    barrier();
+
+    uvec2 gid = gl_GlobalInvocationID.xy;
+    if (gid.x < pc.activeSize.x && gid.y < pc.activeSize.y) {
+        ivec2 maxCoord = max(ivec2(pc.activeSize.zw) - 1, ivec2(0));
+        ivec2 coord = clamp(ivec2(gid), ivec2(0), maxCoord);
+        vec3 hdr = texelFetch(hdrColor, coord, 0).rgb;
+        float luma = dot(max(hdr, vec3(0.0)), vec3(0.2126, 0.7152, 0.0722));
+        uint bin = 0u;
+        if (luma >= 1e-5) {
+            float t = clamp((log2(luma) - pc.params.z) * pc.params.w, 0.0, 1.0);
+            bin = min(uint(t * 254.0 + 1.0), 255u);
+        }
+        atomicAdd(localBins[bin], 1u);
+    }
+    barrier();
+
+    atomicAdd(histogram.bins[localIdx], localBins[localIdx]);
+}

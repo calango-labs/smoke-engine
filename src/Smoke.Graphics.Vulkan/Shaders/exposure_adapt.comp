@@ -1,0 +1,55 @@
+#version 450
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) buffer HistogramBuffer {
+    uint bins[256];
+} histogram;
+
+layout(std430, set = 0, binding = 1) buffer ExposureBuffer {
+    // x: adapted exposure multiplier, y: avg luminance, z: target exposure, w: avg log2 luminance
+    vec4 exposureData;
+} state;
+
+layout(push_constant) uniform AdaptConstants {
+    // x: minLog2Luminance, y: log2Range, z: targetKeyValue, w: deltaTimeSeconds
+    vec4 logRangeTargetDelta;
+    // x: speedUp, y: speedDown, z: minExposure, w: maxExposure
+    vec4 speedAndBounds;
+} pc;
+
+shared float weightedSum[256];
+shared uint validCount[256];
+
+void main() {
+    uint idx = gl_LocalInvocationIndex;
+    uint count = histogram.bins[idx];
+    // Reset histogram bin in place for the next frame.
+    histogram.bins[idx] = 0u;
+
+    weightedSum[idx] = idx > 0u ? float(count) * float(idx) : 0.0;
+    validCount[idx] = idx > 0u ? count : 0u;
+    barrier();
+
+    for (uint stride = 128u; stride > 0u; stride >>= 1u) {
+        if (idx < stride) {
+            weightedSum[idx] += weightedSum[idx + stride];
+            validCount[idx] += validCount[idx + stride];
+        }
+        barrier();
+    }
+
+    if (idx == 0u) {
+        uint nonZero = validCount[0];
+        float avgBin = nonZero > 0u ? (weightedSum[0] / float(nonZero)) : 0.0;
+        float normalized = max(avgBin - 1.0, 0.0) / 254.0;
+        float avgLog2 = pc.logRangeTargetDelta.x + normalized * pc.logRangeTargetDelta.y;
+        float avgLuma = max(exp2(avgLog2), 1e-4);
+        float targetExposure = clamp(pc.logRangeTargetDelta.z / avgLuma, pc.speedAndBounds.z, pc.speedAndBounds.w);
+        float prevExposure = state.exposureData.x > 0.0 ? state.exposureData.x : 1.0;
+        float speed = targetExposure > prevExposure ? pc.speedAndBounds.x : pc.speedAndBounds.y;
+        float alpha = clamp(1.0 - exp(-pc.logRangeTargetDelta.w * speed), 0.0, 1.0);
+        float adapted = mix(prevExposure, targetExposure, alpha);
+        state.exposureData = vec4(adapted, avgLuma, targetExposure, avgLog2);
+    }
+}

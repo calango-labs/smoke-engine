@@ -1,0 +1,1169 @@
+using BepuPhysics;
+using BepuPhysics.Collidables;
+using BepuPhysics.CollisionDetection;
+using BepuPhysics.Trees;
+using BepuUtilities;
+using BepuUtilities.Memory;
+using Smoke.Core;
+using Smoke.Extensions;
+using System.Numerics;
+
+namespace Smoke.Physics;
+
+/// <summary>Specification for batch-adding a stationary box collider to <see cref="PhysicsWorld"/>.</summary>
+public readonly record struct StaticBoxSpec(
+    Vector3 Size,
+    Vector3 Position,
+    Quaternion Orientation,
+    CollisionFilter? Filter = null);
+
+/// <summary>Owns a Bepu simulation and its memory. Access it from one thread and advance it with fixed time steps.</summary>
+public sealed partial class PhysicsWorld : IPhysicsReadView, IDisposable
+{
+    public const int DefaultVelocityIterationCount = 2;
+    public const int DefaultSubstepCount = 2;
+    private const int MaxTriggerEventsPerStep = 256;
+
+    private static long s_bodyGeneration;
+    private static long s_staticGeneration;
+    private static long s_shapeGeneration;
+
+    // Each retired articulated rig returns multiple constraint, body and contact buffers in one tick.
+    private readonly BufferPool _pool = new(expectedPooledResourceCount: 256);
+    private readonly PhysicsJobThreadDispatcher _threadDispatcher;
+    private readonly Simulation _simulation;
+    private readonly Dictionary<BodyHandle, PhysicsBodyId> _bodyIds = new();
+    private readonly Dictionary<BodyHandle, BodyInertia> _frozenDynamicInertias = new();
+    private readonly Dictionary<StaticHandle, StaticRecord> _statics = new();
+    private readonly Dictionary<uint, SharedShapeRecord> _sharedShapes = new();
+    private CollisionFilter[] _bodyFilters = new CollisionFilter[256];
+    private bool[] _hasBodyFilter = new bool[256];
+    private CollisionFilter[] _staticFilters = new CollisionFilter[1024];
+    private bool[] _hasStaticFilter = new bool[1024];
+    private readonly List<PhysicsBodyId> _overlapScratch = [];
+    private readonly TriggerOverlapEvent[] _triggerEvents = new TriggerOverlapEvent[MaxTriggerEventsPerStep];
+    private int _triggerEventCount;
+    private readonly PreviousBodyOverlap[] _previousBodyOverlaps = new PreviousBodyOverlap[MaxTriggerEventsPerStep];
+    private int _previousBodyOverlapCount;
+    private bool _disposed;
+
+    public static int RecommendedWorkerThreadCount => JobCoordinator.RecommendedWorkerCount;
+
+    public PhysicsWorld(
+        Vector3 gravity,
+        int velocityIterationCount = DefaultVelocityIterationCount,
+        int substepCount = DefaultSubstepCount,
+        int? workerThreadCount = null,
+        bool deterministic = true,
+        JobCoordinator? jobCoordinator = null)
+    {
+        ValidateFinite(gravity, nameof(gravity));
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(velocityIterationCount);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(substepCount);
+        var resolvedWorkers = jobCoordinator?.WorkerCount ?? workerThreadCount ?? RecommendedWorkerThreadCount;
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(resolvedWorkers);
+
+        Gravity = gravity;
+        VelocityIterationCount = velocityIterationCount;
+        SubstepCount = substepCount;
+        JobCoordinator = jobCoordinator ?? new JobCoordinator(resolvedWorkers);
+
+        try
+        {
+            _threadDispatcher = new PhysicsJobThreadDispatcher(JobCoordinator, ownsCoordinator: jobCoordinator is null);
+            _ragdollFlingsByWorker = new List<RagdollFlingEvent>[resolvedWorkers];
+            for (var i = 0; i < resolvedWorkers; i++)
+                _ragdollFlingsByWorker[i] = new List<RagdollFlingEvent>(16);
+            _simulation = Simulation.Create(
+                _pool,
+                new ContactCallbacks(this),
+                new GravityCallbacks(gravity),
+                new SolveDescription(velocityIterationCount, substepCount));
+            _simulation.Deterministic = deterministic;
+
+            // BufferPool's expected resource count reserves slot IDs, not the block pointer arrays.
+            // Reserve the observed high water marks for 8 KiB and 32 KiB buffers used by
+            // contact type batches and sleeping islands, before the first simulation tick.
+            _pool.EnsureCapacityForPower(1024 * 1024, 13);
+            _pool.EnsureCapacityForPower(512 * 1024, 15);
+        }
+        catch
+        {
+            _simulation?.Dispose();
+            _threadDispatcher?.Dispose();
+            _pool.Clear();
+            throw;
+        }
+    }
+
+    /// <summary>The constant acceleration applied to dynamic bodies and character controllers.</summary>
+    public Vector3 Gravity { get; }
+
+    public int VelocityIterationCount { get; }
+    public int SubstepCount { get; }
+    public int WorkerThreadCount => _threadDispatcher.ThreadCount;
+    public JobCoordinator JobCoordinator { get; }
+    public bool Deterministic => _simulation.Deterministic;
+    public int SharedShapeCount => _sharedShapes.Count;
+
+    /// <summary>Registers a reusable box shape in the BepuPhysics narrow-phase shape cache.</summary>
+    public PhysicsShapeId RegisterSharedBoxShape(Vector3 size)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var box = CreateBox(size, Vector3.Zero);
+        var typedIndex = _simulation.Shapes.Add(box);
+        return RegisterSharedShape(typedIndex);
+    }
+
+    /// <summary>Registers a reusable upright capsule shape in the BepuPhysics narrow-phase shape cache.</summary>
+    public PhysicsShapeId RegisterSharedCapsuleShape(float radius, float cylinderLength)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentOutOfRangeException.ThrowIfNotFinitePositive(radius);
+        ArgumentOutOfRangeException.ThrowIfNotFiniteNonNegative(cylinderLength);
+
+        var typedIndex = _simulation.Shapes.Add(new Capsule(radius, cylinderLength));
+        return RegisterSharedShape(typedIndex);
+    }
+
+    /// <summary>Releases a previously registered shared shape after all referencing static colliders are removed.</summary>
+    public void ReleaseSharedShape(PhysicsShapeId shapeId)
+    {
+        var record = RequireSharedShape(shapeId);
+        if (record.ReferenceCount > 0)
+            throw new InvalidOperationException($"Shared shape is still referenced by {record.ReferenceCount} static collider(s).");
+
+        _sharedShapes.Remove(shapeId.TypedIndex.Packed);
+        _simulation.Shapes.RemoveAndDispose(shapeId.TypedIndex, _pool);
+    }
+
+    /// <summary>Adds a stationary box given its full dimensions and world-space center.</summary>
+    public PhysicsStaticId AddStaticBox(Vector3 size, Vector3 position) =>
+        AddStaticBox(size, position, Quaternion.Identity, null);
+
+    /// <summary>Adds an oriented box given its full dimensions, world-space center and orientation.</summary>
+    /// <remarks>A rotated box can represent a ramp: its rotated top face is the walking surface.</remarks>
+    public PhysicsStaticId AddStaticBox(Vector3 size, Vector3 position, Quaternion orientation, CollisionFilter? filter = null) =>
+        AddStaticBoxCore(size, position, orientation, filter ?? CollisionFilter.DefaultStatic, TriggerZoneKind.Generic, 0);
+
+    /// <summary>
+    /// Batch-adds stationary box colliders, pre-reserving internal capacity once to avoid incremental reallocations
+    /// during chunk streaming.
+    /// </summary>
+    public void AddStaticBoxes(ReadOnlySpan<StaticBoxSpec> specs, Span<PhysicsStaticId> destination)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (destination.Length < specs.Length)
+            throw new ArgumentException("Destination span must be at least as long as specs.", nameof(destination));
+        if (specs.IsEmpty)
+            return;
+
+        _statics.EnsureCapacity(_statics.Count + specs.Length);
+        EnsureStaticFilterCapacity(_statics.Count + specs.Length);
+
+        for (var i = 0; i < specs.Length; i++)
+        {
+            ref readonly var spec = ref specs[i];
+            destination[i] = AddStaticBoxCore(
+                spec.Size,
+                spec.Position,
+                spec.Orientation,
+                spec.Filter ?? CollisionFilter.DefaultStatic,
+                TriggerZoneKind.Generic,
+                0);
+        }
+    }
+
+    /// <summary>Removes a batch of previously added static colliders and releases owned (non-shared) shape buffers.</summary>
+    public void RemoveStatics(ReadOnlySpan<PhysicsStaticId> staticIds)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        for (var i = 0; i < staticIds.Length; i++)
+            RemoveStatic(staticIds[i]);
+    }
+
+    /// <summary>Adds a non-blocking volumetric box trigger registered with <see cref="CollisionLayer.Trigger"/>.</summary>
+    public PhysicsStaticId AddStaticBoxTrigger(
+        Vector3 size,
+        Vector3 position,
+        TriggerZoneKind zoneKind = TriggerZoneKind.Generic,
+        uint userTag = 0) =>
+        AddStaticBoxCore(size, position, Quaternion.Identity, CollisionFilter.DefaultTrigger, zoneKind, userTag);
+
+    /// <summary>Adds an oriented non-blocking volumetric box trigger registered with <see cref="CollisionLayer.Trigger"/>.</summary>
+    public PhysicsStaticId AddStaticBoxTrigger(
+        Vector3 size,
+        Vector3 position,
+        Quaternion orientation,
+        TriggerZoneKind zoneKind = TriggerZoneKind.Generic,
+        uint userTag = 0) =>
+        AddStaticBoxCore(size, position, orientation, CollisionFilter.DefaultTrigger, zoneKind, userTag);
+
+    /// <summary>Adds a stationary collider reusing a registered <see cref="PhysicsShapeId"/>.</summary>
+    public PhysicsStaticId AddStaticShape(PhysicsShapeId shapeId, Vector3 position) =>
+        AddStaticShape(shapeId, position, Quaternion.Identity, null);
+
+    /// <summary>Adds an oriented stationary collider reusing a registered <see cref="PhysicsShapeId"/>.</summary>
+    public PhysicsStaticId AddStaticShape(PhysicsShapeId shapeId, Vector3 position, Quaternion orientation, CollisionFilter? filter = null) =>
+        AddStaticShapeCore(shapeId, position, orientation, filter ?? CollisionFilter.DefaultStatic, TriggerZoneKind.Generic, 0);
+
+    /// <summary>Adds a non-blocking volumetric trigger reusing a registered <see cref="PhysicsShapeId"/>.</summary>
+    public PhysicsStaticId AddStaticShapeTrigger(
+        PhysicsShapeId shapeId,
+        Vector3 position,
+        TriggerZoneKind zoneKind = TriggerZoneKind.Generic,
+        uint userTag = 0) =>
+        AddStaticShapeCore(shapeId, position, Quaternion.Identity, CollisionFilter.DefaultTrigger, zoneKind, userTag);
+
+    /// <summary>Adds an oriented non-blocking volumetric trigger reusing a registered <see cref="PhysicsShapeId"/>.</summary>
+    public PhysicsStaticId AddStaticShapeTrigger(
+        PhysicsShapeId shapeId,
+        Vector3 position,
+        Quaternion orientation,
+        TriggerZoneKind zoneKind = TriggerZoneKind.Generic,
+        uint userTag = 0) =>
+        AddStaticShapeCore(shapeId, position, orientation, CollisionFilter.DefaultTrigger, zoneKind, userTag);
+
+    /// <summary>Adds a stationary sphere collider.</summary>
+    public PhysicsStaticId AddStaticSphere(float radius, Vector3 position, CollisionFilter? filter = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ValidateFinite(position, nameof(position));
+        ArgumentOutOfRangeException.ThrowIfNotFinitePositive(radius);
+        var shape = _simulation.Shapes.Add(new Sphere(radius));
+        var handle = _simulation.Statics.Add(new StaticDescription(new RigidPose(position, Quaternion.Identity), shape));
+        return RegisterStatic(handle, filter ?? CollisionFilter.DefaultStatic, usesSharedShape: false, TriggerZoneKind.Generic, 0);
+    }
+
+    /// <summary>Adds a static terrain chunk mesh built directly from a 16-bit heightmap slice.</summary>
+    public PhysicsStaticId AddStaticHeightmapChunk(
+        in WorldHeightmapDescriptor descriptor,
+        int chunkX,
+        int chunkZ,
+        ReadOnlySpan<ushort> heightSamples,
+        int sampleStep = 1,
+        CollisionFilter? filter = null,
+        Vector3 origin = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(sampleStep);
+        if (heightSamples.Length < descriptor.TotalSampleCount)
+            throw new ArgumentException($"Expected at least {descriptor.TotalSampleCount} height samples.", nameof(heightSamples));
+
+        var slice = descriptor.GetChunkSampleSlice(chunkX, chunkZ);
+        var maxSampleX = slice.StartX + slice.SampleCountX - 1;
+        var maxSampleZ = slice.StartZ + slice.SampleCountZ - 1;
+        var cellsX = (slice.SampleCountX - 1 + sampleStep - 1) / sampleStep;
+        var cellsZ = (slice.SampleCountZ - 1 + sampleStep - 1) / sampleStep;
+        var triangleCount = cellsX * cellsZ * 2;
+
+        _pool.Take<Triangle>(triangleCount, out var triangles);
+        var triIndex = 0;
+
+        for (var cellZ = 0; cellZ < cellsZ; cellZ++)
+        {
+            var z0 = slice.StartZ + cellZ * sampleStep;
+            var z1 = Math.Min(z0 + sampleStep, maxSampleZ);
+
+            for (var cellX = 0; cellX < cellsX; cellX++)
+            {
+                var x0 = slice.StartX + cellX * sampleStep;
+                var x1 = Math.Min(x0 + sampleStep, maxSampleX);
+
+                var p00 = descriptor.GetSampleWorldPosition(x0, z0, heightSamples[descriptor.GetSampleIndex(x0, z0)]);
+                var p10 = descriptor.GetSampleWorldPosition(x1, z0, heightSamples[descriptor.GetSampleIndex(x1, z0)]);
+                var p01 = descriptor.GetSampleWorldPosition(x0, z1, heightSamples[descriptor.GetSampleIndex(x0, z1)]);
+                var p11 = descriptor.GetSampleWorldPosition(x1, z1, heightSamples[descriptor.GetSampleIndex(x1, z1)]);
+
+                // Clockwise winding viewed from +Y produces upward BepuPhysics Triangle normals (ac x ab).
+                triangles[triIndex++] = new Triangle(p00, p11, p01);
+                triangles[triIndex++] = new Triangle(p00, p10, p11);
+            }
+        }
+
+        var terrainMesh = new Mesh(triangles, Vector3.One, _pool);
+        var shape = _simulation.Shapes.Add(terrainMesh);
+        var handle = _simulation.Statics.Add(new StaticDescription(new RigidPose(origin, Quaternion.Identity), shape));
+        return RegisterStatic(handle, filter ?? CollisionFilter.DefaultStatic, usesSharedShape: false, TriggerZoneKind.Generic, 0);
+    }
+
+    /// <summary>Removes a previously added static collider and releases owned (non-shared) shape buffers.</summary>
+    public void RemoveStatic(PhysicsStaticId staticId)
+    {
+        var handle = RequireStatic(staticId, out var record);
+        var reference = _simulation.Statics.GetStaticReference(handle);
+        var shape = reference.Shape;
+        RemoveStaticFilter(handle);
+        _simulation.Statics.Remove(handle);
+        _statics.Remove(handle);
+
+        if (record.UsesSharedShape)
+        {
+            if (_sharedShapes.TryGetValue(shape.Packed, out var shared))
+                shared.ReferenceCount = Math.Max(0, shared.ReferenceCount - 1);
+        }
+        else
+        {
+            _simulation.Shapes.RemoveAndDispose(shape, _pool);
+        }
+    }
+
+    /// <summary>Adds a box at rest given its full dimensions, world-space center and mass.</summary>
+    public PhysicsBodyId AddDynamicBox(Vector3 size, Vector3 position, float mass, CollisionFilter? filter = null,
+        bool continuousCollision = false) =>
+        AddDynamicBox(size, position, Quaternion.Identity, mass, filter, continuousCollision);
+
+    /// <summary>Adds an oriented box at rest given its full dimensions, world-space center, orientation and mass.</summary>
+    public PhysicsBodyId AddDynamicBox(
+        Vector3 size,
+        Vector3 position,
+        Quaternion orientation,
+        float mass,
+        CollisionFilter? filter = null,
+        bool continuousCollision = false)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var box = CreateBox(size, position);
+        var unitOrientation = ValidateUnitQuaternion(orientation, nameof(orientation));
+        ValidateMass(mass);
+        var inertia = box.ComputeInertia(mass);
+        ValidateInertia(inertia, nameof(size));
+
+        var shape = _simulation.Shapes.Add(box);
+        var description = BodyDescription.CreateDynamic(new RigidPose(position, unitOrientation), inertia,
+            CreateDynamicCollidable(shape, continuousCollision), new BodyActivityDescription(0.01f));
+        return RegisterDynamicBody(_simulation.Bodies.Add(description), filter ?? CollisionFilter.DefaultDynamic);
+    }
+
+    /// <summary>Adds a dynamic multi-box compound body (e.g. tiered vehicle chassis + cab) with shifted inertia.</summary>
+    public PhysicsBodyId AddDynamicCompoundBox(
+        ReadOnlySpan<(Vector3 Size, Vector3 LocalOffset, float Mass)> parts,
+        Vector3 position,
+        Quaternion orientation,
+        CollisionFilter? filter = null,
+        bool continuousCollision = false)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (parts.IsEmpty)
+            throw new ArgumentException("Compound body requires at least one box part.", nameof(parts));
+        ValidateFinite(position, nameof(position));
+        var unitOrientation = ValidateUnitQuaternion(orientation, nameof(orientation));
+
+        using var builder = new CompoundBuilder(_pool, _simulation.Shapes, parts.Length);
+        for (var i = 0; i < parts.Length; i++)
+        {
+            var (size, localOffset, mass) = parts[i];
+            var box = CreateBox(size, position);
+            ValidateFinite(localOffset, nameof(parts));
+            ValidateMass(mass);
+            builder.Add(box, new RigidPose(localOffset), mass);
+        }
+
+        builder.BuildDynamicCompound(out var children, out var inertia, out _);
+        ValidateInertia(inertia, nameof(parts));
+        var shape = _simulation.Shapes.Add(new Compound(children));
+        var description = BodyDescription.CreateDynamic(new RigidPose(position, unitOrientation), inertia,
+            CreateDynamicCollidable(shape, continuousCollision), new BodyActivityDescription(0.01f));
+        return RegisterDynamicBody(_simulation.Bodies.Add(description), filter ?? CollisionFilter.DefaultDynamic);
+    }
+
+    /// <summary>Adds a dynamic sphere at rest.</summary>
+    public PhysicsBodyId AddDynamicSphere(float radius, Vector3 position, float mass, CollisionFilter? filter = null,
+        bool continuousCollision = false)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ValidateFinite(position, nameof(position));
+        ArgumentOutOfRangeException.ThrowIfNotFinitePositive(radius);
+        ValidateMass(mass);
+        var sphere = new Sphere(radius);
+        var inertia = sphere.ComputeInertia(mass);
+        ValidateInertia(inertia, nameof(radius));
+
+        var shape = _simulation.Shapes.Add(sphere);
+        var description = BodyDescription.CreateDynamic(new RigidPose(position, Quaternion.Identity), inertia,
+            CreateDynamicCollidable(shape, continuousCollision), new BodyActivityDescription(0.01f));
+        return RegisterDynamicBody(_simulation.Bodies.Add(description), filter ?? CollisionFilter.DefaultDynamic);
+    }
+
+    /// <summary>Adds a dynamic upright capsule at rest.</summary>
+    public PhysicsBodyId AddDynamicCapsule(float radius, float cylinderLength, Vector3 position, float mass,
+        CollisionFilter? filter = null, bool continuousCollision = false) =>
+        AddDynamicCapsule(radius, cylinderLength, position, Quaternion.Identity, mass, filter, continuousCollision);
+
+    /// <summary>Adds an oriented dynamic capsule at rest.</summary>
+    public PhysicsBodyId AddDynamicCapsule(
+        float radius,
+        float cylinderLength,
+        Vector3 position,
+        Quaternion orientation,
+        float mass,
+        CollisionFilter? filter = null,
+        bool continuousCollision = false)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ValidateFinite(position, nameof(position));
+        var unitOrientation = ValidateUnitQuaternion(orientation, nameof(orientation));
+        ArgumentOutOfRangeException.ThrowIfNotFinitePositive(radius);
+        ArgumentOutOfRangeException.ThrowIfNotFiniteNonNegative(cylinderLength);
+        ValidateMass(mass);
+        var capsule = new Capsule(radius, cylinderLength);
+        var inertia = capsule.ComputeInertia(mass);
+        ValidateInertia(inertia, nameof(radius));
+
+        var shape = _simulation.Shapes.Add(capsule);
+        var description = BodyDescription.CreateDynamic(new RigidPose(position, unitOrientation), inertia,
+            CreateDynamicCollidable(shape, continuousCollision), new BodyActivityDescription(0.01f));
+        return RegisterDynamicBody(_simulation.Bodies.Add(description), filter ?? CollisionFilter.DefaultDynamic);
+    }
+
+    private static CollidableDescription CreateDynamicCollidable(TypedIndex shape, bool continuousCollision) =>
+        continuousCollision
+            ? new CollidableDescription(shape, 0.1f, ContinuousDetection.Continuous())
+            : new CollidableDescription(shape);
+
+    public PhysicsBodyState GetBodyState(PhysicsBodyId body)
+    {
+        var reference = _simulation.Bodies.GetBodyReference(RequireBody(body));
+        return new PhysicsBodyState(reference.Pose.Position, reference.Pose.Orientation,
+            reference.Velocity.Linear, reference.Velocity.Angular);
+    }
+
+    internal void ReserveArticulatedBodies(int bodies, int constraints)
+    {
+        _bodyIds.EnsureCapacity(_bodyIds.Count + bodies);
+        EnsureBodyFilterCapacity(_bodyIds.Count + bodies);
+        _constraints.EnsureCapacity(_constraints.Count + constraints);
+    }
+
+    /// <summary>Returns whether the specified body is currently awake in the simulation.</summary>
+    public bool IsBodyAwake(PhysicsBodyId body) =>
+        _simulation.Bodies.GetBodyReference(RequireBody(body)).Awake;
+
+    /// <summary>Returns the mass in kilograms of a dynamic body, or <see cref="float.PositiveInfinity"/> if kinematic.</summary>
+    public float GetBodyMass(PhysicsBodyId body)
+    {
+        var invMass = _simulation.Bodies.GetBodyReference(RequireBody(body)).LocalInertia.InverseMass;
+        return invMass > 0f ? 1f / invMass : float.PositiveInfinity;
+    }
+
+    /// <summary>Wakes a dynamic body if it is sleeping.</summary>
+    public void WakeBody(PhysicsBodyId body)
+    {
+        var reference = _simulation.Bodies.GetBodyReference(RequireBody(body));
+        reference.Awake = true;
+    }
+
+    /// <summary>Zeroes velocity and puts a dynamic body to sleep without changing its pose or inertia.</summary>
+    public void PutBodyToSleep(PhysicsBodyId body)
+    {
+        var reference = _simulation.Bodies.GetBodyReference(RequireBody(body));
+        if (reference.Kinematic)
+            return;
+        reference.Velocity.Linear = Vector3.Zero;
+        reference.Velocity.Angular = Vector3.Zero;
+        reference.Awake = false;
+    }
+
+    /// <summary>
+    /// Freezes a dynamic body into a kinematic body with zero velocity (e.g. when its terrain chunk unloads)
+    /// or restores its dynamic inertia when physics residency returns.
+    /// </summary>
+    public void SetDynamicBodyFrozen(PhysicsBodyId body, bool frozen)
+    {
+        var handle = RequireBody(body);
+        var reference = _simulation.Bodies.GetBodyReference(handle);
+        if (frozen)
+        {
+            if (!_frozenDynamicInertias.ContainsKey(handle) && !reference.Kinematic)
+            {
+                _frozenDynamicInertias[handle] = reference.LocalInertia;
+                reference.Velocity.Linear = Vector3.Zero;
+                reference.Velocity.Angular = Vector3.Zero;
+                reference.BecomeKinematic();
+            }
+            return;
+        }
+
+        if (_frozenDynamicInertias.Remove(handle, out var inertia))
+        {
+            reference.SetLocalInertia(inertia);
+            reference.Awake = true;
+        }
+    }
+
+    /// <summary>Repositions a dynamic body and optionally clears its linear and angular velocities.</summary>
+    public void SetBodyPose(PhysicsBodyId body, Vector3 position, Quaternion orientation, bool resetVelocity = false)
+    {
+        ValidateFinite(position, nameof(position));
+        var unitOrientation = ValidateUnitQuaternion(orientation, nameof(orientation));
+        var reference = _simulation.Bodies.GetBodyReference(RequireBody(body));
+        reference.Awake = true;
+        reference.Pose.Position = position;
+        reference.Pose.Orientation = unitOrientation;
+        if (resetVelocity)
+        {
+            reference.Velocity.Linear = Vector3.Zero;
+            reference.Velocity.Angular = Vector3.Zero;
+        }
+        reference.UpdateBounds();
+    }
+
+    /// <summary>Wakes a dynamic body and applies a linear impulse through its center of mass.</summary>
+    public void ApplyLinearImpulse(PhysicsBodyId body, Vector3 impulse)
+    {
+        ValidateFinite(impulse, nameof(impulse));
+        var reference = _simulation.Bodies.GetBodyReference(RequireBody(body));
+        reference.Awake = true;
+        reference.ApplyLinearImpulse(impulse);
+    }
+
+    /// <summary>Wakes a dynamic body and applies a world-space impulse at <paramref name="worldPoint"/>.</summary>
+    public void ApplyImpulseAtPoint(PhysicsBodyId body, Vector3 impulse, Vector3 worldPoint)
+    {
+        ValidateFinite(impulse, nameof(impulse));
+        ValidateFinite(worldPoint, nameof(worldPoint));
+        var reference = _simulation.Bodies.GetBodyReference(RequireBody(body));
+        reference.Awake = true;
+        reference.ApplyImpulse(impulse, worldPoint - reference.Pose.Position);
+    }
+
+    /// <summary>Wakes a dynamic body and applies an angular impulse.</summary>
+    public void ApplyAngularImpulse(PhysicsBodyId body, Vector3 angularImpulse)
+    {
+        ValidateFinite(angularImpulse, nameof(angularImpulse));
+        var reference = _simulation.Bodies.GetBodyReference(RequireBody(body));
+        reference.Awake = true;
+        reference.ApplyAngularImpulse(angularImpulse);
+    }
+
+    /// <summary>Wakes a dynamic body and sets its linear velocity.</summary>
+    public void SetLinearVelocity(PhysicsBodyId body, Vector3 velocity)
+    {
+        ValidateFinite(velocity, nameof(velocity));
+        var reference = _simulation.Bodies.GetBodyReference(RequireBody(body));
+        reference.Awake = true;
+        reference.Velocity.Linear = velocity;
+    }
+
+    public void SetBodyVelocity(PhysicsBodyId body, Vector3 linear, Vector3 angular)
+    {
+        ValidateFinite(linear, nameof(linear));
+        ValidateFinite(angular, nameof(angular));
+        var reference = _simulation.Bodies.GetBodyReference(RequireBody(body));
+        reference.Awake = true;
+        reference.Velocity.Linear = linear;
+        reference.Velocity.Angular = angular;
+    }
+
+    public void RemoveBody(PhysicsBodyId body)
+    {
+        var handle = RequireBody(body);
+        _vehicleContacts.Remove(handle);
+        _frozenDynamicInertias.Remove(handle);
+        var shape = _simulation.Bodies.GetBodyReference(handle).Collidable.Shape;
+        RemoveBodyFilter(handle);
+        _simulation.Bodies.Remove(handle);
+        if (shape.Type == Compound.Id || shape.Type == BigCompound.Id)
+            _simulation.Shapes.RemoveAndDispose(shape, _pool);
+        else
+            _simulation.Shapes.Remove(shape);
+        _bodyIds.Remove(handle);
+    }
+
+    private PhysicsStepController? _stepController;
+
+    /// <summary>Reserves integration for a single driver until it releases control. Use on the world's simulation thread.</summary>
+    public PhysicsStepController AcquireStepController()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_stepController is not null)
+            throw new InvalidOperationException("This physics world already has a step controller.");
+        return _stepController = new PhysicsStepController(this);
+    }
+
+    /// <summary>Owns the right to integrate a borrowed world, without owning the world itself.</summary>
+    public sealed class PhysicsStepController : IDisposable
+    {
+        private readonly PhysicsWorld _world;
+
+        internal PhysicsStepController(PhysicsWorld world) => _world = world;
+
+        public void Step(float deltaSeconds)
+        {
+            ObjectDisposedException.ThrowIf(!ReferenceEquals(_world._stepController, this), this);
+            _world.StepCore(deltaSeconds);
+        }
+
+        public void Dispose()
+        {
+            if (ReferenceEquals(_world._stepController, this))
+                _world._stepController = null;
+        }
+    }
+
+    public void Step(float deltaSeconds)
+    {
+        if (_stepController is not null)
+            throw new InvalidOperationException("Only the active step controller may advance this physics world.");
+        StepCore(deltaSeconds);
+    }
+
+    private void StepCore(float deltaSeconds)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!float.IsFinite(deltaSeconds) || deltaSeconds <= 0 || !float.IsFinite(1 / deltaSeconds))
+            throw new ArgumentOutOfRangeException(nameof(deltaSeconds), "The step must be finite and positive with a finite reciprocal.");
+        CapturePreviousBodyOverlaps();
+        Volatile.Write(ref _triggerEventCount, 0);
+        BeginCharacterContacts(deltaSeconds);
+        BeginVehicleContacts(deltaSeconds);
+        // Below ~64 active bodies, waking a full ThreadDispatcher across Bepu's internal barriers costs more than the
+        // step itself and introduces 10–20 ms OS-scheduler preemption stalls on the main thread.
+        const int MultithreadedActiveBodyThreshold = 64;
+        var dispatcher = _threadDispatcher.ThreadCount > 1 && _simulation.Bodies.ActiveSet.Count >= MultithreadedActiveBodyThreshold
+            ? _threadDispatcher
+            : null;
+        _simulation.Timestep(deltaSeconds, dispatcher);
+        FlushRagdollFlings();
+        CarrySleepingBodyOverlaps();
+    }
+
+    /// <summary>
+    /// Copies volumetric trigger overlaps recorded during the most recent <see cref="Step"/> into
+    /// <paramref name="destination"/> without allocating heap memory. Sleeping bodies skip the narrow phase,
+    /// so a body that was overlapping a trigger and is asleep keeps its overlap until it wakes, leaves or is removed.
+    /// </summary>
+    public int FillTriggerEvents(Span<TriggerOverlapEvent> destination)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var recorded = Math.Min(Volatile.Read(ref _triggerEventCount), _triggerEvents.Length);
+        var count = Math.Min(recorded, destination.Length);
+        if (count > 0)
+            _triggerEvents.AsSpan(0, count).CopyTo(destination);
+        return count;
+    }
+
+    // Bepu skips narrow phase for sleeping bodies, so remember last step's body overlaps and re-report the sleeping ones.
+    private void CapturePreviousBodyOverlaps()
+    {
+        _previousBodyOverlapCount = 0;
+        var recorded = Math.Min(Volatile.Read(ref _triggerEventCount), _triggerEvents.Length);
+        for (var i = 0; i < recorded; i++)
+        {
+            ref readonly var overlap = ref _triggerEvents[i];
+            if (overlap.Body is not { } body ||
+                !_bodyIds.TryGetValue(new BodyHandle(body.Handle), out var current) || current != body ||
+                !_statics.TryGetValue(new StaticHandle(overlap.TriggerStaticId.Handle), out var trigger) ||
+                trigger.Id != overlap.TriggerStaticId)
+            {
+                continue;
+            }
+
+            var asleep = !_simulation.Bodies.GetBodyReference(new BodyHandle(body.Handle)).Awake;
+            _previousBodyOverlaps[_previousBodyOverlapCount++] = new PreviousBodyOverlap(overlap, asleep);
+        }
+    }
+
+    private void CarrySleepingBodyOverlaps()
+    {
+        if (_previousBodyOverlapCount == 0)
+            return;
+        var recorded = Math.Min(Volatile.Read(ref _triggerEventCount), _triggerEvents.Length);
+        var carried = recorded;
+        for (var i = 0; i < _previousBodyOverlapCount && carried < _triggerEvents.Length; i++)
+        {
+            ref readonly var previous = ref _previousBodyOverlaps[i];
+            var overlap = previous.Overlap;
+            // A body that slept at the start of the step may have been woken mid-step, before its pair was processed.
+            if (!previous.AsleepAtStart && _simulation.Bodies.GetBodyReference(new BodyHandle(overlap.Body!.Value.Handle)).Awake)
+                continue;
+
+            var reported = false;
+            if (recorded > 0)
+            {
+                for (var j = 0; j < recorded && !reported; j++)
+                    reported = _triggerEvents[j].TriggerStaticId == overlap.TriggerStaticId && _triggerEvents[j].Body == overlap.Body;
+            }
+            if (!reported)
+                _triggerEvents[carried++] = overlap;
+        }
+
+        if (carried != recorded)
+            Volatile.Write(ref _triggerEventCount, carried);
+    }
+
+    /// <summary>Input specification for one ray inside <see cref="RaycastBatch"/>.</summary>
+    public readonly record struct RayInput(Vector3 Origin, Vector3 Direction, float MaxDistance, CollisionLayer LayerMask);
+
+    /// <summary>
+    /// Casts a batch of rays against the world BVH with zero managed allocations, writing each hit and validity flag
+    /// into caller-supplied spans and returning the number of rays that hit.
+    /// </summary>
+    public int RaycastBatch(ReadOnlySpan<RayInput> rays, Span<PhysicsRayHit> hits, Span<bool> hitMask)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (hits.Length < rays.Length || hitMask.Length < rays.Length)
+            throw new ArgumentException("Output spans must be at least as large as rays.");
+
+        var totalHits = 0;
+        for (var i = 0; i < rays.Length; i++)
+        {
+            ref readonly var ray = ref rays[i];
+            if (Raycast(ray.Origin, ray.Direction, ray.MaxDistance, ray.LayerMask, out var hit))
+            {
+                hits[i] = hit;
+                hitMask[i] = true;
+                totalHits++;
+            }
+            else
+            {
+                hits[i] = default;
+                hitMask[i] = false;
+            }
+        }
+        return totalHits;
+    }
+
+    /// <summary>Finds the closest static or dynamic collider within the given world-space distance (excludes character proxies and triggers).</summary>
+    public bool Raycast(Vector3 origin, Vector3 direction, float maxDistance, out PhysicsRayHit hit) =>
+        Raycast(origin, direction, maxDistance, CollisionLayer.All & ~CollisionLayer.Character & ~CollisionLayer.Trigger, out hit);
+
+    /// <summary>
+    /// Finds the closest collider matching <paramref name="layerMask"/> within <paramref name="maxDistance"/>.
+    /// Include <see cref="CollisionLayer.Character"/> to hit kinematic character proxies (e.g., combat/targeting rays).
+    /// </summary>
+    public bool Raycast(Vector3 origin, Vector3 direction, float maxDistance, CollisionLayer layerMask, out PhysicsRayHit hit) =>
+        Raycast(origin, direction, maxDistance, layerMask, ignoredCharacter: null, out hit);
+
+    /// <summary>Finds the closest matching collider, omitting the specified character's proxy.</summary>
+    public bool Raycast(Vector3 origin, Vector3 direction, float maxDistance, CollisionLayer layerMask,
+        CharacterController? ignoredCharacter, out PhysicsRayHit hit) =>
+        RaycastCore(origin, direction, maxDistance, layerMask, ignoredCharacter, hasIgnoredBody: false, ignoredBodyHandle: -1, out hit);
+
+    /// <summary>Finds the closest matching collider, omitting the specified dynamic body (e.g. for vehicle suspension rays).</summary>
+    public bool Raycast(Vector3 origin, Vector3 direction, float maxDistance, CollisionLayer layerMask,
+        PhysicsBodyId ignoredBody, out PhysicsRayHit hit)
+    {
+        var handle = RequireBody(ignoredBody);
+        return RaycastCore(origin, direction, maxDistance, layerMask, ignoredCharacter: null, hasIgnoredBody: true, ignoredBodyHandle: handle.Value, out hit);
+    }
+
+    private bool RaycastCore(Vector3 origin, Vector3 direction, float maxDistance, CollisionLayer layerMask,
+        CharacterController? ignoredCharacter, bool hasIgnoredBody, int ignoredBodyHandle, out PhysicsRayHit hit)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ValidateFinite(origin, nameof(origin));
+        ValidateFinite(direction, nameof(direction));
+        if (direction == Vector3.Zero)
+            throw new ArgumentException("Ray direction must be nonzero.", nameof(direction));
+        ArgumentOutOfRangeException.ThrowIfNotFinitePositive(maxDistance);
+
+        var length = Math.Sqrt((double)direction.X * direction.X + (double)direction.Y * direction.Y +
+                               (double)direction.Z * direction.Z);
+        var unitDirection = new Vector3((float)(direction.X / length), (float)(direction.Y / length), (float)(direction.Z / length));
+        var closest = new ClosestRayHit
+        {
+            World = this,
+            Mask = layerMask,
+            IgnoredCharacter = ignoredCharacter,
+            HasIgnoredBody = hasIgnoredBody,
+            IgnoredBodyHandle = ignoredBodyHandle
+        };
+        _simulation.RayCast(origin, unitDirection, maxDistance, _pool, ref closest);
+        if (!closest.Found)
+        {
+            hit = default;
+            return false;
+        }
+
+        var isCharacter = closest.Collidable.Mobility == CollidableMobility.Kinematic;
+        PhysicsBodyId? body = closest.Collidable.Mobility == CollidableMobility.Dynamic
+            ? _bodyIds[closest.Collidable.BodyHandle]
+            : null;
+        hit = new PhysicsRayHit(closest.Distance, origin + unitDirection * closest.Distance, closest.Normal, body)
+        {
+            Layer = GetFilter(closest.Collidable).Layer,
+            IsCharacter = isCharacter,
+            Character = isCharacter ? _characterContacts[closest.Collidable.BodyHandle].Controller : null
+        };
+        return true;
+    }
+
+    /// <summary>
+    /// Queries the broad phase for dynamic bodies whose bounds intersect a sphere centered at <paramref name="center"/>.
+    /// Returns the number of body IDs written to <paramref name="results"/>.
+    /// </summary>
+    public int OverlapSphere(Vector3 center, float radius, CollisionLayer layerMask, Span<PhysicsBodyId> results)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ValidateFinite(center, nameof(center));
+        ArgumentOutOfRangeException.ThrowIfNotFinitePositive(radius);
+        if (results.IsEmpty)
+            return 0;
+
+        var extent = new Vector3(radius);
+        var box = new BoundingBox(center - extent, center + extent);
+        _overlapScratch.Clear();
+        var collector = new BroadPhaseOverlapCollector(this, center, radius * radius, layerMask, _overlapScratch, results.Length);
+        _simulation.BroadPhase.GetOverlaps(box, _pool, ref collector);
+        var count = Math.Min(_overlapScratch.Count, results.Length);
+        for (var i = 0; i < count; i++)
+            results[i] = _overlapScratch[i];
+        return count;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+        _disposed = true;
+        _simulation.Dispose();
+        _threadDispatcher.Dispose();
+        _pool.Clear();
+        _bodyIds.Clear();
+        _vehicleContacts.Clear();
+        _statics.Clear();
+        _sharedShapes.Clear();
+        Array.Clear(_hasBodyFilter);
+        Array.Clear(_hasStaticFilter);
+        _characterContacts.Clear();
+        _constraints.Clear();
+        GC.SuppressFinalize(this);
+    }
+
+    ~PhysicsWorld()
+    {
+        if (!_disposed)
+        {
+            System.Diagnostics.Debug.Fail("PhysicsWorld was not disposed before finalization.");
+            System.Diagnostics.Trace.WriteLine("PhysicsWorld was not disposed before finalization.");
+            _threadDispatcher?.Dispose();
+            _pool.Clear();
+        }
+    }
+
+    internal bool ShouldCollide(CollidableReference a, CollidableReference b)
+    {
+        var filterA = GetFilter(a);
+        var filterB = GetFilter(b);
+        return filterA.CollidesWith(in filterB);
+    }
+
+    internal bool IsTriggerPair(CollidableReference a, CollidableReference b) =>
+        (GetFilter(a).Layer & CollisionLayer.Trigger) != 0 ||
+        (GetFilter(b).Layer & CollisionLayer.Trigger) != 0;
+
+    internal void TryRecordTriggerOverlap<TManifold>(CollidablePair pair, ref TManifold manifold)
+        where TManifold : unmanaged, IContactManifold<TManifold>
+    {
+        if (manifold.Count == 0)
+            return;
+
+        var overlapping = false;
+        for (var i = 0; i < manifold.Count; i++)
+        {
+            manifold.GetContact(i, out _, out _, out var depth, out _);
+            if (depth >= -1e-4f)
+            {
+                overlapping = true;
+                break;
+            }
+        }
+        if (!overlapping)
+            return;
+
+        var aIsTrigger = (GetFilter(pair.A).Layer & CollisionLayer.Trigger) != 0;
+        var bIsTrigger = (GetFilter(pair.B).Layer & CollisionLayer.Trigger) != 0;
+        if (aIsTrigger == bIsTrigger)
+            return;
+
+        var triggerRef = aIsTrigger ? pair.A : pair.B;
+        var otherRef = aIsTrigger ? pair.B : pair.A;
+        if (triggerRef.Mobility != CollidableMobility.Static ||
+            !_statics.TryGetValue(triggerRef.StaticHandle, out var staticRecord))
+        {
+            return;
+        }
+
+        PhysicsBodyId? bodyId = null;
+        CharacterController? character = null;
+        if (otherRef.Mobility == CollidableMobility.Dynamic && _bodyIds.TryGetValue(otherRef.BodyHandle, out var resolvedBody))
+            bodyId = resolvedBody;
+        else if (otherRef.Mobility == CollidableMobility.Kinematic && _characterContacts.TryGetValue(otherRef.BodyHandle, out var contact))
+            character = contact.Controller;
+        else
+            return;
+
+        var slot = Interlocked.Increment(ref _triggerEventCount) - 1;
+        if ((uint)slot < (uint)_triggerEvents.Length)
+            _triggerEvents[slot] = new TriggerOverlapEvent(staticRecord.Id, staticRecord.ZoneKind, staticRecord.UserTag, bodyId, character);
+    }
+
+    private void EnsureBodyFilterCapacity(int minCapacity)
+    {
+        if (_bodyFilters.Length >= minCapacity)
+            return;
+        var next = Math.Max(_bodyFilters.Length * 2, minCapacity);
+        Array.Resize(ref _bodyFilters, next);
+        Array.Resize(ref _hasBodyFilter, next);
+    }
+
+    private void EnsureStaticFilterCapacity(int minCapacity)
+    {
+        if (_staticFilters.Length >= minCapacity)
+            return;
+        var next = Math.Max(_staticFilters.Length * 2, minCapacity);
+        Array.Resize(ref _staticFilters, next);
+        Array.Resize(ref _hasStaticFilter, next);
+    }
+
+    internal void SetBodyFilter(BodyHandle handle, CollisionFilter filter)
+    {
+        var idx = handle.Value;
+        EnsureBodyFilterCapacity(idx + 1);
+        _bodyFilters[idx] = filter;
+        _hasBodyFilter[idx] = true;
+    }
+
+    internal void RemoveBodyFilter(BodyHandle handle)
+    {
+        var idx = handle.Value;
+        if ((uint)idx < (uint)_hasBodyFilter.Length)
+            _hasBodyFilter[idx] = false;
+    }
+
+    internal void SetStaticFilter(StaticHandle handle, CollisionFilter filter)
+    {
+        var idx = handle.Value;
+        EnsureStaticFilterCapacity(idx + 1);
+        _staticFilters[idx] = filter;
+        _hasStaticFilter[idx] = true;
+    }
+
+    internal void RemoveStaticFilter(StaticHandle handle)
+    {
+        var idx = handle.Value;
+        if ((uint)idx < (uint)_hasStaticFilter.Length)
+            _hasStaticFilter[idx] = false;
+    }
+
+    internal CollisionFilter GetFilter(CollidableReference collidable)
+    {
+        if (collidable.Mobility == CollidableMobility.Static)
+        {
+            var idx = collidable.StaticHandle.Value;
+            if ((uint)idx < (uint)_hasStaticFilter.Length && _hasStaticFilter[idx])
+                return _staticFilters[idx];
+            return CollisionFilter.DefaultStatic;
+        }
+
+        var bodyIdx = collidable.BodyHandle.Value;
+        if ((uint)bodyIdx < (uint)_hasBodyFilter.Length && _hasBodyFilter[bodyIdx])
+            return _bodyFilters[bodyIdx];
+        return collidable.Mobility == CollidableMobility.Kinematic
+            ? CollisionFilter.DefaultCharacter
+            : CollisionFilter.DefaultDynamic;
+    }
+
+    private PhysicsStaticId AddStaticBoxCore(
+        Vector3 size,
+        Vector3 position,
+        Quaternion orientation,
+        CollisionFilter filter,
+        TriggerZoneKind zoneKind,
+        uint userTag)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var box = CreateBox(size, position);
+        var unitOrientation = ValidateUnitQuaternion(orientation, nameof(orientation));
+        var shape = _simulation.Shapes.Add(box);
+        var handle = _simulation.Statics.Add(new StaticDescription(new RigidPose(position, unitOrientation), shape));
+        return RegisterStatic(handle, filter, usesSharedShape: false, zoneKind, userTag);
+    }
+
+    private PhysicsStaticId AddStaticShapeCore(
+        PhysicsShapeId shapeId,
+        Vector3 position,
+        Quaternion orientation,
+        CollisionFilter filter,
+        TriggerZoneKind zoneKind,
+        uint userTag)
+    {
+        var record = RequireSharedShape(shapeId);
+        ValidateFinite(position, nameof(position));
+        var unitOrientation = ValidateUnitQuaternion(orientation, nameof(orientation));
+        var handle = _simulation.Statics.Add(new StaticDescription(new RigidPose(position, unitOrientation), shapeId.TypedIndex));
+        record.ReferenceCount++;
+        return RegisterStatic(handle, filter, usesSharedShape: true, zoneKind, userTag);
+    }
+
+    private PhysicsShapeId RegisterSharedShape(TypedIndex typedIndex)
+    {
+        var id = new PhysicsShapeId(typedIndex, Interlocked.Increment(ref s_shapeGeneration));
+        _sharedShapes.Add(typedIndex.Packed, new SharedShapeRecord(id));
+        return id;
+    }
+
+    private SharedShapeRecord RequireSharedShape(PhysicsShapeId shapeId)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!shapeId.IsValid ||
+            !_sharedShapes.TryGetValue(shapeId.TypedIndex.Packed, out var record) ||
+            record.Id != shapeId)
+        {
+            throw new ArgumentException("The shape does not belong to this world or has already been released.", nameof(shapeId));
+        }
+
+        return record;
+    }
+
+    private PhysicsStaticId RegisterStatic(
+        StaticHandle handle,
+        CollisionFilter filter,
+        bool usesSharedShape,
+        TriggerZoneKind zoneKind,
+        uint userTag)
+    {
+        var id = new PhysicsStaticId(handle.Value, Interlocked.Increment(ref s_staticGeneration));
+        _statics.Add(handle, new StaticRecord(id, usesSharedShape, zoneKind, userTag));
+        SetStaticFilter(handle, filter);
+        return id;
+    }
+
+    private PhysicsBodyId RegisterDynamicBody(BodyHandle handle, CollisionFilter filter)
+    {
+        var id = new PhysicsBodyId(handle.Value, Interlocked.Increment(ref s_bodyGeneration));
+        _bodyIds.Add(handle, id);
+        SetBodyFilter(handle, filter);
+        return id;
+    }
+
+    private BodyHandle RequireBody(PhysicsBodyId body)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var handle = new BodyHandle(body.Handle);
+        if (!_bodyIds.TryGetValue(handle, out var current) || current != body)
+            throw new ArgumentException("The body does not belong to this world or has already been removed.", nameof(body));
+        return handle;
+    }
+
+    private StaticHandle RequireStatic(PhysicsStaticId staticId, out StaticRecord record)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var handle = new StaticHandle(staticId.Handle);
+        if (!_statics.TryGetValue(handle, out record) || record.Id != staticId)
+            throw new ArgumentException("The static collider does not belong to this world or has already been removed.", nameof(staticId));
+        return handle;
+    }
+
+    private static Quaternion ValidateUnitQuaternion(Quaternion orientation, string paramName)
+    {
+        if (!float.IsFinite(orientation.X) || !float.IsFinite(orientation.Y) || !float.IsFinite(orientation.Z) ||
+            !float.IsFinite(orientation.W) || MathF.Abs(orientation.Length() - 1) > 1e-3f)
+        {
+            throw new ArgumentException("The orientation must be a finite unit quaternion.", paramName);
+        }
+
+        return Quaternion.Normalize(orientation);
+    }
+
+    private static Box CreateBox(Vector3 size, Vector3 position)
+    {
+        ValidateFinite(size, nameof(size));
+        ValidateFinite(position, nameof(position));
+        var halfSize = size * 0.5f;
+        if (halfSize.X <= 0 || halfSize.Y <= 0 || halfSize.Z <= 0)
+            throw new ArgumentOutOfRangeException(nameof(size), "Box dimensions must be positive.");
+        ValidateFinite(position - halfSize, nameof(position));
+        ValidateFinite(position + halfSize, nameof(position));
+        return new Box(size.X, size.Y, size.Z);
+    }
+
+    private static void ValidateMass(float mass)
+    {
+        if (!float.IsFinite(mass) || mass <= 0 || !float.IsFinite(1 / mass))
+            throw new ArgumentOutOfRangeException(nameof(mass), "Mass and inverse mass must be finite and positive.");
+    }
+
+    private static void ValidateInertia(in BodyInertia inertia, string paramName)
+    {
+        var inverseTensor = inertia.InverseInertiaTensor;
+        if (!float.IsFinite(inverseTensor.XX) || inverseTensor.XX <= 0 ||
+            !float.IsFinite(inverseTensor.YY) || inverseTensor.YY <= 0 ||
+            !float.IsFinite(inverseTensor.ZZ) || inverseTensor.ZZ <= 0)
+            throw new ArgumentException("Size and mass must produce finite, positive inertia.", paramName);
+    }
+
+    private static void ValidateFinite(Vector3 value, string parameterName)
+    {
+        if (!float.IsFinite(value.X) || !float.IsFinite(value.Y) || !float.IsFinite(value.Z))
+            throw new ArgumentException("Vector components must be finite.", parameterName);
+    }
+
+    private readonly record struct PreviousBodyOverlap(TriggerOverlapEvent Overlap, bool AsleepAtStart);
+
+    private readonly record struct StaticRecord(PhysicsStaticId Id, bool UsesSharedShape, TriggerZoneKind ZoneKind, uint UserTag);
+
+    private sealed class SharedShapeRecord(PhysicsShapeId id)
+    {
+        public readonly PhysicsShapeId Id = id;
+        public int ReferenceCount;
+    }
+
+    private struct ClosestRayHit : IRayHitHandler
+    {
+        public PhysicsWorld World;
+        public CollisionLayer Mask;
+        public CharacterController? IgnoredCharacter;
+        public bool HasIgnoredBody;
+        public int IgnoredBodyHandle;
+        public bool Found;
+        public float Distance;
+        public Vector3 Normal;
+        public CollidableReference Collidable;
+
+        public readonly bool AllowTest(CollidableReference collidable) =>
+            (World.GetFilter(collidable).Layer & Mask) != 0 &&
+            (IgnoredCharacter is null || collidable.Mobility != CollidableMobility.Kinematic ||
+                !ReferenceEquals(World._characterContacts[collidable.BodyHandle].Controller, IgnoredCharacter)) &&
+            (!HasIgnoredBody || collidable.Mobility != CollidableMobility.Dynamic ||
+                collidable.BodyHandle.Value != IgnoredBodyHandle);
+
+        public readonly bool AllowTest(CollidableReference collidable, int childIndex) => AllowTest(collidable);
+
+        public void OnRayHit(in RayData ray, ref float maximumT, float t, Vector3 normal,
+            CollidableReference collidable, int childIndex)
+        {
+            if (Found && t >= Distance)
+                return;
+
+            Found = true;
+            Distance = maximumT = t;
+            Normal = normal;
+            Collidable = collidable;
+        }
+    }
+
+    private struct BroadPhaseOverlapCollector(PhysicsWorld world, Vector3 center, float radiusSquared,
+        CollisionLayer mask, List<PhysicsBodyId> destination, int maxCount) : IBreakableForEach<CollidableReference>
+    {
+        public bool LoopBody(CollidableReference collidable)
+        {
+            if (destination.Count >= maxCount)
+                return false;
+            if (collidable.Mobility != CollidableMobility.Dynamic)
+                return true;
+            if ((world.GetFilter(collidable).Layer & mask) == 0)
+                return true;
+            if (!world._bodyIds.TryGetValue(collidable.BodyHandle, out var bodyId))
+                return true;
+            var reference = world._simulation.Bodies.GetBodyReference(collidable.BodyHandle);
+            var bounds = reference.BoundingBox;
+            var clamped = Vector3.Clamp(center, bounds.Min, bounds.Max);
+            if (Vector3.DistanceSquared(center, clamped) > radiusSquared)
+                return true;
+            destination.Add(bodyId);
+            return destination.Count < maxCount;
+        }
+    }
+}

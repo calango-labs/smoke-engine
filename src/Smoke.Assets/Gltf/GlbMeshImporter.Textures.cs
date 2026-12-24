@@ -1,0 +1,126 @@
+using Smoke.Graphics.Abstractions;
+using System.Text.Json;
+
+namespace Smoke.Assets.Gltf;
+
+public static partial class GlbMeshImporter
+{
+    private sealed class TextureReader(JsonElement root, JsonElement[] views, ReadOnlyMemory<byte> buffer)
+    {
+        private const int MaximumTextures = 256;
+        private const int MaximumImageBytes = 32 * 1024 * 1024;
+        private const int MaximumTotalImageBytes = 128 * 1024 * 1024;
+        private static readonly byte[] PngSignature = [137, 80, 78, 71, 13, 10, 26, 10];
+        private static readonly byte[] JpegSignature = [255, 216, 255];
+        private readonly Dictionary<(int SourceIndex, TextureColorSpace ColorSpace), int> _imageIndices = [];
+        private readonly Dictionary<(int SourceIndex, TextureColorSpace ColorSpace), int> _textureIndices = [];
+        private JsonElement[]? _textures;
+        private JsonElement[]? _samplers;
+        private JsonElement[]? _images;
+        private int _totalImageBytes;
+
+        public List<ImportedImage> Images { get; } = [];
+        public List<MeshTexture> Textures { get; } = [];
+
+        public ImportedImage ReadNamedImage(int sourceIndex) =>
+            Images[ReadImage(sourceIndex, TextureColorSpace.Srgb)];
+
+        public int ReadTexture(JsonElement textureInfo, TextureColorSpace colorSpace, string slotName)
+        {
+            if (OptionalInt32(textureInfo, "texCoord", 0) != 0)
+                throw new NotSupportedException($"{slotName} textures must use TEXCOORD_0 in the preview.");
+            var sourceIndex = RequiredInt32(textureInfo, "index");
+            if (_textureIndices.TryGetValue((sourceIndex, colorSpace), out var textureIndex))
+                return textureIndex;
+            if (Textures.Count >= MaximumTextures)
+                throw new NotSupportedException($"The preview supports up to {MaximumTextures} textures.");
+
+            var texture = GetElement(ref _textures, "textures", sourceIndex);
+            if (!texture.TryGetProperty("source", out _))
+                throw new NotSupportedException($"Texture {sourceIndex} must have a core glTF image source.");
+            var imageIndex = ReadImage(RequiredInt32(texture, "source"), colorSpace);
+            var sampler = texture.TryGetProperty("sampler", out _)
+                ? ReadSampler(GetElement(ref _samplers, "samplers", RequiredInt32(texture, "sampler")))
+                : default;
+            textureIndex = Textures.Count;
+            Textures.Add(new MeshTexture(imageIndex, sampler));
+            _textureIndices.Add((sourceIndex, colorSpace), textureIndex);
+            return textureIndex;
+        }
+
+        private int ReadImage(int sourceIndex, TextureColorSpace colorSpace)
+        {
+            if (_imageIndices.TryGetValue((sourceIndex, colorSpace), out var imageIndex))
+                return imageIndex;
+
+            var image = GetElement(ref _images, "images", sourceIndex);
+            if (image.TryGetProperty("uri", out _))
+                throw new NotSupportedException($"Image {sourceIndex} must be embedded in a GLB buffer view. Image URIs are unsupported.");
+            var format = image.TryGetProperty("mimeType", out var mime) && mime.ValueKind == JsonValueKind.String
+                ? mime.GetString() switch
+                {
+                    "image/png" => ImportedImageFormat.Png,
+                    "image/jpeg" => ImportedImageFormat.Jpeg,
+                    var type => throw new NotSupportedException($"Image {sourceIndex} uses unsupported media type '{type}'. Use PNG or JPEG.")
+                }
+                : throw new InvalidDataException($"Image {sourceIndex} must declare its MIME type.");
+            var viewIndex = RequiredInt32(image, "bufferView");
+            if ((uint)viewIndex >= (uint)views.Length)
+                throw new InvalidDataException($"Image {sourceIndex} references invalid buffer view {viewIndex}.");
+            var view = views[viewIndex];
+            if (RequiredInt32(view, "buffer") != 0 || view.TryGetProperty("byteStride", out _))
+                throw new InvalidDataException($"Image {sourceIndex} must use a contiguous view in the embedded GLB buffer.");
+            var offset = OptionalInt32(view, "byteOffset", 0);
+            var length = RequiredInt32(view, "byteLength");
+            if (offset < 0 || length <= 0 || (long)offset + length > buffer.Length)
+                throw new InvalidDataException($"Image {sourceIndex} lies outside the embedded GLB buffer.");
+            if (length > MaximumImageBytes || _totalImageBytes + length > MaximumTotalImageBytes)
+                throw new NotSupportedException("Embedded images exceed the preview limit of 32 MiB per image and 128 MiB in total.");
+            var pixels = buffer.Slice(offset, length);
+            var signature = format == ImportedImageFormat.Png ? PngSignature : JpegSignature;
+            if (!pixels.Span.StartsWith(signature))
+                throw new InvalidDataException($"Image {sourceIndex} does not match its declared MIME type.");
+
+            imageIndex = Images.Count;
+            Images.Add(new ImportedImage(ReadName(image, $"Image {sourceIndex}"), format, pixels.ToArray())
+            {
+                ColorSpace = colorSpace
+            });
+            _imageIndices.Add((sourceIndex, colorSpace), imageIndex);
+            _totalImageBytes += length;
+            return imageIndex;
+        }
+
+        private JsonElement GetElement(ref JsonElement[]? cache, string arrayName, int index)
+        {
+            cache ??= ToElementArray(RequiredArray(root, arrayName));
+            if ((uint)index >= (uint)cache.Length)
+                throw new InvalidDataException($"glTF '{arrayName}' index {index} is out of range.");
+            return cache[index];
+        }
+
+        private static MeshSampler ReadSampler(JsonElement sampler) => new(
+            ReadWrapMode(sampler, "wrapS"), ReadWrapMode(sampler, "wrapT"),
+            OptionalInt32(sampler, "minFilter", 9729) switch
+            {
+                9728 or 9984 or 9986 => TextureFilter.Nearest,
+                9729 or 9985 or 9987 => TextureFilter.Linear,
+                var filter => throw new InvalidDataException($"Invalid glTF minification filter {filter}.")
+            },
+            OptionalInt32(sampler, "magFilter", 9729) switch
+            {
+                9728 => TextureFilter.Nearest,
+                9729 => TextureFilter.Linear,
+                var filter => throw new InvalidDataException($"Invalid glTF magnification filter {filter}.")
+            });
+
+        private static TextureAddressMode ReadWrapMode(JsonElement sampler, string property) =>
+            OptionalInt32(sampler, property, 10497) switch
+            {
+                10497 => TextureAddressMode.Repeat,
+                33071 => TextureAddressMode.ClampToEdge,
+                33648 => TextureAddressMode.MirroredRepeat,
+                var mode => throw new InvalidDataException($"Invalid glTF texture wrap mode {mode}.")
+            };
+    }
+}

@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="DotRecast.Core" />
+    <PackageReference Include="DotRecast.Detour" />
+    <PackageReference Include="DotRecast.Detour.TileCache" />
+    <PackageReference Include="DotRecast.Recast" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Smoke.Navigation.Tests" />
+    <ProjectReference Include="../Smoke.Mathematics/Smoke.Mathematics.csproj" />
+  </ItemGroup>
+</Project>

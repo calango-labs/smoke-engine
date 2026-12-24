@@ -1,0 +1,96 @@
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D srcTexture;
+layout(rgba16f, set = 0, binding = 1) uniform writeonly image2D dstMip;
+
+layout(push_constant) uniform BloomDownsampleComputeConstants {
+    // xy: 1 / srcAllocExtent, z: isFirstMip (> 0.5 applies Karis + threshold), w: clampMax
+    vec4 texelAndFlags;
+    // x: threshold, y: knee
+    vec4 thresholdParams;
+    // xy: source UV scale (srcActive / srcAlloc), zw: dst active size in pixels.
+    vec4 uvBounds;
+} pc;
+
+float luma(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+float karisWeight(vec3 c) {
+    return 1.0 / (1.0 + luma(c));
+}
+
+vec3 prefilter(vec3 c, float threshold, float knee, float clampMax) {
+    c = min(c, vec3(clampMax));
+    float br = max(c.r, max(c.g, c.b));
+    float soft = br - threshold + knee;
+    soft = clamp(soft, 0.0, 2.0 * knee);
+    soft = soft * soft / max(4.0 * knee, 1e-4);
+    float contrib = max(soft, br - threshold) / max(br, 1e-4);
+    return c * max(contrib, 0.0);
+}
+
+vec3 sampleSrc(vec2 baseUv, vec2 texelOffset, vec2 texelSize, vec2 uvScale) {
+    vec2 halfTexel = 0.5 * texelSize;
+    vec2 p = clamp(baseUv + texelOffset * texelSize, halfTexel, uvScale - halfTexel);
+    return textureLod(srcTexture, p, 0.0).rgb;
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 dstSize = ivec2(pc.uvBounds.zw);
+    if (gid.x >= dstSize.x || gid.y >= dstSize.y)
+        return;
+
+    vec2 uv = (vec2(gid) + 0.5) / pc.uvBounds.zw;
+    vec2 t = pc.texelAndFlags.xy;
+    vec2 uvScale = pc.uvBounds.xy;
+    vec2 baseUv = uv * uvScale;
+
+    vec3 a = sampleSrc(baseUv, vec2(-2.0,  2.0), t, uvScale);
+    vec3 b = sampleSrc(baseUv, vec2( 0.0,  2.0), t, uvScale);
+    vec3 c = sampleSrc(baseUv, vec2( 2.0,  2.0), t, uvScale);
+    vec3 d = sampleSrc(baseUv, vec2(-2.0,  0.0), t, uvScale);
+    vec3 e = sampleSrc(baseUv, vec2( 0.0,  0.0), t, uvScale);
+    vec3 f = sampleSrc(baseUv, vec2( 2.0,  0.0), t, uvScale);
+    vec3 g = sampleSrc(baseUv, vec2(-2.0, -2.0), t, uvScale);
+    vec3 h = sampleSrc(baseUv, vec2( 0.0, -2.0), t, uvScale);
+    vec3 i = sampleSrc(baseUv, vec2( 2.0, -2.0), t, uvScale);
+    vec3 j = sampleSrc(baseUv, vec2(-1.0,  1.0), t, uvScale);
+    vec3 k = sampleSrc(baseUv, vec2( 1.0,  1.0), t, uvScale);
+    vec3 l = sampleSrc(baseUv, vec2(-1.0, -1.0), t, uvScale);
+    vec3 m = sampleSrc(baseUv, vec2( 1.0, -1.0), t, uvScale);
+
+    vec3 outVal;
+    if (pc.texelAndFlags.z > 0.5) {
+        float th = pc.thresholdParams.x;
+        float kn = pc.thresholdParams.y;
+        float cm = pc.texelAndFlags.w;
+        a = prefilter(a, th, kn, cm); b = prefilter(b, th, kn, cm); c = prefilter(c, th, kn, cm);
+        d = prefilter(d, th, kn, cm); e = prefilter(e, th, kn, cm); f = prefilter(f, th, kn, cm);
+        g = prefilter(g, th, kn, cm); h = prefilter(h, th, kn, cm); i = prefilter(i, th, kn, cm);
+        j = prefilter(j, th, kn, cm); k = prefilter(k, th, kn, cm); l = prefilter(l, th, kn, cm);
+        m = prefilter(m, th, kn, cm);
+
+        vec3 g0 = (a + b + d + e) * 0.25;
+        vec3 g1 = (b + c + e + f) * 0.25;
+        vec3 g2 = (d + e + g + h) * 0.25;
+        vec3 g3 = (e + f + h + i) * 0.25;
+        vec3 g4 = (j + k + l + m) * 0.25;
+        float w0 = karisWeight(g0) * 0.125;
+        float w1 = karisWeight(g1) * 0.125;
+        float w2 = karisWeight(g2) * 0.125;
+        float w3 = karisWeight(g3) * 0.125;
+        float w4 = karisWeight(g4) * 0.5;
+        float totalW = max(w0 + w1 + w2 + w3 + w4, 1e-5);
+        outVal = (g0 * w0 + g1 * w1 + g2 * w2 + g3 * w3 + g4 * w4) / totalW;
+    } else {
+        outVal = e * 0.125
+            + (a + c + g + i) * 0.03125
+            + (b + d + f + h) * 0.0625
+            + (j + k + l + m) * 0.125;
+    }
+    imageStore(dstMip, gid, vec4(max(outVal, vec3(0.0)), 1.0));
+}

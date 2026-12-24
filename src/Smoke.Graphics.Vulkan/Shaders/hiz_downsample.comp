@@ -1,0 +1,51 @@
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D srcTex;
+layout(r32f, set = 0, binding = 1) uniform writeonly image2D dstMip;
+
+layout(push_constant) uniform HiZConstants {
+    // x = dstW, y = dstH, z = srcW (or activeRenderW for pass 0), w = srcH (or activeRenderH for pass 0)
+    uvec4 dims;
+    // x > 0.5 -> first pass copy from scene depth to mip 0
+    vec4 params;
+} pc;
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    if (gid.x >= int(pc.dims.x) || gid.y >= int(pc.dims.y))
+        return;
+
+    if (pc.params.x > 0.5) {
+        if (gid.x >= int(pc.dims.z) || gid.y >= int(pc.dims.w)) {
+            imageStore(dstMip, gid, vec4(1.0, 0.0, 0.0, 0.0));
+            return;
+        }
+        float d = texelFetch(srcTex, gid, 0).r;
+        imageStore(dstMip, gid, vec4(d, 0.0, 0.0, 0.0));
+        return;
+    }
+
+    ivec2 srcMax = ivec2(int(pc.dims.z) - 1, int(pc.dims.w) - 1);
+    ivec2 baseCoord = gid * 2;
+    float d00 = texelFetch(srcTex, clamp(baseCoord + ivec2(0, 0), ivec2(0), srcMax), 0).r;
+    float d10 = texelFetch(srcTex, clamp(baseCoord + ivec2(1, 0), ivec2(0), srcMax), 0).r;
+    float d01 = texelFetch(srcTex, clamp(baseCoord + ivec2(0, 1), ivec2(0), srcMax), 0).r;
+    float d11 = texelFetch(srcTex, clamp(baseCoord + ivec2(1, 1), ivec2(0), srcMax), 0).r;
+    float maxZ = max(max(d00, d10), max(d01, d11));
+
+    // Conservative extra column/row sample for odd previous mip dimensions.
+    if ((pc.dims.z & 1u) != 0u && gid.x + 1 == int(pc.dims.x)) {
+        float d20 = texelFetch(srcTex, clamp(baseCoord + ivec2(2, 0), ivec2(0), srcMax), 0).r;
+        float d21 = texelFetch(srcTex, clamp(baseCoord + ivec2(2, 1), ivec2(0), srcMax), 0).r;
+        maxZ = max(maxZ, max(d20, d21));
+    }
+    if ((pc.dims.w & 1u) != 0u && gid.y + 1 == int(pc.dims.y)) {
+        float d02 = texelFetch(srcTex, clamp(baseCoord + ivec2(0, 2), ivec2(0), srcMax), 0).r;
+        float d12 = texelFetch(srcTex, clamp(baseCoord + ivec2(1, 2), ivec2(0), srcMax), 0).r;
+        maxZ = max(maxZ, max(d02, d12));
+    }
+
+    imageStore(dstMip, gid, vec4(maxZ, 0.0, 0.0, 0.0));
+}

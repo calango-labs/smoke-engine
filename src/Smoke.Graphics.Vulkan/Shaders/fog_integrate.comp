@@ -1,0 +1,30 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "fog-common.glsl"
+
+// Walks each froxel column away from the camera. Slice k stores the light scattered toward the camera up to its far edge (rgb) and
+// the transmittance there (a).
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 5, rgba16f) uniform readonly image3D scatter;
+layout(set = 0, binding = 7, rgba16f) uniform writeonly image3D integrated;
+
+void main() {
+    ivec2 id = ivec2(gl_GlobalInvocationID.xy);
+    if (id.x >= FOG_WIDTH || id.y >= FOG_HEIGHT)
+        return;
+    vec3 light = vec3(0.0);
+    float transmittance = 1.0;
+    float near = 0.0;
+    for (int k = 0; k < FOG_DEPTH; k++) {
+        float far = fogSliceDistance(float(k + 1) / float(FOG_DEPTH));
+        vec4 froxel = imageLoad(scatter, ivec3(id, k));
+        float extinction = max(froxel.a, 1e-7);
+        float slice = exp(-extinction * (far - near));
+        // Scattering integrated across the slice under its own extinction, so thick slices do not add energy.
+        light += transmittance * froxel.rgb * ((1.0 - slice) / extinction);
+        transmittance *= slice;
+        imageStore(integrated, ivec3(id, k), vec4(light, transmittance));
+        near = far;
+    }
+}

@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Smoke.Platform.Tests" />
+    <InternalsVisibleTo Include="Smoke.Platform.Aot" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Smoke.Assets/Smoke.Assets.csproj" />
+    <ProjectReference Include="../Smoke.Audio/Smoke.Audio.csproj" />
+    <ProjectReference Include="../Smoke.Core/Smoke.Core.csproj" />
+    <ProjectReference Include="../Smoke.Graphics.Vulkan/Smoke.Graphics.Vulkan.csproj" />
+    <ProjectReference Include="../Smoke.Platform.Windows/Smoke.Platform.Windows.csproj" />
+    <ProjectReference Include="../Smoke.Platform.Sdl/Smoke.Platform.Sdl.csproj" />
+  </ItemGroup>
+</Project>

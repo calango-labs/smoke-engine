@@ -1,0 +1,44 @@
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D srcTexture;
+layout(rgba16f, set = 0, binding = 1) uniform image2D dstMip;
+
+layout(push_constant) uniform BloomUpsampleComputeConstants {
+    // xy: filterRadius in srcTexture UV space, z: weight
+    vec4 params;
+    // xy: source UV scale (srcActive / srcAlloc), zw: dst active size in pixels.
+    vec4 uvBounds;
+} pc;
+
+vec3 sampleSrc(vec2 baseUv, vec2 offset, vec2 halfTexel, vec2 uvScale) {
+    return textureLod(srcTexture, clamp(baseUv + offset, halfTexel, uvScale - halfTexel), 0.0).rgb;
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 dstSize = ivec2(pc.uvBounds.zw);
+    if (gid.x >= dstSize.x || gid.y >= dstSize.y)
+        return;
+
+    vec2 uv = (vec2(gid) + 0.5) / pc.uvBounds.zw;
+    vec2 r = pc.params.xy;
+    vec2 uvScale = pc.uvBounds.xy;
+    vec2 halfTexel = 0.5 / vec2(textureSize(srcTexture, 0));
+    vec2 baseUv = uv * uvScale;
+
+    vec3 a = sampleSrc(baseUv, vec2(-r.x,  r.y), halfTexel, uvScale);
+    vec3 b = sampleSrc(baseUv, vec2( 0.0,  r.y), halfTexel, uvScale);
+    vec3 c = sampleSrc(baseUv, vec2( r.x,  r.y), halfTexel, uvScale);
+    vec3 d = sampleSrc(baseUv, vec2(-r.x,  0.0), halfTexel, uvScale);
+    vec3 e = sampleSrc(baseUv, vec2( 0.0,  0.0), halfTexel, uvScale);
+    vec3 f = sampleSrc(baseUv, vec2( r.x,  0.0), halfTexel, uvScale);
+    vec3 g = sampleSrc(baseUv, vec2(-r.x, -r.y), halfTexel, uvScale);
+    vec3 h = sampleSrc(baseUv, vec2( 0.0, -r.y), halfTexel, uvScale);
+    vec3 i = sampleSrc(baseUv, vec2( r.x, -r.y), halfTexel, uvScale);
+
+    vec3 upsample = (e * 4.0 + (b + d + f + h) * 2.0 + (a + c + g + i)) * (1.0 / 16.0) * pc.params.z;
+    vec3 prev = imageLoad(dstMip, gid).rgb;
+    imageStore(dstMip, gid, vec4(prev + upsample, 1.0));
+}

@@ -1,0 +1,143 @@
+#version 450
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer SourceInstances {
+    float data[];
+} srcInstances;
+
+layout(std430, set = 0, binding = 1) readonly buffer BoundsBuffer {
+    // xyz = world-space bounding sphere center, w = bounding sphere radius (< 0 forces culled)
+    vec4 spheres[];
+} srcBounds;
+
+layout(std430, set = 0, binding = 2) writeonly buffer CulledInstances {
+    float data[];
+} dstInstances;
+
+layout(std430, set = 0, binding = 3) buffer IndirectCommands {
+    // Packed VkDrawIndexedIndirectCommand (5 uints per command: indexCount, instanceCount, firstIndex, vertexOffset, firstInstance)
+    uint words[];
+} drawCmds;
+
+layout(set = 0, binding = 4) uniform sampler2D hiZMap;
+
+layout(std140, set = 0, binding = 5) uniform GpuCullFrameUniforms {
+    mat4 hizWorldToClip;
+    vec4 frustumPlanes[6];
+    // x = hiZEnabled (>0.5), y = activeUvScaleX, z = activeUvScaleY, w = maxHiZMip
+    vec4 hiZParams;
+    // x = activeRenderWidth, y = activeRenderHeight, z = hiZBaseW, w = hiZBaseH
+    vec4 hiZExtent;
+} frameUniforms;
+
+layout(std430, set = 0, binding = 6) buffer DrawCountBuffer {
+    uint counts[];
+} drawCounts;
+
+layout(push_constant) uniform GpuCullConstants {
+    // x = srcOffset, y = instanceCount, z = dstOffset, w = (cmdStart << 16) | cmdCount
+    uvec4 batchInfo;
+    uint batchIndex;
+} pc;
+
+bool testHiZVisible(vec3 center, float radius) {
+    vec3 bMin = center - vec3(radius);
+    vec3 bMax = center + vec3(radius);
+    vec2 minNdc = vec2(1.0);
+    vec2 maxNdc = vec2(-1.0);
+    float minNdcZ = 1.0;
+
+    for (int i = 0; i < 8; i++) {
+        vec3 p = vec3(
+            (i & 1) != 0 ? bMax.x : bMin.x,
+            (i & 2) != 0 ? bMax.y : bMin.y,
+            (i & 4) != 0 ? bMax.z : bMin.z);
+        vec4 clip = frameUniforms.hizWorldToClip * vec4(p, 1.0);
+        if (clip.w <= 1e-4 || clip.z <= 0.0)
+            return true;
+        vec3 ndc = clip.xyz / clip.w;
+        minNdc = min(minNdc, ndc.xy);
+        maxNdc = max(maxNdc, ndc.xy);
+        minNdcZ = min(minNdcZ, ndc.z);
+    }
+
+    if (maxNdc.x < -1.0 || minNdc.x > 1.0 || maxNdc.y < -1.0 || minNdc.y > 1.0 || minNdcZ > 1.0)
+        return true;
+
+    vec2 uvMin = clamp(minNdc * 0.5 + 0.5, vec2(0.0), vec2(1.0)) * frameUniforms.hiZParams.yz;
+    vec2 uvMax = clamp(maxNdc * 0.5 + 0.5, vec2(0.0), vec2(1.0)) * frameUniforms.hiZParams.yz;
+    vec2 pxSpan = (uvMax - uvMin) * frameUniforms.hiZExtent.zw;
+    float lod = ceil(log2(max(max(pxSpan.x, pxSpan.y), 1.0)));
+    lod = clamp(lod, 0.0, frameUniforms.hiZParams.w);
+
+    float d0 = textureLod(hiZMap, vec2(uvMin.x, uvMin.y), lod).r;
+    float d1 = textureLod(hiZMap, vec2(uvMax.x, uvMin.y), lod).r;
+    float d2 = textureLod(hiZMap, vec2(uvMin.x, uvMax.y), lod).r;
+    float d3 = textureLod(hiZMap, vec2(uvMax.x, uvMax.y), lod).r;
+    float maxOccludingZ = max(max(d0, d1), max(d2, d3));
+    return minNdcZ <= maxOccludingZ + 1e-4;
+}
+
+shared uint s_wgCount;
+shared uint s_wgBase;
+
+void main() {
+    if (gl_LocalInvocationIndex == 0u) {
+        s_wgCount = 0u;
+        s_wgBase = 0u;
+    }
+    barrier();
+
+    uint cmdStart = pc.batchInfo.w >> 16u;
+    uint cmdCount = pc.batchInfo.w & 0xFFFFu;
+    uint gid = gl_GlobalInvocationID.x;
+    uint srcIdx = pc.batchInfo.x + gid;
+    bool visible = gid < pc.batchInfo.y && cmdCount > 0u;
+
+    if (visible) {
+        vec4 sphere = srcBounds.spheres[srcIdx];
+        if (sphere.w < 0.0) {
+            visible = false;
+        } else {
+            vec3 center = sphere.xyz;
+            float radius = sphere.w;
+            for (int i = 0; i < 6; i++) {
+                vec4 plane = frameUniforms.frustumPlanes[i];
+                if (dot(plane.xyz, center) + plane.w < -radius) {
+                    visible = false;
+                    break;
+                }
+            }
+            if (visible && frameUniforms.hiZParams.x > 0.5 && !testHiZVisible(center, radius)) {
+                visible = false;
+            }
+        }
+    }
+
+    uint localSlot = visible ? atomicAdd(s_wgCount, 1u) : 0u;
+    barrier();
+
+    if (gl_LocalInvocationIndex == 0u && s_wgCount > 0u) {
+        uint baseSlot = atomicAdd(drawCmds.words[cmdStart * 5u + 1u], s_wgCount);
+        for (uint c = 1u; c < cmdCount; c++) {
+            atomicAdd(drawCmds.words[(cmdStart + c) * 5u + 1u], s_wgCount);
+        }
+        if (baseSlot == 0u) {
+            drawCounts.counts[pc.batchIndex] = cmdCount;
+        }
+        s_wgBase = baseSlot;
+    }
+    barrier();
+
+    if (!visible)
+        return;
+
+    uint dstIdx = pc.batchInfo.z + s_wgBase + localSlot;
+    const uint instanceWords = 19u;
+    uint sBase = srcIdx * instanceWords;
+    uint dBase = dstIdx * instanceWords;
+    for (uint k = 0u; k < instanceWords; k++) {
+        dstInstances.data[dBase + k] = srcInstances.data[sBase + k];
+    }
+}
