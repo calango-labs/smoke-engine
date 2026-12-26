@@ -8,7 +8,7 @@ Three independent workflows run on pull requests, merge groups, main branch push
 | [Native AOT and runtime budgets](../.github/workflows/native-aot.yml) | Trimming, allocations and physics |
 | [GitHub Actions validation](../.github/workflows/workflow-validation.yml) | Validate workflow definitions |
 
-The matrix summary requires every platform to pass. Changes to workflow definitions, build configuration and the performance probe request review from the [code owners](../.github/CODEOWNERS). Enforce those reviews through the main branch ruleset. The jobs use GitHub-hosted machines, read-only repository contents, pinned action revisions and no deployment credentials. Dependabot checks action pins and NuGet dependencies weekly.
+The matrix summary requires every platform to pass. The proposed main branch ruleset requires one approving review and resolution of all review threads. The jobs use GitHub-hosted machines, read-only repository contents, pinned action revisions and no deployment credentials. Dependabot checks action pins and NuGet dependencies weekly.
 
 ## Release tests
 
