@@ -276,6 +276,8 @@ public sealed unsafe partial class VulkanViewportRenderer
     }
 
     /// <summary>Uploads a 24-node volumetric deformation lattice into a 1-based GPU slot (1..64).</summary>
+    internal bool HasDeformationLatticeAllocation => _deformationLatticeBuffer.HasAllocation;
+
     public void SetDeformationLattice(int slot, in MeshDeformationLattice lattice)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -716,7 +718,8 @@ public sealed unsafe partial class VulkanViewportRenderer
             }
             _probeSlotZeroed[_frameIndex] = _reflectionProbeCount == 0;
         }
-        _deformationLatticeBuffer.FlushFrame(_frameIndex);
+        if (_deformationLatticeBuffer.FlushFrame(_frameIndex, out var latticeBytes))
+            _shadowDescriptors.UpdateStorageBuffer(_frameIndex, 8, _deformationLatticeBuffer.Ring.GetBuffer(_frameIndex).Handle, latticeBytes);
 
         if (((int)(uniforms.LocalLightCount.Z + 0.5f) & 1) != 0)
         {

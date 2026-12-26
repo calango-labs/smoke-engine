@@ -10,9 +10,16 @@ namespace Smoke;
 public abstract class Game : GameSubsystem
 {
     private ApplicationWindow? _window;
+    private GraphicsConfiguration? _graphicsConfiguration;
+    private GraphicsQualityProfile? _graphicsProfile;
+    private readonly Lock _graphicsLock = new();
+    private GraphicsQualitySettings _pendingGraphicsQuality;
+    private int _hasPendingGraphicsQuality;
 
     protected ApplicationWindow Window => _window ?? throw new InvalidOperationException(
         "Window is not available until the game is attached to a host.");
+    public GraphicsQualitySettings GraphicsQuality { get; private set; } = GraphicsQualitySettings.Preset(GraphicsQualityLevel.High);
+    public GraphicsQualityProfile GraphicsProfile => _graphicsProfile ??= new GraphicsQualityProfile();
     protected GameScene Scene { get; } = new();
     protected FollowCameraController Camera { get; } = new();
     protected Vector3 Movement { get; private set; }
@@ -81,12 +88,33 @@ public abstract class Game : GameSubsystem
 
     protected sealed override void OnFixedUpdate(in FixedStepContext step) => Update(step.StepSecondsF);
 
+    /// <summary>Queues a graphics quality preset to be applied on the renderer thread before the next draw.</summary>
+    public void SetGraphicsQuality(GraphicsQualityLevel preset) =>
+        SetGraphicsQuality(GraphicsProfile.GetPreset(preset));
+
+    /// <summary>Queues explicit graphics quality settings to be resolved and applied on the renderer thread before the next draw.</summary>
+    public void SetGraphicsQuality(GraphicsQualitySettings settings)
+    {
+        settings.Validate();
+        lock (_graphicsLock)
+        {
+            _pendingGraphicsQuality = settings;
+            Volatile.Write(ref _hasPendingGraphicsQuality, 1);
+        }
+    }
+
     internal void AttachWindow(ApplicationWindow window)
     {
         ArgumentNullException.ThrowIfNull(window);
         if (_window is not null)
             throw new InvalidOperationException($"Game '{GetType().Name}' is already attached to a window.");
         _window = window;
+    }
+
+    internal void AttachGraphics(GraphicsConfiguration configuration)
+    {
+        _graphicsConfiguration = configuration;
+        _graphicsProfile = configuration.Profile;
     }
 
     internal void Move(Vector3 direction) => Movement = direction.LengthSquared() > 1
@@ -100,12 +128,47 @@ public abstract class Game : GameSubsystem
 
     internal void InitializeView(IViewportRenderer renderer)
     {
+        var profile = GraphicsProfile;
+        GraphicsQualitySettings initial;
+        if (TryTakeGraphicsQuality(out var pending))
+        {
+            initial = pending;
+        }
+        else if (_graphicsConfiguration is { } cfg)
+        {
+            initial = cfg.InitialSettings ?? profile.GetPreset(
+                cfg.AutoDetectPreset && renderer.GetSelectedDevice() is { } device
+                    ? GraphicsQualitySettings.SuggestPreset(device)
+                    : cfg.DefaultPreset);
+        }
+        else
+        {
+            initial = profile.GetPreset(GraphicsQualityLevel.High);
+        }
+
+        GraphicsQuality = profile.Apply(renderer, initial);
         ConfigureRenderer(renderer);
         Scene.Initialize(renderer);
     }
 
+    private bool TryTakeGraphicsQuality(out GraphicsQualitySettings settings)
+    {
+        settings = default;
+        if (Volatile.Read(ref _hasPendingGraphicsQuality) == 0)
+            return false;
+
+        lock (_graphicsLock)
+        {
+            settings = _pendingGraphicsQuality;
+            Volatile.Write(ref _hasPendingGraphicsQuality, 0);
+            return true;
+        }
+    }
+
     internal void Present(IViewportRenderer renderer)
     {
+        if (TryTakeGraphicsQuality(out var pending))
+            GraphicsQuality = GraphicsProfile.Apply(renderer, pending);
         Scene.Draw(renderer);
         renderer.SetCamera(Camera.GetCamera());
         Draw(renderer);

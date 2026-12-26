@@ -38,21 +38,22 @@ internal struct DeformationLatticeSsbo
 /// </summary>
 internal sealed unsafe class VulkanDeformationLatticeBuffer(IVulkanPassHost host, int maxFramesInFlight)
 {
-    private readonly GpuDeformationLattice[] _cpuLattices = new GpuDeformationLattice[ISceneRenderQueue.MaxDeformationLatticeSlots];
+    private GpuDeformationLattice[]? _cpuLattices;
     private readonly ulong[] _dirtyMaskByFrame = new ulong[maxFramesInFlight];
 
-    public VulkanMappedBufferRing<DeformationLatticeSsbo> Ring { get; } =
+    public bool HasAllocation => _cpuLattices is not null;
+
+    public VulkanMappedBufferRing<GpuDeformationLattice> Ring { get; } =
         new(host, maxFramesInFlight, BufferUsageFlags.StorageBufferBit, "deformation lattices");
 
     public void Create()
     {
+        // Bind a single zeroed placeholder lattice until a game activates a deformation slot.
         for (var slot = 0; slot < maxFramesInFlight; slot++)
         {
-            var ptr = Ring.AcquireMappedPointer(slot, 1, out _);
-            new Span<GpuDeformationLattice>(&ptr->Lattices, ISceneRenderQueue.MaxDeformationLatticeSlots).Clear();
-            _dirtyMaskByFrame[slot] = 0;
+            *Ring.AcquireMappedPointer(slot, 1, out _) = default;
+            _dirtyMaskByFrame[slot] = _cpuLattices is not null ? ulong.MaxValue : 0UL;
         }
-        Array.Clear(_cpuLattices);
     }
 
     public void Set(int oneBasedSlot, in MeshDeformationLattice lattice)
@@ -77,6 +78,7 @@ internal sealed unsafe class VulkanDeformationLatticeBuffer(IVulkanPassHost host
                 packed.Nodes[i] = new Vector4(lattice.Displacements[i], 0f);
         }
 
+        _cpuLattices ??= new GpuDeformationLattice[ISceneRenderQueue.MaxDeformationLatticeSlots];
         _cpuLattices[index] = packed;
         var bit = 1UL << index;
         for (var f = 0; f < _dirtyMaskByFrame.Length; f++)
@@ -89,6 +91,8 @@ internal sealed unsafe class VulkanDeformationLatticeBuffer(IVulkanPassHost host
             throw new ArgumentOutOfRangeException(nameof(oneBasedSlot),
                 $"Deformation lattice slot must lie in [1, {ISceneRenderQueue.MaxDeformationLatticeSlots}].");
 
+        if (_cpuLattices is null)
+            return;
         var index = oneBasedSlot - 1;
         _cpuLattices[index] = default;
         var bit = 1UL << index;
@@ -96,20 +100,30 @@ internal sealed unsafe class VulkanDeformationLatticeBuffer(IVulkanPassHost host
             _dirtyMaskByFrame[f] |= bit;
     }
 
-    public void FlushFrame(int frameSlot)
+    public bool FlushFrame(int frameSlot, out ulong updatedByteLength)
     {
+        updatedByteLength = 0;
         var mask = _dirtyMaskByFrame[frameSlot];
-        if (mask == 0UL)
-            return;
+        if (mask == 0UL || _cpuLattices is null)
+            return false;
 
-        var ptr = Ring.AcquireMappedPointer(frameSlot, 1, out _);
-        while (mask != 0UL)
+        var dst = Ring.AcquireMappedSpan(frameSlot, ISceneRenderQueue.MaxDeformationLatticeSlots, out var grew);
+        if (grew)
         {
-            var index = BitOperations.TrailingZeroCount(mask);
-            ptr->Lattices[index] = _cpuLattices[index];
-            mask &= mask - 1UL;
+            _cpuLattices.AsSpan().CopyTo(dst);
+            updatedByteLength = Ring.GetByteLength(frameSlot);
+        }
+        else
+        {
+            while (mask != 0UL)
+            {
+                var index = BitOperations.TrailingZeroCount(mask);
+                dst[index] = _cpuLattices[index];
+                mask &= mask - 1UL;
+            }
         }
         _dirtyMaskByFrame[frameSlot] = 0UL;
+        return grew;
     }
 
     public void Destroy() => Ring.DestroyAll();

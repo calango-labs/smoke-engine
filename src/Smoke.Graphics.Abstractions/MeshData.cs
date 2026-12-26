@@ -171,6 +171,18 @@ public readonly record struct MeshMaterial(string Name, float Red, float Green, 
 
     /// <summary>Specular microfacet anisotropy [-1..1] aligned with vertex tangent/bitangent (0 = isotropic).</summary>
     public float AnisotropyStrength { get; init; }
+
+    /// <summary>Optional custom material shader registered with <see cref="IMaterialShaderRegistry"/>.</summary>
+    public MaterialShaderHandle CustomShader { get; init; }
+
+    /// <summary>Custom per-material shader parameters exposed as <c>material.customParams[0..3]</c>.</summary>
+    public Vector4 CustomParams0 { get; init; }
+    /// <inheritdoc cref="CustomParams0"/>
+    public Vector4 CustomParams1 { get; init; }
+    /// <inheritdoc cref="CustomParams0"/>
+    public Vector4 CustomParams2 { get; init; }
+    /// <inheritdoc cref="CustomParams0"/>
+    public Vector4 CustomParams3 { get; init; }
 }
 
 /// <summary>An indexed range rendered with one material.</summary>
@@ -251,7 +263,9 @@ public sealed class MeshData
                 material.Metallic is < 0 or > 1 || material.Roughness is < 0 or > 1 ||
                 material.NormalScale < 0 || material.OcclusionStrength is < 0 or > 1 || material.AlphaCutoff < 0 ||
                 !Enum.IsDefined(material.AlphaMode) ||
-                material.EmissiveRed < 0 || material.EmissiveGreen < 0 || material.EmissiveBlue < 0)
+                material.EmissiveRed < 0 || material.EmissiveGreen < 0 || material.EmissiveBlue < 0 ||
+                !IsFinite(material.CustomParams0) || !IsFinite(material.CustomParams1) ||
+                !IsFinite(material.CustomParams2) || !IsFinite(material.CustomParams3))
                 throw new ArgumentException($"Material {index} contains invalid factors.", nameof(materials));
         }
         for (var index = 0; index < primitives.Length; index++)
@@ -275,6 +289,9 @@ public sealed class MeshData
     public ReadOnlyMemory<uint> Indices => _indices;
     public ReadOnlyMemory<MeshPrimitive> Primitives => _primitives;
     public ReadOnlyMemory<MeshMaterial> Materials => _materials;
+
+    private static bool IsFinite(Vector4 value) =>
+        float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z) && float.IsFinite(value.W);
 
     private static uint GetIndexCount(uint[] indices)
     {

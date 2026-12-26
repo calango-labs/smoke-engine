@@ -50,6 +50,8 @@ layout(std140, set = 0, binding = 5) uniform MaterialUniforms {
     vec4 splatMeters[2];
     // Extended surface shading: x = subsurface, y = clearcoat strength, z = clearcoat roughness, w = anisotropy.
     vec4 extendedSurface;
+    // Game-defined custom material parameters (MeshMaterial.CustomParams0..3).
+    vec4 customParams[4];
 } material;
 
 // Terrain splat arrays (bindings 6-8, only sampled when surfaceFlags.z is 1): albedo RGB + layer height in A; the normal

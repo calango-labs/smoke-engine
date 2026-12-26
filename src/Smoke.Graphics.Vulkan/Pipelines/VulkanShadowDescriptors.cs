@@ -209,6 +209,23 @@ internal sealed unsafe class VulkanShadowDescriptors(IVulkanPassHost host, int m
             VulkanResult.EnsureSuccess(vk.AllocateDescriptorSets(device, &allocation, sets), "vkAllocateDescriptorSets(shadow)");
     }
 
+    public void UpdateStorageBuffer(int slot, uint binding, Silk.NET.Vulkan.Buffer buffer, ulong range)
+    {
+        if (_sets.Length == 0 || _sets[slot].Handle == 0 || buffer.Handle == 0)
+            return;
+        var info = new DescriptorBufferInfo { Buffer = buffer, Offset = 0, Range = range };
+        var write = new WriteDescriptorSet
+        {
+            SType = StructureType.WriteDescriptorSet,
+            DstSet = _sets[slot],
+            DstBinding = binding,
+            DescriptorCount = 1,
+            DescriptorType = DescriptorType.StorageBuffer,
+            PBufferInfo = &info
+        };
+        host.Vk.UpdateDescriptorSets(host.Device, 1, &write, 0, null);
+    }
+
     public void WriteInitial<TUniform, TLocalLight, TCluster, TProbe, TLattice>(
         ImageView shadowArrayView,
         VulkanUniformBufferRing<TUniform> uniformRing,
@@ -266,19 +283,19 @@ internal sealed unsafe class VulkanShadowDescriptors(IVulkanPassHost host, int m
             {
                 Buffer = rainOcclusionRing.GetBuffer(slot).Handle,
                 Offset = 0,
-                Range = (ulong)(RainOcclusionLayout.CellCount * sizeof(float))
+                Range = rainOcclusionRing.GetByteLength(slot)
             };
             rippleInfos[slot] = new DescriptorBufferInfo
             {
                 Buffer = waterRippleRing.GetBuffer(slot).Handle,
                 Offset = 0,
-                Range = (ulong)((4 + WaterRippleLayout.CellCount) * sizeof(uint))
+                Range = waterRippleRing.GetByteLength(slot)
             };
             latticeInfos[slot] = new DescriptorBufferInfo
             {
                 Buffer = latticeRing.GetBuffer(slot).Handle,
                 Offset = 0,
-                Range = (ulong)sizeof(TLattice)
+                Range = latticeRing.GetByteLength(slot)
             };
             var wBase = slot * InitialWrites;
             writes[wBase] = new WriteDescriptorSet

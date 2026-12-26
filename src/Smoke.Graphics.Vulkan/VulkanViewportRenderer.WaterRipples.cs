@@ -9,11 +9,13 @@ public sealed partial class VulkanViewportRenderer
     private const int WaterRippleHeader = 4;
     private const int WaterRippleBufferCount = WaterRippleHeader + WaterRippleLayout.CellCount;
 
-    private readonly uint[] _waterRipples = new uint[WaterRippleLayout.CellCount];
+    private uint[]? _waterRipples;
     private readonly int[] _waterRippleSlotVersions = new int[MaxFramesInFlight];
     private int _waterRippleVersion;
     private bool _hasWaterRipples;
     private Vector2 _waterRippleOrigin;
+
+    internal bool HasWaterRippleAllocation => _waterRipples is not null;
 
     /// <inheritdoc />
     public void SetWaterRipples(ReadOnlySpan<uint> cells, Vector2 origin)
@@ -26,6 +28,7 @@ public sealed partial class VulkanViewportRenderer
             return;
         }
         ArgumentOutOfRangeException.ThrowIfNotEqual(cells.Length, WaterRippleLayout.CellCount, nameof(cells));
+        _waterRipples ??= new uint[WaterRippleLayout.CellCount];
         cells.CopyTo(_waterRipples);
         _waterRippleOrigin = origin;
         _hasWaterRipples = true;
@@ -34,27 +37,39 @@ public sealed partial class VulkanViewportRenderer
 
     private void CreateWaterRippleBuffers()
     {
-        // The descriptor sets point at every slot from the start, so each slot exists before they are written.
+        // Bind a 16-byte header placeholder until a game supplies ripples.
         for (var slot = 0; slot < MaxFramesInFlight; slot++)
         {
-            _waterRippleRing.AcquireMappedSpan(slot, WaterRippleBufferCount, out _).Clear();
-            _waterRippleSlotVersions[slot] = _waterRippleVersion;
+            _waterRippleRing.AcquireMappedSpan(slot, WaterRippleHeader, out _).Clear();
+            _waterRippleSlotVersions[slot] = _hasWaterRipples ? _waterRippleVersion - 1 : _waterRippleVersion;
         }
     }
 
-    /// <summary>Copies the map into this frame's slot when it changed.</summary>
+    /// <summary>Copies the map into this frame's slot when it changed, growing the slot lazily on first use.</summary>
     private void WriteWaterRipples()
     {
         var slot = _frameIndex;
         if (_waterRippleSlotVersions[slot] == _waterRippleVersion)
             return;
-        var buffer = _waterRippleRing.AcquireMappedSpan(slot, WaterRippleBufferCount, out _);
-        buffer[0] = BitConverter.SingleToUInt32Bits(_waterRippleOrigin.X);
-        buffer[1] = BitConverter.SingleToUInt32Bits(_waterRippleOrigin.Y);
-        buffer[2] = BitConverter.SingleToUInt32Bits(WaterRippleLayout.CellSize);
-        buffer[3] = BitConverter.SingleToUInt32Bits(_hasWaterRipples ? 1f : 0f);
-        if (_hasWaterRipples)
-            _waterRipples.AsSpan().CopyTo(buffer[WaterRippleHeader..]);
+        if (_hasWaterRipples && _waterRipples is { } ripples)
+        {
+            var buffer = _waterRippleRing.AcquireMappedSpan(slot, WaterRippleBufferCount, out var grew);
+            if (grew)
+                _shadowDescriptors.UpdateStorageBuffer(slot, 14, _waterRippleRing.GetBuffer(slot).Handle, _waterRippleRing.GetByteLength(slot));
+            buffer[0] = BitConverter.SingleToUInt32Bits(_waterRippleOrigin.X);
+            buffer[1] = BitConverter.SingleToUInt32Bits(_waterRippleOrigin.Y);
+            buffer[2] = BitConverter.SingleToUInt32Bits(WaterRippleLayout.CellSize);
+            buffer[3] = BitConverter.SingleToUInt32Bits(1f);
+            ripples.AsSpan().CopyTo(buffer[WaterRippleHeader..]);
+        }
+        else
+        {
+            var buffer = _waterRippleRing.AcquireMappedSpan(slot, WaterRippleHeader, out _);
+            buffer[0] = BitConverter.SingleToUInt32Bits(_waterRippleOrigin.X);
+            buffer[1] = BitConverter.SingleToUInt32Bits(_waterRippleOrigin.Y);
+            buffer[2] = BitConverter.SingleToUInt32Bits(WaterRippleLayout.CellSize);
+            buffer[3] = 0u;
+        }
         _waterRippleSlotVersions[slot] = _waterRippleVersion;
     }
 }

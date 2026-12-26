@@ -199,13 +199,16 @@ public sealed unsafe partial class VulkanViewportRenderer
 
     private void EnsureSkinnedPipelines()
     {
-        if (_pipelines.SkinnedOpaque.Handle != 0 || _device.Handle == 0 || _pipelineLayout.Handle == 0)
+        // The preliminary pipeline owns this slot until the asynchronous opaque variant is ready.
+        if (_pipelines.SkinnedOpaque.Handle != 0 || _prelimSkinnedPipeline.Handle != 0 ||
+            _device.Handle == 0 || _pipelineLayout.Handle == 0)
             return;
 
         var asyncCompiler = AsyncPipelineCompilationEnabled && _pipelineCreationCacheControlEnabled
             ? _asyncPipelineCompiler
             : null;
-        var generation = asyncCompiler is not null ? asyncCompiler.BeginGeneration(_vk!, _device, _shaderOverrideDirectory) : 0;
+        // Skinned variants belong to the same swapchain. Starting a generation here cancels pending scene variants.
+        var generation = asyncCompiler?.CurrentGeneration ?? 0;
         var fragmentShader = VulkanShaderLoader.CreateModule(_vk!, _device, "Smoke.Graphics.Vulkan.Shaders.viewport.frag.spv", overrideDirectory: _shaderOverrideDirectory);
         ShaderModule prelimFragmentShader = default;
         ShaderModule depthMaskFragmentShader = default;
@@ -509,15 +512,15 @@ public sealed unsafe partial class VulkanViewportRenderer
         var firstInstance = 0;
         var pushStages = ShaderStageFlags.VertexBit | ShaderStageFlags.FragmentBit;
         var currentCull = (CullModeFlags)(-1);
-        var targetPipeline = translucentPass
+        var defaultPipeline = translucentPass
             ? _pipelines.SkinnedBlend
             : useDepthEqual ? _pipelines.SkinnedDepthEqual : _pipelines.SkinnedOpaque;
-        if (targetPipeline.Handle == 0)
+        if (defaultPipeline.Handle == 0)
         {
-            targetPipeline = _prelimSkinnedPipeline;
+            defaultPipeline = _prelimSkinnedPipeline;
             _asyncPipelineCompiler.RecordFallbackDraw();
         }
-        _vk!.CmdBindPipeline(_commandBuffer, PipelineBindPoint.Graphics, targetPipeline);
+        Pipeline boundPipeline = default;
         BindShadowAndPaletteSets();
         VkBuffer* vertexBuffers = stackalloc VkBuffer[3];
         ulong* offsets = stackalloc ulong[3] { 0, 0, 0 };
@@ -538,12 +541,33 @@ public sealed unsafe partial class VulkanViewportRenderer
                         hasTranslucent = true;
                     continue;
                 }
+                var targetPipeline = defaultPipeline;
+                if (material.CustomShader.IsValid && _customMaterialPipelines is not null)
+                {
+                    var colorMode = translucentPass
+                        ? PipelineColorMode.Blend
+                        : useDepthEqual && !_customMaterialPipelines.ModifiesVertexPosition(material.CustomShader)
+                            ? PipelineColorMode.DepthEqual
+                            : PipelineColorMode.Opaque;
+                    if (_customMaterialPipelines.TryGetOrCreatePipeline(
+                        _vk!, _device, _pipelineCache, material.CustomShader, PipelineVertexMode.Skinned, colorMode,
+                        _hdrFormat, _depthFormat, _skinnedPipelineLayout, _msaaSamples, (uint)sizeof(GpuSkinnedInstance),
+                        _shaderOverrideDirectory, out var customPipeline))
+                    {
+                        targetPipeline = customPipeline;
+                    }
+                }
+                if (targetPipeline.Handle != boundPipeline.Handle)
+                {
+                    _vk!.CmdBindPipeline(_commandBuffer, PipelineBindPoint.Graphics, targetPipeline);
+                    boundPipeline = targetPipeline;
+                }
                 if (!batchDraws)
                 {
                     vertexBuffers[0] = geometry.Vertices.Handle;
                     vertexBuffers[1] = _skinnedInstanceBuffer.Handle;
                     vertexBuffers[2] = geometry.SkinWeights.Handle;
-                    _vk.CmdBindVertexBuffers(_commandBuffer, 0, 3, vertexBuffers, offsets);
+                    _vk!.CmdBindVertexBuffers(_commandBuffer, 0, 3, vertexBuffers, offsets);
                     _vk.CmdBindIndexBuffer(_commandBuffer, geometry.Indices.Handle, 0, IndexType.Uint32);
                     batchDraws = true;
                 }
@@ -552,7 +576,7 @@ public sealed unsafe partial class VulkanViewportRenderer
                     : CullModeFlags.BackBit;
                 if (desiredCull != currentCull)
                 {
-                    _vk.CmdSetCullMode(_commandBuffer, desiredCull);
+                    _vk!.CmdSetCullMode(_commandBuffer, desiredCull);
                     currentCull = desiredCull;
                 }
                 sceneConstants.BaseColor = Vector4.One;
@@ -560,7 +584,7 @@ public sealed unsafe partial class VulkanViewportRenderer
                 sceneConstants.Roughness = material.Roughness;
                 sceneConstants.UseVertexNormals = primitive.HasVertexNormals ? 1f : 0f;
                 var descriptor = geometry.MaterialDescriptors[(int)primitive.MaterialIndex];
-                _vk.CmdBindDescriptorSets(_commandBuffer, PipelineBindPoint.Graphics, _skinnedPipelineLayout, 0, 1, &descriptor, 0, null);
+                _vk!.CmdBindDescriptorSets(_commandBuffer, PipelineBindPoint.Graphics, _skinnedPipelineLayout, 0, 1, &descriptor, 0, null);
                 _vk.CmdPushConstants(_commandBuffer, _skinnedPipelineLayout, pushStages, 0, (uint)sizeof(SceneConstants), &sceneConstants);
                 _vk.CmdDrawIndexed(_commandBuffer, primitive.IndexCount, (uint)batch.VisibleCount, primitive.FirstIndex, 0, (uint)firstInstance);
                 submittedTriangles += (long)(primitive.IndexCount / 3) * batch.VisibleCount;
@@ -598,6 +622,8 @@ public sealed unsafe partial class VulkanViewportRenderer
                 var material = materials[(int)primitive.MaterialIndex];
                 if (material.AlphaMode == MaterialAlphaMode.Blend)
                     continue;
+                if (material.CustomShader.IsValid && _customMaterialPipelines?.ModifiesVertexPosition(material.CustomShader) == true)
+                    continue;
                 var needsMask = material.AlphaMode == MaterialAlphaMode.Mask || batch.HasPartialOpacity;
                 var targetPipeline = needsMask ? _pipelines.SkinnedDepthMask : _pipelines.SkinnedDepthOnly;
                 if (targetPipeline.Handle != boundPipeline.Handle)
@@ -610,7 +636,7 @@ public sealed unsafe partial class VulkanViewportRenderer
                     : CullModeFlags.BackBit;
                 if (desiredCull != currentCull)
                 {
-                    _vk.CmdSetCullMode(_commandBuffer, desiredCull);
+                    _vk!.CmdSetCullMode(_commandBuffer, desiredCull);
                     currentCull = desiredCull;
                 }
                 sceneConstants.BaseColor = Vector4.One;
@@ -620,7 +646,7 @@ public sealed unsafe partial class VulkanViewportRenderer
                 if (needsMask)
                 {
                     var descriptor = geometry.MaterialDescriptors[(int)primitive.MaterialIndex];
-                    _vk.CmdBindDescriptorSets(_commandBuffer, PipelineBindPoint.Graphics, _skinnedPipelineLayout, 0, 1, &descriptor, 0, null);
+                    _vk!.CmdBindDescriptorSets(_commandBuffer, PipelineBindPoint.Graphics, _skinnedPipelineLayout, 0, 1, &descriptor, 0, null);
                 }
                 _vk.CmdPushConstants(_commandBuffer, _skinnedPipelineLayout, pushStages, 0, (uint)sizeof(SceneConstants), &sceneConstants);
                 _vk.CmdDrawIndexed(_commandBuffer, primitive.IndexCount, (uint)batch.VisibleCount, primitive.FirstIndex, 0, (uint)firstInstance);
@@ -686,7 +712,7 @@ public sealed unsafe partial class VulkanViewportRenderer
                 if (isMasked)
                 {
                     var descriptor = geometry.MaterialDescriptors[matIndex];
-                    _vk.CmdBindDescriptorSets(_commandBuffer, PipelineBindPoint.Graphics, _skinnedPipelineLayout, 0, 1, &descriptor, 0, null);
+                    _vk!.CmdBindDescriptorSets(_commandBuffer, PipelineBindPoint.Graphics, _skinnedPipelineLayout, 0, 1, &descriptor, 0, null);
                 }
                 _vk.CmdDrawIndexed(_commandBuffer, primitive.IndexCount, (uint)casterCount, primitive.FirstIndex, 0, (uint)firstInstance);
                 draws++;

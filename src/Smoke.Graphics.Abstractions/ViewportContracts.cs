@@ -683,9 +683,11 @@ public interface IFrameCapture
 }
 
 /// <summary>Graphics-API-agnostic viewport renderer contract shared by runtime applications, demos, and tools.</summary>
-public interface IViewportRenderer : IRenderSettings, ISceneRenderQueue, IUIRenderer, IFrameCapture, IDisposable
+public interface IViewportRenderer : IRenderSettings, ISceneRenderQueue, IUIRenderer, IFrameCapture, IMaterialShaderRegistry, IDisposable
 {
     string DeviceName { get; }
+    /// <summary>Resolve the rendering adapter on the renderer thread, even before the first frame.</summary>
+    GraphicsDeviceInfo? GetSelectedDevice() => null;
     uint Width { get; }
     uint Height { get; }
     ulong PresentedFrameCount { get; }

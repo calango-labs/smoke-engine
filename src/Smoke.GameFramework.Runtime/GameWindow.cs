@@ -34,6 +34,7 @@ public class GameWindow : IRuntimeApplication<IViewportRenderer>, IDisposable, I
         _configuration = configuration;
         Window = new ApplicationWindow(configuration.Window);
         game.AttachWindow(Window);
+        game.AttachGraphics(configuration.Graphics);
         using var builder = new GameHostBuilder();
         _host = builder.AddSubsystem(game).Build();
         if (initialize)

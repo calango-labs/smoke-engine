@@ -259,20 +259,22 @@ public sealed unsafe partial class VulkanViewportRenderer
         FinishUploadMeasurement(start, ref _imageTime);
         start = StartUploadMeasurement();
 #endif
-        var alignedStride = AlignUp((ulong)sizeof(GpuMaterialParams), _minUniformBufferOffsetAlignment);
+        ulong uniformBytes = 0;
+        foreach (ref readonly var material in materials)
+            uniformBytes += MaterialStride(material.CustomShader.IsValid, _minUniformBufferOffsetAlignment);
         resources.MaterialUniforms.ExcludeFromMeshUsage = true;
-        CreateBuffer(alignedStride * (ulong)materials.Length, BufferUsageFlags.UniformBufferBit,
+        CreateBuffer(uniformBytes, BufferUsageFlags.UniformBufferBit,
             MemoryPropertyFlags.HostVisibleBit | MemoryPropertyFlags.HostCoherentBit, ref resources.MaterialUniforms);
         void* mapped = null;
         EnsureSuccess(_vk!.MapMemory(_device, resources.MaterialUniforms.Memory, 0,
-            alignedStride * (ulong)materials.Length, 0, &mapped), "vkMapMemory(material uniforms)");
+            uniformBytes, 0, &mapped), "vkMapMemory(material uniforms)");
         try
         {
-            var basePtr = (byte*)mapped;
+            var destination = (byte*)mapped;
             for (var i = 0; i < materials.Length; i++)
             {
                 ref readonly var mat = ref materials[i];
-                *(GpuMaterialParams*)(basePtr + (ulong)i * alignedStride) = new GpuMaterialParams
+                var gpu = new GpuMaterialParams
                 {
                     BaseColorFactor = new Vector4(mat.Red, mat.Green, mat.Blue, mat.Alpha),
                     EmissiveAlpha = new Vector4(mat.EmissiveRed, mat.EmissiveGreen, mat.EmissiveBlue,
@@ -295,16 +297,23 @@ public sealed unsafe partial class VulkanViewportRenderer
                         Math.Clamp(mat.SubsurfaceStrength, 0f, 1f),
                         Math.Clamp(mat.ClearcoatStrength, 0f, 1f),
                         Math.Clamp(mat.ClearcoatRoughness, 0.04f, 1f),
-                        Math.Clamp(mat.AnisotropyStrength, -1f, 1f))
+                        Math.Clamp(mat.AnisotropyStrength, -1f, 1f)),
+                    CustomParams0 = mat.CustomParams0,
+                    CustomParams1 = mat.CustomParams1,
+                    CustomParams2 = mat.CustomParams2,
+                    CustomParams3 = mat.CustomParams3
                 };
                 if (mat is { FoliageCard: true, FoliageColors: { } palette })
                 {
-                    ref var gpu = ref *(GpuMaterialParams*)(basePtr + (ulong)i * alignedStride);
                     gpu.FoliagePalette0 = new Vector4(palette.ShadeA, 1f);
                     gpu.FoliagePalette1 = new Vector4(palette.LightA, palette.VertexShading ? 1f : 0f);
                     gpu.FoliagePalette2 = new Vector4(palette.ShadeB, Math.Clamp(mat.SplatRockLayer, 0, 7));
                     gpu.FoliagePalette3 = new Vector4(palette.LightB, 0f);
                 }
+                var custom = mat.CustomShader.IsValid;
+                var size = MaterialSize(custom);
+                System.Buffer.MemoryCopy(&gpu, destination, size, size);
+                destination += MaterialStride(custom, _minUniformBufferOffsetAlignment);
             }
         }
         finally
@@ -324,8 +333,12 @@ public sealed unsafe partial class VulkanViewportRenderer
             PPoolSizes = sizes
         };
         EnsureSuccess(_vk.CreateDescriptorPool(_device, &poolInfo, null, out resources.DescriptorPool), "vkCreateDescriptorPool(material PBR)");
+        ulong uniformOffset = 0;
         for (var i = 0; i < materials.Length; i++)
-            WriteMaterialDescriptor(resources, i, in materials[i], textures, (ulong)i * alignedStride);
+        {
+            WriteMaterialDescriptor(resources, i, in materials[i], textures, uniformOffset);
+            uniformOffset += MaterialStride(materials[i].CustomShader.IsValid, _minUniformBufferOffsetAlignment);
+        }
 
         RegisterBindlessResources(resources, materials, textures);
 #if SMOKE_UPLOAD_DIAGNOSTICS
@@ -429,6 +442,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             if (mat.AlphaMode == MaterialAlphaMode.Blend)
                 continue;
             if (mat.AlphaMode != MaterialAlphaMode.Opaque || mat.ShaderPreset != MaterialShaderPreset.StandardPbr ||
+                mat.CustomShader.IsValid ||
                 mat.TerrainSplat || mat.FoliageCard || mat.SoftVolume || mat.SubsurfaceStrength != 0f ||
                 mat.ClearcoatStrength != 0f || mat.AnisotropyStrength != 0f)
                 return OpaqueShader.Full;
@@ -470,7 +484,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             if (mat.AlphaMode == MaterialAlphaMode.Blend)
                 continue;
 
-            if (resources.BindlessMaterialSlots[matIndex] < 0)
+            if (mat.CustomShader.IsValid || resources.BindlessMaterialSlots[matIndex] < 0)
             {
                 resources.AllOpaqueBindlessReady = false;
                 return;
@@ -676,13 +690,19 @@ public sealed unsafe partial class VulkanViewportRenderer
         }
     }
 
+    // The four trailing vec4s in the generated layout are only read by custom shaders.
+    private static ulong MaterialSize(bool custom) =>
+        (ulong)(sizeof(GpuMaterialParams) - (custom ? 0 : 4 * sizeof(Vector4)));
+
+    internal static ulong MaterialStride(bool custom, ulong alignment) => AlignUp(MaterialSize(custom), alignment);
+
     private void WriteMaterialDescriptor(MeshResources resources, int materialIndex, in MeshMaterial material,
         ReadOnlySpan<MeshTexture> textures, ulong uniformOffset) =>
         VulkanTextureUploader.WriteMaterialDescriptor(
             _vk!, _device, _baseColorLayout, _samplerCache, _defaultTextures,
             resources.Images, resources.DescriptorPool, in resources.MaterialUniforms,
             resources.MaterialDescriptors, materialIndex, in material, textures, uniformOffset,
-            (ulong)sizeof(GpuMaterialParams));
+            MaterialSize(material.CustomShader.IsValid));
 
     private static Format ToVulkanFormat(TexturePixelFormat pixelFormat, TextureColorSpace colorSpace) =>
         VulkanTextureValidation.ToVulkanFormat(pixelFormat, colorSpace);
