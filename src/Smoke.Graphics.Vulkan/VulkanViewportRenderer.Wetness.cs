@@ -6,12 +6,14 @@ namespace Smoke.Graphics.Vulkan;
 
 public sealed partial class VulkanViewportRenderer
 {
-    private readonly float[] _rainOcclusion = new float[RainOcclusionLayout.CellCount];
+    private float[]? _rainOcclusion;
     private readonly int[] _rainOcclusionSlotVersions = new int[MaxFramesInFlight];
     private int _rainOcclusionVersion;
     private bool _hasRainOcclusion;
     private Vector3 _rainOcclusionCenter;
     private ViewportSurfaceWetness _surfaceWetness;
+
+    internal bool HasRainOcclusionAllocation => _rainOcclusion is not null;
 
     /// <inheritdoc />
     public ViewportSurfaceWetness SurfaceWetness
@@ -36,6 +38,7 @@ public sealed partial class VulkanViewportRenderer
             return;
         }
         ArgumentOutOfRangeException.ThrowIfNotEqual(heights.Length, RainOcclusionLayout.CellCount, nameof(heights));
+        _rainOcclusion ??= new float[RainOcclusionLayout.CellCount];
         heights.CopyTo(_rainOcclusion);
         _rainOcclusionCenter = center;
         _hasRainOcclusion = true;
@@ -44,10 +47,10 @@ public sealed partial class VulkanViewportRenderer
 
     private void CreateRainOcclusionBuffers()
     {
-        // The descriptor sets point at every slot from the start, so each slot exists before they are written.
+        // Bind a 4-byte open placeholder until a game supplies a rain occlusion map.
         for (var slot = 0; slot < MaxFramesInFlight; slot++)
         {
-            _rainOcclusionRing.AcquireMappedSpan(slot, RainOcclusionLayout.CellCount, out _).Fill(RainOcclusionLayout.Open);
+            _rainOcclusionRing.AcquireMappedSpan(slot, 1, out _)[0] = RainOcclusionLayout.Open;
             _rainOcclusionSlotVersions[slot] = -1;
         }
     }
@@ -72,9 +75,12 @@ public sealed partial class VulkanViewportRenderer
         if (!_hasRainOcclusion && !wetness.IsActive)
             return;
         var slot = _frameIndex;
-        if (_hasRainOcclusion && _rainOcclusionSlotVersions[slot] != _rainOcclusionVersion)
+        if (_hasRainOcclusion && _rainOcclusion is { } occlusion && _rainOcclusionSlotVersions[slot] != _rainOcclusionVersion)
         {
-            _rainOcclusion.AsSpan().CopyTo(_rainOcclusionRing.AcquireMappedSpan(slot, RainOcclusionLayout.CellCount, out _));
+            var dst = _rainOcclusionRing.AcquireMappedSpan(slot, RainOcclusionLayout.CellCount, out var grew);
+            if (grew)
+                _shadowDescriptors.UpdateStorageBuffer(slot, 11, _rainOcclusionRing.GetBuffer(slot).Handle, _rainOcclusionRing.GetByteLength(slot));
+            occlusion.AsSpan().CopyTo(dst);
             _rainOcclusionSlotVersions[slot] = _rainOcclusionVersion;
         }
         uniforms.SurfaceWetness = new Vector4(wetness.Wetness, wetness.Puddles,

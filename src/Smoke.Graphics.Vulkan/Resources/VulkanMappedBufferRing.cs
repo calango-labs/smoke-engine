@@ -23,6 +23,8 @@ internal sealed unsafe class VulkanMappedBufferRing<T>(
 
     public GpuBuffer GetBuffer(int slot) => _buffers[slot];
 
+    public ulong GetByteLength(int slot) => (ulong)_capacities[slot] * (uint)sizeof(T);
+
     public VulkanInstanceResources Usage
     {
         get

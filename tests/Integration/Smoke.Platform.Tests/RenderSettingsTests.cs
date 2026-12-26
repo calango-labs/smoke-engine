@@ -178,4 +178,29 @@ public sealed class RenderSettingsTests
             grid.Assign(edgeLights, Vector3.Zero, 1f, in view, 0.1f, 500f, focal, aspect);
         Assert.Equal(0L, GC.GetAllocatedBytesForCurrentThread() - before);
     }
+
+    [Fact]
+    public void OptionalFeatureBackingArraysAreAllocatedLazily()
+    {
+        using var renderer = new VulkanViewportRenderer(0, 0);
+        Assert.False(renderer.HasWaterRippleAllocation);
+        Assert.False(renderer.HasRainOcclusionAllocation);
+        Assert.False(renderer.HasDeformationLatticeAllocation);
+
+        renderer.SetWaterRipples([], Vector2.Zero);
+        renderer.SetRainOcclusion([], Vector3.Zero);
+        renderer.ClearDeformationLattice(1);
+        Assert.False(renderer.HasWaterRippleAllocation);
+        Assert.False(renderer.HasRainOcclusionAllocation);
+        Assert.False(renderer.HasDeformationLatticeAllocation);
+
+        renderer.SetWaterRipples(new uint[WaterRippleLayout.CellCount], Vector2.Zero);
+        Assert.True(renderer.HasWaterRippleAllocation);
+
+        renderer.SetRainOcclusion(new float[RainOcclusionLayout.CellCount], Vector3.Zero);
+        Assert.True(renderer.HasRainOcclusionAllocation);
+
+        renderer.SetDeformationLattice(1, default);
+        Assert.True(renderer.HasDeformationLatticeAllocation);
+    }
 }
