@@ -1,10 +1,24 @@
 using Smoke.Graphics.Abstractions;
+using Smoke.Graphics.Vulkan;
 using Xunit;
 
 namespace Smoke.Platform.Tests;
 
 public sealed class VolumetricCloudTests
 {
+    [Fact]
+    public void CloudHistorySurvivesGradualCoverageChangesButResetsWhenCloudsOrLightSourcesAppearOrDisappear()
+    {
+        var layer = new VolumetricCloudSettings { Coverage = 0.42f };
+        var history = new VulkanVolumetricCloudPass.HistoryState(layer, 0, 0);
+
+        Assert.Equal(history, new VulkanVolumetricCloudPass.HistoryState(layer with { Coverage = 0.43f }, 0, 0));
+        Assert.NotEqual(history, new VulkanVolumetricCloudPass.HistoryState(layer with { Coverage = 0 }, 0, 0));
+        Assert.NotEqual(history, new VulkanVolumetricCloudPass.HistoryState(layer with { Density = 0 }, 0, 0));
+        Assert.NotEqual(history, new VulkanVolumetricCloudPass.HistoryState(layer, 1, 0));
+        Assert.NotEqual(history, new VulkanVolumetricCloudPass.HistoryState(layer, 0, 1));
+    }
+
     [Fact]
     public void NoiseRequiresVectorCurlAndFullHeightProfileButAcceptsScalarDensity()
     {

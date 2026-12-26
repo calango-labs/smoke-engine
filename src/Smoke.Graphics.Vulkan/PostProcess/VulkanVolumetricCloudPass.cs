@@ -73,7 +73,14 @@ internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int
     private Extent2D _allocatedRaster;
     private int _divisor;
     private bool _targetsInitialized;
-    private bool _historyValid;
+    // A discontinuity must update all four interleave phases together, including lightning flashes.
+    internal readonly record struct HistoryState(bool Covered, bool Dense, int Effectors, int Lights)
+    {
+        internal HistoryState(in VolumetricCloudSettings settings, int effectors, int lights)
+            : this(settings.Coverage > 0, settings.Density > 0, effectors, lights) { }
+    }
+
+    private HistoryState? _history;
     private Extent2D _raster;
     private Camera _previousCamera;
     private int _parity;
@@ -120,7 +127,7 @@ internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int
         _effectorCount = effectors.Length;
     }
 
-    public void ResetHistory() => _historyValid = false;
+    public void ResetHistory() => _history = null;
 
     public bool HasNoise => _noiseReady || _pendingNoise is not null;
 
@@ -235,15 +242,16 @@ internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int
         // noise as fixed blotches.
         if (!settings.InterleavedRays || _interleave == 0)
             _ditherOffset = (_ditherOffset + 0.618034f) % 1f;
-        // A new raster size or no history leaves nothing to reuse, and resampled history would blur: every pixel is marched.
-        _interleaved = settings.InterleavedRays && _historyValid && raster.Width == _raster.Width && raster.Height == _raster.Height;
+        var state = new HistoryState(in settings, _effectorCount, _pointLightCount);
+        var historyValid = _history == state && raster.Width == _raster.Width && raster.Height == _raster.Height;
+        _interleaved = settings.InterleavedRays && historyValid;
         var phase = _interleaved ? _interleave switch { 0 => 1, 1 => 4, 2 => 2, _ => 3 } : 0;
 
         // Read only when Eye.W is 1. The history keeps its own size because dynamic render scale changes the raster on the move.
         ref readonly var previous = ref _previousCamera;
         _uniforms.Write(slot, new CloudUniforms
         {
-            Eye = new Vector4(camera.Eye, _historyValid ? 1f : 0f),
+            Eye = new Vector4(camera.Eye, historyValid ? 1f : 0f),
             Right = camera.Right,
             Up = camera.Up,
             Forward = new Vector4(camera.Forward, 0f),
@@ -277,7 +285,7 @@ internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int
         _lights.Write(slot, in _lightData);
         _previousCamera = camera;
         _raster = raster;
-        _historyValid = true;
+        _history = state;
         return true;
     }
 
@@ -338,7 +346,7 @@ internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int
         _compositePipeline = default;
         _allocatedRaster = default;
         _targetsInitialized = false;
-        _historyValid = false;
+        ResetHistory();
     }
 
     /// <summary>Releases every pipeline so the next frame loads the shaders again. The device must be idle.</summary>

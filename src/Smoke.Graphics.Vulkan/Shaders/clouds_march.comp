@@ -20,6 +20,11 @@ layout(set = 0, binding = 17, rgba32f) uniform writeonly image2D outData;
 layout(set = 0, binding = 18, rgba32f) uniform writeonly image2D outComposite;
 #endif
 
+bool emptyLayer() {
+    // An additive effector can form a cloud under otherwise clear skies.
+    return clouds.shape.y == 0.0 || (clouds.shape.x == 0.0 && clouds.counts.y == 0.0);
+}
+
 float cloudDensity(vec3 position, float distanceFromCamera) {
     float height = cloudSaturate(cloudMapRange(position.y, clouds.layer.x, clouds.layer.y));
     float verticalEdge = min(smoothstep(0.0, 0.12, height), 1.0 - smoothstep(0.88, 1.0, height));
@@ -103,6 +108,12 @@ float cloudHistoryAge(float packed) {
 }
 
 void marchPixel(ivec2 pixel) {
+    if (emptyLayer()) {
+        imageStore(outColor, pixel, vec4(0.0));
+        imageStore(outData, pixel, vec4(0.0));
+        imageStore(outComposite, pixel, vec4(0.0));
+        return;
+    }
     ivec2 size = ivec2(clouds.raster.xy);
     vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
     vec3 viewRay = cloudViewRay(uv);
@@ -296,7 +307,7 @@ void main() {
     vec2 mapPosition = clouds.shadowMap.xy
         + ((vec2(pixel) + 0.5) / vec2(size) - 0.5) / max(clouds.shadowMap.z, 1e-6);
     vec3 directionToLight = normalize(lights.sunDirection.xyz);
-    if (directionToLight.y <= 0.0) {
+    if (emptyLayer() || directionToLight.y <= 0.0) {
         imageStore(outShadow, pixel, vec4(1.0));
         return;
     }
