@@ -8,7 +8,7 @@ Three independent workflows run on pull requests, merge groups, main branch push
 | [Native AOT and runtime budgets](../.github/workflows/native-aot.yml) | Trimming, allocations and physics |
 | [GitHub Actions validation](../.github/workflows/workflow-validation.yml) | Validate workflow definitions |
 
-The matrix summary requires every platform to pass. The main branch ruleset normally requires one code owner approval, resolved review threads and passing required checks. The three maintainers listed in [CODEOWNERS](../.github/CODEOWNERS) can bypass these requirements when merging a pull request, including their own. Direct pushes remain restricted. When maintainers change, update the numeric user IDs in the ruleset file and the live GitHub ruleset separately. The jobs use GitHub-hosted machines, read-only repository contents, pinned action revisions and no deployment credentials. Dependabot checks action pins and NuGet dependencies weekly.
+The matrix summary requires every platform to pass. The main branch ruleset requires a pull request and prevents deletion and force pushes. Reviews and CI results are advisory. Classic branch protection limits updates to the maintainers listed in [CODEOWNERS](../.github/CODEOWNERS) and GitHub administrators. They can merge their own pull requests. Other writers need a maintainer to merge even after approval. Configure the main branch push allowlist manually before applying the ruleset and keep it synchronized with CODEOWNERS. The setup script does not manage this allowlist. The jobs use GitHub-hosted machines, read-only repository contents, pinned action revisions and no deployment credentials. Dependabot checks action pins and NuGet dependencies weekly.
 
 ## Module reviews
 
@@ -52,7 +52,7 @@ The script checks that host methods are present in the generated native map and 
 
 ## Public repository protections
 
-The [administrative script](../tools/enable-public-protections.ps1) only targets calango-labs/smoke-engine on GitHub. It never changes repository visibility. Run it with PowerShell 7 and the GitHub CLI. The default invocation displays the target and required checks without making changes.
+The [administrative script](../tools/enable-public-protections.ps1) only targets calango-labs/smoke-engine on GitHub. It never changes repository visibility. Run it with PowerShell 7 and the GitHub CLI. The default invocation displays the target and setup checks without making changes.
 
 ```powershell
 ./tools/enable-public-protections.ps1
