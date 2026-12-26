@@ -495,11 +495,19 @@ internal static class PhysicsCases
         using var world = new PhysicsWorld(new Vector3(0, -9.81f, 0), workerThreadCount: 1);
         world.AddStaticBox(new Vector3(60f, 1f, 60f), new Vector3(0f, -0.5f, 0f));
         var bodies = new PhysicsBodyId[48];
+        static Vector3 Start(int i) => new(2 * (i % 8), 1 + i * 0.5f, 2 * (i / 8));
         for (var i = 0; i < bodies.Length; ++i)
-            bodies[i] = world.AddDynamicBox(Vector3.One, new Vector3(2 * (i % 8), 1 + i * 0.5f, 2 * (i / 8)), 1f);
+            bodies[i] = world.AddDynamicBox(Vector3.One, Start(i), 1f);
 
+        // Exercise both landing and sleeping before replaying the same staggered population.
+        for (var step = 0; step < 360; ++step)
+            world.Step(dt);
+        for (var i = 0; i < bodies.Length; ++i)
+            world.SetBodyPose(bodies[i], Start(i), Quaternion.Identity, resetVelocity: true);
         for (var step = 0; step < 60; ++step)
             world.Step(dt);
+        Require(world.IsBodyAwake(bodies[^1]) && world.GetBodyState(bodies[^1]).Position.Y > 1f,
+            "The measured interval must include airborne bodies");
         var before = GC.GetAllocatedBytesForCurrentThread();
         for (var step = 0; step < 300; ++step)
             world.Step(dt);

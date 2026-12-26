@@ -39,3 +39,11 @@ sealed class Flight : Game
 dotnet build smoke.slnx -c Release
 dotnet test smoke.slnx -c Release --no-build
 ```
+
+## Optional features and verification
+
+A default `GameHost` runs without gameplay subsystems. Create state only for the mechanics your game uses. The [modularity check](tools/Smoke.Modularity.Bench/verify-optional.ps1) exercises an empty host in Native AOT. See [Build and verification](docs/verification.md) for the checks, performance budget and limitations.
+
+## License
+
+Smoke Engine is available under the [MIT License](LICENSE). See [third-party notices](THIRD-PARTY-NOTICES.md) for included materials.

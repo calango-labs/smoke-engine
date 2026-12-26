@@ -79,6 +79,29 @@ public sealed class ArchitectureModularityTests
         }
     }
 
+    private static HashSet<string> Dependencies(Dictionary<string, List<string>> graph, string root)
+    {
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var pending = new Stack<string>(graph[root]);
+        while (pending.TryPop(out var project))
+        {
+            if (visited.Add(project) && graph.TryGetValue(project, out var references))
+                foreach (var reference in references)
+                    pending.Push(reference);
+        }
+        return visited;
+    }
+
+    [Fact]
+    public void FoundationsDoNotAcquireOptionalSubsystems()
+    {
+        var graph = LoadEngineProjectGraph(FindRepoRoot());
+        string[] allowed = ["Smoke.Extensions", "Smoke.Core", "Smoke.Mathematics", "Smoke.Generators"];
+        foreach (var root in new[] { "Smoke.Core", "Smoke.Mathematics", "Smoke.Physics", "Smoke.Navigation" })
+            foreach (var dependency in Dependencies(graph, root))
+                Assert.Contains(dependency, allowed, StringComparer.OrdinalIgnoreCase);
+    }
+
     [Fact]
     public void PortableGameFrameworkDoesNotReferenceBackendsOrRuntime()
     {
@@ -92,9 +115,9 @@ public sealed class ArchitectureModularityTests
             "Smoke.GameFramework.Runtime"
         };
 
-        var direct = graph["Smoke.GameFramework"];
+        var dependencies = Dependencies(graph, "Smoke.GameFramework");
         foreach (var bad in forbidden)
-            Assert.DoesNotContain(bad, direct, StringComparer.OrdinalIgnoreCase);
+            Assert.DoesNotContain(bad, dependencies, StringComparer.OrdinalIgnoreCase);
     }
 
     [Theory]
@@ -118,9 +141,9 @@ public sealed class ArchitectureModularityTests
             "Smoke.GameFramework.Runtime"
         };
 
-        var direct = graph[projectName];
+        var dependencies = Dependencies(graph, projectName);
         foreach (var bad in forbidden)
-            Assert.DoesNotContain(bad, direct, StringComparer.OrdinalIgnoreCase);
+            Assert.DoesNotContain(bad, dependencies, StringComparer.OrdinalIgnoreCase);
     }
 
     [Fact]

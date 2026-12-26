@@ -25,6 +25,7 @@ PhysicsCases.ValidateSubsteppingAndThreadDispatcher();
 PhysicsCases.ValidateSharedShapesAndRemoval();
 PhysicsCases.ValidateVolumetricTriggersWithoutPhysicalResponse();
 PhysicsCases.ValidateSleepingBodiesKeepTriggerOverlaps();
+PhysicsCases.ValidateSettlingPopulationAllocations();
 
 Console.WriteLine("Native AOT bounds, view frustum, swept collision, rigid bodies, shared shapes, triggers, scene transforms, and raycasts: PASS");
 

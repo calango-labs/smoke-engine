@@ -212,11 +212,19 @@ public sealed class VehicleModularityTests
     {
         using var world = new PhysicsWorld(new Vector3(0f, -9.81f, 0f), workerThreadCount: 1);
         world.AddStaticBox(new Vector3(200f, 1f, 200f), new Vector3(0f, -0.5f, 0f));
-        for (var i = 0; i < 32; i++)
-            world.AddDynamicBox(new Vector3(1f), new Vector3((i % 8 - 3.5f) * 1.3f, 0.6f + (i / 8) * 1.2f, 0f), Quaternion.Identity, 10f);
+        var boxes = new PhysicsBodyId[32];
+        static Vector3 Start(int i) => new((i % 8 - 3.5f) * 1.3f, 0.6f + (i / 8) * 1.2f, 0f);
+        for (var i = 0; i < boxes.Length; i++)
+            boxes[i] = world.AddDynamicBox(Vector3.One, Start(i), Quaternion.Identity, 10f);
 
+        // Warm up the full collision workload, then replay the drop with all bodies awake.
+        for (var i = 0; i < 90; i++)
+            world.Step(Dt);
+        for (var i = 0; i < boxes.Length; i++)
+            world.SetBodyPose(boxes[i], Start(i), Quaternion.Identity, resetVelocity: true);
         for (var i = 0; i < 30; i++)
             world.Step(Dt);
+        Assert.True(world.IsBodyAwake(boxes[^1]));
 
         var before = GC.GetAllocatedBytesForCurrentThread();
         for (var i = 0; i < 60; i++)

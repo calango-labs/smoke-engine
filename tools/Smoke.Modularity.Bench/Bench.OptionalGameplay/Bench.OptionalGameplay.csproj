@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <ProbeSource Condition="'$(ProbeSource)' == ''">../../../src</ProbeSource>
+    <OutputType>Exe</OutputType>
+    <PublishAot>true</PublishAot>
+    <TrimMode>full</TrimMode>
+    <IlcGenerateMapFile>true</IlcGenerateMapFile>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(ProbeSource)/Smoke.GameFramework/Smoke.GameFramework.csproj" />
+    <ProjectReference Include="$(ProbeSource)/Smoke.Assets/Smoke.Assets.csproj" />
+  </ItemGroup>
+</Project>
