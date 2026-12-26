@@ -283,6 +283,7 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
     }
 
     public string DeviceName => _deviceName;
+    public GraphicsDeviceInfo? SelectedDevice { get; private set; }
     public bool ValidationEnabled => _validation.ValidationEnabled;
     public bool DebugUtilsEnabled => _validation.DebugUtilsEnabled;
 

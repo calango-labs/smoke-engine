@@ -116,6 +116,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         _gpuTimer.Configure(selected.TimestampValidBits, selected.TimestampPeriod);
         _deviceName = selected.DeviceName;
         ApiVersion = selected.NegotiatedApiVersion;
+        SelectedDevice = new GraphicsDeviceInfo(_deviceName, ApiVersion.ToString(), selected.IsDiscrete);
         _memoryProperties = selected.MemoryProperties;
         _hostWritableDeviceMemory = selected.HostWritableDeviceMemory;
         _anisotropyEnabled = selected.AnisotropyEnabled;

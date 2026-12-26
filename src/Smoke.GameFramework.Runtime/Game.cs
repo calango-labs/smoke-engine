@@ -130,22 +130,16 @@ public abstract class Game : GameSubsystem
     {
         var profile = GraphicsProfile;
         GraphicsQualitySettings initial;
-        if (_graphicsConfiguration is { } cfg)
+        if (TryTakeGraphicsQuality(out var pending))
         {
-            if (cfg.InitialSettings is { } explicitSettings)
-            {
-                initial = explicitSettings;
-            }
-            else if (cfg.AutoDetectPreset && renderer is IGraphicsDeviceProbe probe)
-            {
-                var devices = probe.EnumerateDevices();
-                var device = devices.Count > 0 ? devices[0] : null;
-                initial = profile.GetPreset(GraphicsQualitySettings.SuggestPreset(device));
-            }
-            else
-            {
-                initial = profile.GetPreset(cfg.DefaultPreset);
-            }
+            initial = pending;
+        }
+        else if (_graphicsConfiguration is { } cfg)
+        {
+            initial = cfg.InitialSettings ?? profile.GetPreset(
+                cfg.AutoDetectPreset && renderer.SelectedDevice is { } device
+                    ? GraphicsQualitySettings.SuggestPreset(device)
+                    : cfg.DefaultPreset);
         }
         else
         {
@@ -153,23 +147,28 @@ public abstract class Game : GameSubsystem
         }
 
         GraphicsQuality = profile.Apply(renderer, initial);
-        Volatile.Write(ref _hasPendingGraphicsQuality, 0);
         ConfigureRenderer(renderer);
         Scene.Initialize(renderer);
     }
 
+    private bool TryTakeGraphicsQuality(out GraphicsQualitySettings settings)
+    {
+        settings = default;
+        if (Volatile.Read(ref _hasPendingGraphicsQuality) == 0)
+            return false;
+
+        lock (_graphicsLock)
+        {
+            settings = _pendingGraphicsQuality;
+            Volatile.Write(ref _hasPendingGraphicsQuality, 0);
+            return true;
+        }
+    }
+
     internal void Present(IViewportRenderer renderer)
     {
-        if (Volatile.Read(ref _hasPendingGraphicsQuality) != 0)
-        {
-            GraphicsQualitySettings pending;
-            lock (_graphicsLock)
-            {
-                pending = _pendingGraphicsQuality;
-                Volatile.Write(ref _hasPendingGraphicsQuality, 0);
-            }
+        if (TryTakeGraphicsQuality(out var pending))
             GraphicsQuality = GraphicsProfile.Apply(renderer, pending);
-        }
         Scene.Draw(renderer);
         renderer.SetCamera(Camera.GetCamera());
         Draw(renderer);

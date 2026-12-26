@@ -105,6 +105,11 @@ layout(push_constant) uniform SceneConstants {
     vec4 projection;
 } scene;
 
+// The vertex shader exports positions relative to the camera target, scaled for preview.
+vec3 smokeWorldPosition() {
+    return worldPosition / scene.modelScale + vec3(scene.modelCenterX, scene.modelCenterY, scene.modelCenterZ);
+}
+
 vec3 smokeCameraPosition() {
     return vec3(scene.eyeX, scene.eyeY, scene.eyeZ);
 }

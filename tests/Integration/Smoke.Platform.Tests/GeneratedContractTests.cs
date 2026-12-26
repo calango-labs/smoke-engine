@@ -17,6 +17,10 @@ public sealed class GeneratedContractTests
     [Fact]
     public void MaterialLayoutsMatchUniformAndStorageBufferOffsets()
     {
+        Assert.Equal(256UL, VulkanViewportRenderer.MaterialStride(false, 256));
+        Assert.Equal(512UL, VulkanViewportRenderer.MaterialStride(true, 256));
+        Assert.Equal(208UL, VulkanViewportRenderer.MaterialStride(false, 16));
+        Assert.Equal(272UL, VulkanViewportRenderer.MaterialStride(true, 16));
         Assert.Equal(272, Unsafe.SizeOf<GpuMaterialParams>());
         Assert.Equal(128, Unsafe.SizeOf<GpuBindlessMaterial>());
         Assert.Equal(96, Marshal.OffsetOf<GpuMaterialParams>(nameof(GpuMaterialParams.FoliagePalette0)).ToInt32());

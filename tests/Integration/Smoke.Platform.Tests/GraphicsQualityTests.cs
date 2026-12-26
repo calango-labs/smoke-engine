@@ -9,6 +9,7 @@ public sealed class GraphicsQualityTests
 {
     private sealed class RecordingRenderSettings : IViewportRenderer
     {
+        public GraphicsDeviceInfo? SelectedDevice { get; init; }
         public string DeviceName => "Recording";
         public uint Width => 1280;
         public uint Height => 720;
@@ -66,6 +67,14 @@ public sealed class GraphicsQualityTests
     {
         public bool ObservedShadowsBeforeOverride { get; private set; }
         public bool OverrideShadows { get; set; }
+
+        public GraphicsQualityLevel? LoadPreset { get; init; }
+
+        protected override void Load()
+        {
+            if (LoadPreset is { } preset)
+                SetGraphicsQuality(preset);
+        }
 
         protected override void Update(float deltaTime) { }
 
@@ -132,6 +141,30 @@ public sealed class GraphicsQualityTests
         Assert.True(renderer.Swell.Refraction);
         Assert.True(renderer.HdrEnabled);
         Assert.Equal(4, renderer.MsaaSampleCount);
+    }
+
+    [Theory]
+    [InlineData(true, GraphicsQualityLevel.High)]
+    [InlineData(false, GraphicsQualityLevel.Medium)]
+    public void AutoDetectUsesSelectedAdapter(bool discrete, GraphicsQualityLevel expected)
+    {
+        var options = new GameOptions();
+        options.Graphics.DefaultPreset = GraphicsQualityLevel.Low;
+        options.Graphics.AutoDetectPreset = true;
+        var game = new QualityGame();
+        using var window = new GameWindow(game, options);
+        window.Initialize(new RecordingRenderSettings { SelectedDevice = new("GPU", "1.3", discrete) });
+        Assert.Equal(expected, game.GraphicsQuality.Shadows);
+    }
+
+    [Fact]
+    public async Task LoadRequestAppliesBeforeRendererConfiguration()
+    {
+        var game = new QualityGame { LoadPreset = GraphicsQualityLevel.Low };
+        await using var window = await GameWindow.CreateAsync(game, cancellationToken: TestContext.Current.CancellationToken);
+        window.Initialize(new RecordingRenderSettings());
+        Assert.False(game.ObservedShadowsBeforeOverride);
+        Assert.Equal(GraphicsQualityLevel.Low, game.GraphicsQuality.Shadows);
     }
 
     [Fact]
