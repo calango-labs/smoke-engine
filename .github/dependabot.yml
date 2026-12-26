@@ -9,3 +9,7 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    ignore:
+      # Keep Roslyn aligned with the compiler version bundled in the pinned .NET SDK (global.json)
+      # to avoid CS9057 in Smoke.Generators.
+      - dependency-name: Microsoft.CodeAnalysis.CSharp
