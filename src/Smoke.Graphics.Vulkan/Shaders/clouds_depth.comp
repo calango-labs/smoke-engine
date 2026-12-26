@@ -6,22 +6,27 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 layout(set = 0, binding = 2) uniform sampler2D sceneDepth;
 layout(set = 0, binding = 15, r32f) uniform writeonly image2D outDepth;
 
-// The furthest scene depth over every pixel that will filter this ray, so clouds reach behind the edges of geometry on all sides
-// and the composite trims them. The original only looks right and down, which leaves a bright fringe on the other two.
 void main() {
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-    if (any(greaterThanEqual(pixel, ivec2(clouds.raster.xy))))
+    ivec2 rasterSize = ivec2(clouds.raster.xy);
+    if (any(greaterThanEqual(pixel, rasterSize)))
         return;
+
     int scale = int(clouds.steps.w);
     ivec2 sceneSize = ivec2(clouds.scene.xy);
-    float furthest = 0.0;
-    // Nothing is further than the sky, the common case.
-    for (int x = 0; x < scale * 2 && furthest < 1.0; x++) {
-        for (int y = 0; y < scale * 2 && furthest < 1.0; y++) {
-            ivec2 at = pixel * scale - scale / 2 + ivec2(x, y);
-            if (all(greaterThanEqual(at, ivec2(0))) && all(lessThan(at, sceneSize)))
-                furthest = max(furthest, texelFetch(sceneDepth, at, 0).r);
+    ivec2 first = pixel * scale - ivec2(scale / 2);
+    float furthestDepth = 0.0;
+    for (int y = 0; y < scale * 2; y++) {
+        for (int x = 0; x < scale * 2; x++) {
+            ivec2 sourcePixel = first + ivec2(x, y);
+            if (any(lessThan(sourcePixel, ivec2(0))) || any(greaterThanEqual(sourcePixel, sceneSize)))
+                continue;
+            furthestDepth = max(furthestDepth, texelFetch(sceneDepth, sourcePixel, 0).r);
+            if (furthestDepth >= 1.0)
+                break;
         }
+        if (furthestDepth >= 1.0)
+            break;
     }
-    imageStore(outDepth, pixel, vec4(furthest));
+    imageStore(outDepth, pixel, vec4(furthestDepth));
 }

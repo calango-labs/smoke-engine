@@ -6,8 +6,8 @@ using System.Runtime.InteropServices;
 namespace Smoke.Graphics.Vulkan;
 
 /// <summary>
-/// Volumetric clouds ported from SunshineClouds2: a compute ray march below the scene resolution with temporal
-/// accumulation, blended over the opaque scene by a fullscreen draw. GPU resources exist only once clouds are first drawn.
+/// Volumetric clouds rendered by a compute ray march below the scene resolution with temporal accumulation, blended over the opaque
+/// scene by a fullscreen draw. GPU resources exist only once clouds are first drawn.
 /// </summary>
 internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int maxFramesInFlight)
 {

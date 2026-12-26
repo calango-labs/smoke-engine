@@ -34,14 +34,14 @@ public sealed class CloudNoiseTexture
     public ReadOnlyMemory<byte> Texels { get; }
 }
 
-/// <summary>The noise the volumetric clouds are built from, in the roles of SunshineClouds2.</summary>
+/// <summary>The noise textures used by the volumetric cloud density field.</summary>
 /// <param name="ExtraLarge">2D. Places the cloud masses.</param>
 /// <param name="Large">3D shape of each mass.</param>
 /// <param name="Medium">3D billows.</param>
 /// <param name="Small">3D edge erosion.</param>
 /// <param name="Curl">3D displacement that frays the billows.</param>
 /// <param name="Dither">2D blue noise that offsets each ray.</param>
-/// <param name="HeightGradient">Profile from the layer floor (left) to its ceiling (right): R large, G small, B extra large, A inverse curl.</param>
+/// <param name="HeightGradient">Profile from the layer floor (left) to its ceiling (right): R body, G edge erosion, B coverage, A curl attenuation.</param>
 public sealed record VolumetricCloudNoise(
     CloudNoiseTexture ExtraLarge,
     CloudNoiseTexture Large,
@@ -84,8 +84,7 @@ public enum VolumetricCloudQuality : byte
 }
 
 /// <summary>
-/// Look and cost of the volumetric cloud layer. Distances are metres and colours are linear. The defaults are the ones of
-/// SunshineClouds2 (MIT, David House), which this renderer ports:
+/// Look and cost of the volumetric cloud layer. Distances are metres and colours are linear.
 /// </summary>
 public readonly record struct VolumetricCloudSettings
 {
@@ -146,7 +145,7 @@ public readonly record struct VolumetricCloudSettings
     public float MaxStepDistance { get; init; } = 500f;
     public float LightingDistance { get; init; } = 10_000f;
 
-    /// <summary>The same look at another cost. <see cref="VolumetricCloudQuality.Reference"/> is the cost of the original.</summary>
+    /// <summary>The same look at another cost. <see cref="VolumetricCloudQuality.Reference"/> keeps the highest quality tier.</summary>
     public VolumetricCloudSettings WithQuality(VolumetricCloudQuality quality)
     {
         var light = quality == VolumetricCloudQuality.Light;

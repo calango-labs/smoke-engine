@@ -5,7 +5,7 @@ using System.Numerics;
 
 namespace Smoke.World;
 
-/// <summary>Speed of each cloud noise octave in metres per second at a wind of length 1. Defaults are the ones of SunshineClouds2.</summary>
+/// <summary>Speed of each cloud noise octave in metres per second at a wind of length 1.</summary>
 public readonly record struct CloudWindSpeeds(float ExtraLarge, float Large, float Medium, float Small)
 {
     public static CloudWindSpeeds Default { get; } = new(140f, 100f, 40f, 12f);
