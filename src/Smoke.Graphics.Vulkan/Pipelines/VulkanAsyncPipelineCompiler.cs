@@ -64,6 +64,8 @@ internal sealed unsafe class VulkanAsyncPipelineCompiler : IDisposable
     private int _activeWorkers;
     private string? _shaderOverrideDirectory;
 
+    public int CurrentGeneration => _tracker.CurrentGeneration;
+
     public int BeginGeneration(Vk vk, Device device, string? shaderOverrideDirectory = null)
     {
         CancelAndWait(vk, device);

@@ -199,13 +199,16 @@ public sealed unsafe partial class VulkanViewportRenderer
 
     private void EnsureSkinnedPipelines()
     {
-        if (_pipelines.SkinnedOpaque.Handle != 0 || _device.Handle == 0 || _pipelineLayout.Handle == 0)
+        // The preliminary pipeline owns this slot until the asynchronous opaque variant is ready.
+        if (_pipelines.SkinnedOpaque.Handle != 0 || _prelimSkinnedPipeline.Handle != 0 ||
+            _device.Handle == 0 || _pipelineLayout.Handle == 0)
             return;
 
         var asyncCompiler = AsyncPipelineCompilationEnabled && _pipelineCreationCacheControlEnabled
             ? _asyncPipelineCompiler
             : null;
-        var generation = asyncCompiler is not null ? asyncCompiler.BeginGeneration(_vk!, _device, _shaderOverrideDirectory) : 0;
+        // Skinned variants belong to the same swapchain. Starting a generation here cancels pending scene variants.
+        var generation = asyncCompiler?.CurrentGeneration ?? 0;
         var fragmentShader = VulkanShaderLoader.CreateModule(_vk!, _device, "Smoke.Graphics.Vulkan.Shaders.viewport.frag.spv", overrideDirectory: _shaderOverrideDirectory);
         ShaderModule prelimFragmentShader = default;
         ShaderModule depthMaskFragmentShader = default;
