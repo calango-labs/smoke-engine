@@ -46,4 +46,4 @@ A default `GameHost` runs without gameplay subsystems. Create state only for the
 
 ## License
 
-Smoke Engine is available under the [MIT License](LICENSE). See [third-party notices](THIRD-PARTY-NOTICES.md) for included materials.
+Smoke Engine is available under the [MIT License](LICENSE).

@@ -30,7 +30,7 @@ void main() {
         float occlusionWidth = max(clouds.layer.z, 1.0);
         visibility *= cloudSaturate((sceneDistance - firstCloud) / occlusionWidth);
     }
-    visibility *= cloudBlend(0.0, max(clouds.layer.z * 2.0, 1.0), sceneDistance);
+    visibility *= smoothstep(0.0, max(clouds.layer.z * 2.0, 1.0), sceneDistance);
 
     vec4 cloud = vec4(0.0);
     if (visibility > 0.0) {
@@ -42,7 +42,7 @@ void main() {
             vec4 filtered = cloud;
             float totalWeight = 1.0;
             for (int ring = 1; ring <= rings; ring++) {
-                float ringRadius = radius * float(ring) / float(rings) / max(clouds.scene.x, clouds.scene.y);
+                vec2 ringRadius = radius * float(ring) / float(rings) / clouds.scene.xy;
                 for (int tap = 0; tap < 8; tap++) {
                     float angle = (float(tap) + 0.5 * float(ring)) * (2.0 * CLOUD_PI / 8.0);
                     vec2 offset = vec2(cos(angle), sin(angle)) * ringRadius;
@@ -61,7 +61,7 @@ void main() {
         ? 1.0 : cloudSaturate(clouds.atmosphere.z);
     float hazeOpacity = cloudSaturate(atmosphere.a * atmosphereFactor);
     vec3 hazeColour = atmosphere.rgb * atmosphereFactor;
-    vec3 premultipliedCloud = cloud.rgb * cloudOpacity;
+    vec3 premultipliedCloud = cloud.rgb * visibility;
     vec3 premultipliedHaze = hazeColour * (1.0 - cloudOpacity);
     float combinedOpacity = cloudOpacity + hazeOpacity * (1.0 - cloudOpacity);
     outColor = vec4(premultipliedCloud + premultipliedHaze, combinedOpacity);

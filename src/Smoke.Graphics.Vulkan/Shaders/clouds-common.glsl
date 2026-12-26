@@ -52,11 +52,6 @@ float cloudSaturate(float value) {
     return clamp(value, 0.0, 1.0);
 }
 
-float cloudBlend(float a, float b, float t) {
-    float x = cloudSaturate(t);
-    return a + (b - a) * x * x * (3.0 - 2.0 * x);
-}
-
 float cloudMapRange(float value, float low, float high) {
     return (value - low) / max(high - low, 1e-6);
 }

@@ -39,9 +39,9 @@ public sealed class CloudNoiseTexture
 /// <param name="Large">3D shape of each mass.</param>
 /// <param name="Medium">3D billows.</param>
 /// <param name="Small">3D edge erosion.</param>
-/// <param name="Curl">3D displacement that frays the billows.</param>
+/// <param name="Curl">3D RGBA displacement that frays the billows.</param>
 /// <param name="Dither">2D blue noise that offsets each ray.</param>
-/// <param name="HeightGradient">Profile from the layer floor (left) to its ceiling (right): R body, G edge erosion, B coverage, A curl attenuation.</param>
+/// <param name="HeightGradient">RGBA profile from the layer floor (left) to its ceiling (right): R body, G edge erosion, B coverage, A curl attenuation.</param>
 public sealed record VolumetricCloudNoise(
     CloudNoiseTexture ExtraLarge,
     CloudNoiseTexture Large,
@@ -66,9 +66,14 @@ public sealed record VolumetricCloudNoise(
         _ => throw new ArgumentOutOfRangeException(nameof(index))
     };
 
-    /// <summary>Throws when a texture is 2D where the shaders read a volume, or the other way around.</summary>
+    /// <summary>Checks texture dimensions and the channels read by the cloud shaders.</summary>
     public void Validate()
     {
+        if (Curl.Channels != 4)
+            throw new ArgumentException("Curl needs RGB displacement in an RGBA texture.", nameof(Curl));
+        if (HeightGradient.Channels != 4)
+            throw new ArgumentException("The height profile needs all four RGBA channels.", nameof(HeightGradient));
+
         for (var i = 0; i < TextureCount; i++)
             if (this[i].Depth > 1 != i is > 0 and < 5)
                 throw new ArgumentException($"Cloud noise texture {i} must be {(i is > 0 and < 5 ? "3D" : "2D")}.");

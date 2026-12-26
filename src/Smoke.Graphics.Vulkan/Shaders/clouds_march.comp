@@ -22,17 +22,17 @@ layout(set = 0, binding = 18, rgba32f) uniform writeonly image2D outComposite;
 
 float cloudDensity(vec3 position, float distanceFromCamera) {
     float height = cloudSaturate(cloudMapRange(position.y, clouds.layer.x, clouds.layer.y));
-    vec4 profile = textureLod(heightGradient, vec2(height, 0.5), 0.0);
-    float verticalEdge = min(cloudBlend(0.0, 0.12, height), 1.0 - cloudBlend(0.88, 1.0, height));
+    float verticalEdge = min(smoothstep(0.0, 0.12, height), 1.0 - smoothstep(0.88, 1.0, height));
     if (verticalEdge <= 0.001)
         return 0.0;
 
+    vec4 profile = textureLod(heightGradient, vec2(height, 0.5), 0.0);
     float effector = 0.0;
     for (int i = 0; i < int(clouds.counts.y); i++) {
         vec4 sphere = lights.effectors[i].position;
         float radial = distance(sphere.xyz, position) / max(sphere.w, 1.0);
         if (radial < 1.0)
-            effector += lights.effectors[i].power.x * (1.0 - cloudBlend(0.0, 1.0, radial));
+            effector += lights.effectors[i].power.x * (1.0 - smoothstep(0.0, 1.0, radial));
     }
 
     vec2 climateUv = (position.xz - clouds.extraLargeNoise.xz) / clouds.extraLargeNoise.w;
@@ -40,7 +40,7 @@ float cloudDensity(vec3 position, float distanceFromCamera) {
     float coarse = textureLod(largeNoise, (position - clouds.largeNoise.xyz) / clouds.largeNoise.w, 0.0).r;
     float coverageCut = 1.0 - clouds.shape.x;
     float weatherMass = climate * profile.b + (0.5 - coarse) * 0.38;
-    float occupied = cloudBlend(coverageCut - 0.12, coverageCut + 0.12, weatherMass);
+    float occupied = clouds.shape.x > 0.0 ? smoothstep(coverageCut - 0.12, coverageCut + 0.12, weatherMass) : 0.0;
     if (occupied <= 0.001 && effector <= 0.0)
         return 0.0;
 
@@ -48,9 +48,8 @@ float cloudDensity(vec3 position, float distanceFromCamera) {
     vec3 curl = textureLod(curlNoise, (position - clouds.mediumNoise.xyz) / clouds.mediumNoise.w, 0.0).xyz * 2.0 - 1.0;
     position += curl * vec3(curlScale, curlScale * 0.18, curlScale);
     position += vec3(clouds.wind.x, 0.0, clouds.wind.y) * clouds.wind.w
-        * (1.0 - cloudBlend(0.0, max(clouds.wind.z, 0.01), height));
+        * (1.0 - smoothstep(0.0, max(clouds.wind.z, 0.01), height));
 
-    vec3 largeUv = (position - clouds.largeNoise.xyz) / clouds.largeNoise.w;
     vec3 mediumUv = (position - clouds.mediumNoise.xyz) / clouds.mediumNoise.w;
     vec3 smallUv = (position - clouds.smallNoise.xyz) / clouds.smallNoise.w;
     float footprint = max(distanceFromCamera / max(clouds.up.w * clouds.raster.y, 1.0), 0.0);
@@ -61,17 +60,21 @@ float cloudDensity(vec3 position, float distanceFromCamera) {
     float erosion = mix(textureLod(smallNoise, smallUv, 0.0).r, 0.5, smallFade);
     float largeDetail = mix(coarse, 0.5, largeFade);
 
-    float body = cloudBlend(0.18, 0.82, billow + (0.5 - largeDetail) * 0.35);
+    float body = smoothstep(0.18, 0.82, billow + (0.5 - largeDetail) * 0.35);
     float erodedBody = body - max(erosion - 0.42, 0.0) * profile.g * clouds.shape.w;
     float density = max(erodedBody, 0.0) * occupied * profile.r + effector;
     return cloudSaturate(max(density, 0.0) * verticalEdge);
+}
+
+float lightDensity(vec3 position, float distanceFromCamera) {
+    return pow(cloudDensity(position, distanceFromCamera), 1.0 + clouds.lighting.y);
 }
 
 #ifndef CLOUD_SHADOW
 float cloudSunTransmittance(vec3 position, vec3 directionToLight, float lod) {
     if (directionToLight.y <= 0.0)
         return 0.0;
-    int sampleCount = clamp(int(float(clouds.steps.y) * mix(0.5, 1.0, lod)), 2, 32);
+    int sampleCount = max(int(clouds.steps.y * mix(0.5, 1.0, lod)), 1);
     float stepLength = min(clouds.lighting.z, (clouds.layer.y - position.y) / max(directionToLight.y, 0.05));
     stepLength = max(stepLength, 0.0) / float(sampleCount);
     float opticalDepth = 0.0;
@@ -79,14 +82,15 @@ float cloudSunTransmittance(vec3 position, vec3 directionToLight, float lod) {
         vec3 samplePosition = position + directionToLight * (float(i) + 0.5) * stepLength;
         if (samplePosition.y >= clouds.layer.y)
             break;
-        opticalDepth += cloudDensity(samplePosition, distance(samplePosition, clouds.eye.xyz)) * stepLength;
+        opticalDepth += lightDensity(samplePosition, distance(samplePosition, clouds.eye.xyz)) * stepLength;
     }
     float extinction = clouds.shape.y * clouds.lighting.x * 0.001;
     return exp(-opticalDepth * extinction);
 }
 
 float cloudPackHistory(float distanceAlongRay, bool sceneBlocked, float age) {
-    float packed = (min(max(distanceAlongRay, 0.0), 250000.0) + 1.0) * 64.0 + age;
+    // Store whole metres so fractional distance never spills into the six age bits.
+    float packed = (round(clamp(distanceAlongRay, 0.0, 250000.0)) + 1.0) * 64.0 + age;
     return sceneBlocked ? -packed : packed;
 }
 
@@ -106,15 +110,17 @@ void marchPixel(ivec2 pixel) {
     vec3 origin = clouds.eye.xyz;
     float sceneDistance = cloudSceneDistance(texelFetch(rayDepth, pixel, 0).r, viewRay);
     float layerStart, layerFinish;
-    bool intersects = cloudLayerInterval(origin, ray, sceneDistance, layerStart, layerFinish);
+    bool intersects = cloudLayerInterval(origin, ray, CLOUD_SKY_DISTANCE, layerStart, layerFinish);
     float configuredReach = float(clouds.steps.x) * clouds.layer.w;
-    float marchFinish = intersects ? min(layerFinish, layerStart + configuredReach) : 0.0;
+    float rayEnd = intersects ? min(layerFinish, configuredReach) : 0.0;
+    bool sceneBlocked = sceneDistance < rayEnd;
+    float marchFinish = min(rayEnd, sceneDistance);
     float marchLength = max(marchFinish - layerStart, 0.0);
-    float maxStep = max(clouds.layer.w, 1.0);
-    float minStep = max(clouds.layer.z, 1.0);
+    float maxStep = clouds.layer.w;
+    float minStep = clouds.layer.z;
     float jitter = fract(texelFetch(ditherNoise, pixel % textureSize(ditherNoise, 0), 0).r + clouds.counts.z);
     float stepLength = clamp(marchLength / max(clouds.steps.x, 1.0), minStep, maxStep);
-    float travelled = layerStart;
+    float travelled = min(layerStart, marchFinish);
     float opacity = 0.0;
     float transmittance = 1.0;
     float firstCloud = 0.0;
@@ -127,32 +133,34 @@ void marchPixel(ivec2 pixel) {
     float sunVisibility = cloudSaturate(toSun.y * 5.0);
     float sunPhase = cloudPhase(clouds.atmosphere.w, dot(toSun, ray));
     float ambientScale = 0.25 + sunVisibility * 0.75;
-    float samplePosition = layerStart + jitter * stepLength;
     int stepLimit = int(clouds.steps.x);
 
     for (int i = 0; i < 1024; i++) {
-        if (i >= stepLimit || samplePosition >= marchFinish || transmittance < 0.015)
+        if (i >= stepLimit || travelled >= marchFinish || transmittance < 0.015)
             break;
 
+        float segment = min(stepLength, marchFinish - travelled);
+        float samplePosition = travelled + jitter * segment;
         vec3 position = origin + ray * samplePosition;
         float lod = 1.0 - cloudSaturate(samplePosition / max(configuredReach * clouds.steps.z, 1.0));
-        float density = cloudDensity(position, samplePosition);
-        density = pow(density, mix(1.0, 2.0, cloudSaturate(clouds.shape.z)));
+        float density = pow(cloudDensity(position, samplePosition), 1.0 + clouds.shape.z);
         if (density > 0.001) {
             if (firstCloud == 0.0)
-                firstCloud = samplePosition;
+                firstCloud = max(samplePosition, 1e-5);
             if (density > peakDensity) {
                 peakDensity = density;
                 densestDistance = samplePosition;
             }
-            densityWeight += density;
-            weightedDistance += density * samplePosition;
+            densityWeight += density * segment;
+            weightedDistance += density * segment * samplePosition;
 
-            float opticalStep = density * clouds.shape.y * stepLength * 0.001;
+            float opticalStep = density * clouds.shape.y * segment * 0.001;
             float stepOpacity = 1.0 - exp(-opticalStep);
             float sunlight = cloudSunTransmittance(position, toSun, lod);
-            vec3 illumination = clouds.ambientColor.rgb * ambientScale
-                + lights.sunColor.rgb * lights.sunColor.a * sunlight * sunPhase * (4.0 * CLOUD_PI) * clouds.lighting.x;
+            vec3 ambient = clouds.ambientColor.rgb * ambientScale;
+            float occlusion = density * clouds.occlusionColor.a * (1.0 - sunlight);
+            vec3 illumination = mix(ambient, ambient * clouds.occlusionColor.rgb, occlusion)
+                + lights.sunColor.rgb * lights.sunColor.a * sunlight * sunPhase * (4.0 * CLOUD_PI);
 
             for (int k = 0; k < int(clouds.counts.x); k++) {
                 vec4 lightPosition = lights.pointLights[k].position;
@@ -162,7 +170,7 @@ void marchPixel(ivec2 pixel) {
                 if (lightColour.a <= 0.0 || lightDistance >= lightPosition.w)
                     continue;
                 float falloff = 1.0 - cloudSaturate(lightDistance / lightPosition.w);
-                float phase = cloudPhase(clouds.atmosphere.w, dot(normalize(toLight), ray));
+                float phase = cloudPhase(clouds.atmosphere.w, dot(toLight / max(lightDistance, 1e-6), ray));
                 illumination += lightColour.rgb * lightColour.a * falloff * falloff * phase * (4.0 * CLOUD_PI);
             }
 
@@ -171,13 +179,13 @@ void marchPixel(ivec2 pixel) {
             opacity += transmittance * stepOpacity;
             transmittance *= 1.0 - stepOpacity;
         }
-        travelled = samplePosition + stepLength;
-        samplePosition += stepLength;
+        travelled += segment;
     }
 
-    bool sceneBlocked = sceneDistance < layerFinish;
-    vec3 cloudColour = opacity > 1e-4 ? radiance / max(opacity, 1e-4) : vec3(0.0);
-    vec4 currentColour = vec4(cloudColour, cloudSaturate(opacity));
+    // Keep radiance premultiplied through reprojection and spatial filtering.
+    // Fade distant layers before the last ray step to avoid a hard horizon.
+    float visibility = 1.0 - smoothstep(0.25, 1.0, firstCloud / configuredReach);
+    vec4 currentColour = vec4(radiance, cloudSaturate(opacity)) * visibility;
     float cloudDistance = densityWeight > 0.0 ? weightedDistance / densityWeight : min(travelled, sceneDistance);
     vec3 currentData = vec3(firstCloud, travelled, densestDistance);
     float historyAge = 0.0;
@@ -193,12 +201,12 @@ void marchPixel(ivec2 pixel) {
             vec2 previousTexel = previousUv * previousSize;
             ivec2 historyPixel = ivec2(previousTexel);
             vec4 oldData = texelFetch(historyData, historyPixel, 0);
-            vec4 oldColour = textureLod(historyColor, previousTexel / clouds.raster.zw, 0.0);
+            vec4 oldColour = textureLod(historyColor, clamp(previousTexel, vec2(0.5), previousSize - 0.5) / clouds.raster.zw, 0.0);
             float cameraMotion = length(origin - clouds.prevEye.xyz);
             bool sameVisibility = (oldData.a < 0.0) == sceneBlocked;
             bool sameCloud = abs(oldData.r - firstCloud) <= cameraMotion + maxStep * 2.0;
             bool sameOpacity = abs(oldColour.a - currentColour.a) < 0.35;
-            if ((sameVisibility || sameCloud) && sameOpacity) {
+            if (sameVisibility && sameCloud && sameOpacity && (oldData.r > 0.0) == (firstCloud > 0.0)) {
                 float oldAge = cloudHistoryAge(oldData.a);
                 float keep = min(cloudSaturate(clouds.resolve.w), (oldAge + 1.0) / (oldAge + 2.0));
                 keep *= 1.0 - cloudSaturate(cameraMotion / maxStep);
@@ -240,6 +248,8 @@ bool reusePixel(ivec2 pixel) {
 
     vec2 previousTexel = previousUv * previousSize;
     vec4 oldData = texelFetch(historyData, ivec2(previousTexel), 0);
+    if (cloudHistoryAge(oldData.a) < 2.0)
+        return false;
     float sceneDistance = cloudSceneDistance(texelFetch(rayDepth, pixel, 0).r, viewRay);
     float movement = length(clouds.eye.xyz - clouds.prevEye.xyz) + clouds.layer.w;
     bool wasBlocked = oldData.a < 0.0;
@@ -293,13 +303,13 @@ void main() {
 
     float layerHeight = clouds.layer.y - clouds.layer.x;
     float pathLength = layerHeight / max(directionToLight.y, 0.05);
-    int sampleCount = clamp(int(clouds.steps.y), 4, 24);
+    int sampleCount = min(int(clouds.steps.y), 24);
     float sampleLength = pathLength / float(sampleCount);
     float opticalDepth = 0.0;
     for (int i = 0; i < sampleCount; i++) {
         vec3 position = vec3(mapPosition.x, clouds.layer.x, mapPosition.y)
             + directionToLight * ((float(i) + 0.5) * sampleLength);
-        opticalDepth += cloudDensity(position, pathLength) * sampleLength;
+        opticalDepth += lightDensity(position, pathLength) * sampleLength;
     }
     opticalDepth *= clouds.shape.y * clouds.lighting.x * 0.001;
     imageStore(outShadow, pixel, vec4(exp(-opticalDepth)));
