@@ -41,6 +41,10 @@ Use direct namespaces such as Smoke.Hosting and Smoke.Input in the Smoke.GameFra
 
 Use uppercase D for dimensionality in C# identifiers and file names, including camelCase. Declare Camera3D in Camera3D.cs, use camera3D for a local and _camera3D for a private field. Apply the same rule to Texture2D and texture2D. Preserve numeric type names such as Vector3. Use uppercase UI in identifiers and file names.
 
+## Review changes
+
+Read [.github/copilot-instructions.md](.github/copilot-instructions.md) and the applicable [module instructions](.github/instructions) when reviewing changes. Keep the generated CodeRabbit configuration synchronized with `python tools/review-guidance.py`. Follow [verification](docs/verification.md) for base comparisons and optional feature budgets.
+
 ## Verify the change
 
 - For behavior changes, add or update a focused test under tests/Integration. Search by behavior as well as project name. Smoke.Platform.Tests covers game lifecycle, scenes, windows and input. Prefer headless tests when the behavior permits.

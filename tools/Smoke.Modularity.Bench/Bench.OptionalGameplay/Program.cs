@@ -4,8 +4,13 @@ using System.Globalization;
 
 const int warmup = 10_000;
 const int frames = 100_000;
+// Warm up process-wide initialization before measuring a fresh instance.
+using (var first = new GameHostBuilder().Build())
+    first.Initialize();
+var startBytes = GC.GetAllocatedBytesForCurrentThread();
 using var host = new GameHostBuilder().Build();
 host.Initialize();
+var startupBytes = GC.GetAllocatedBytesForCurrentThread() - startBytes;
 if (!host.Subsystems.IsEmpty || !host.SaveParticipants.IsEmpty)
     throw new InvalidOperationException("An empty host registered optional state.");
 
@@ -29,4 +34,4 @@ if (host.FrameIndex - index != (ulong)(times.Length * frames))
     throw new InvalidOperationException("Unexpected frame count.");
 times.Sort();
 Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
-    $"framesPerBatch={frames} batches={times.Length} allocatedBytes=0 medianMs={(times[9]+times[10])/2:F3} p95Ms={times[18]:F3}"));
+    $"startupBytes={startupBytes} framesPerBatch={frames} batches={times.Length} allocatedBytes=0 medianMs={(times[9]+times[10])/2:F3} p95Ms={times[18]:F3}"));

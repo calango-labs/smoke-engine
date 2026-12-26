@@ -10,6 +10,16 @@ Three independent workflows run on pull requests, merge groups, main branch push
 
 The matrix summary requires every platform to pass. The proposed main branch ruleset requires one approving review and resolution of all review threads. The jobs use GitHub-hosted machines, read-only repository contents, pinned action revisions and no deployment credentials. Dependabot checks action pins and NuGet dependencies weekly.
 
+## Module reviews
+
+Use the [shared review guidance](../.github/copilot-instructions.md) and [module instructions](../.github/instructions) when reviewing a change. Each source project needs one matching scope. Run `python tools/review-guidance.py` after editing those files. The workflow runs `python tools/review-guidance.py --check` and rejects incomplete coverage or drift in the [CodeRabbit configuration](../.coderabbit.yaml). The integration needs a separate GitHub App installation scoped to this repository. Configuration alone grants no access. Automated comments are advisory.
+
+## Changes against the target branch
+
+For pull requests and merge groups, GitHub Actions checks out the exact base commit under `work/reference`. Both revisions use the same SDK. The Linux job builds both solutions, then [compares the contracts](../tools/compare-contracts.py) with Microsoft.DotNet.ApiCompat.Tool 11.0.101. This build-only tool checks compiled public surfaces, including parameter names, without adding a shipping dependency. The script fails on removed assemblies and added direct or transitive runtime dependency names in existing projects. It compares resolved Release manifests, so switching a transitive dependency to direct is visible. NuGet audit covers package advisories separately. New assemblies enter the comparison once they are present on the target branch.
+
+The Windows job publishes the same probe against both source trees. Reproduce with `./tools/Smoke.Modularity.Bench/verify-optional.ps1 -BaselineRoot work/reference`. A larger managed allocation count when initializing a second empty host or more than 4,096 bytes of executable growth fails the comparison. This initial allowance accommodates binary alignment. The first host warms process-wide caches. Review one-time initializers and unmanaged resources separately. Changes to shared contracts and budgets require review of the measured impact.
+
 ## Release tests
 
 Use the .NET 11 SDK from [global.json](../global.json). The matrix covers Windows, macOS and headless Linux. Linux exercises portable code. Rendering and hardware validation still need a supported GPU and Vulkan validation layers.
@@ -34,7 +44,7 @@ dotnet publish tools/Smoke.Physics.Aot -c Release -r win-x64 --self-contained -p
 
 The [empty host probe](../tools/Smoke.Modularity.Bench/Bench.OptionalGameplay/Program.cs) references the framework and assets. It checks for unexpected subsystem and save registrations, warms up for 10,000 frames, then measures 20 batches of 100,000 frames at a simulated 60 Hz. Any managed allocation on the measured thread fails the check. Compare timings on the same hardware. Shared runner timings are informational.
 
-The script checks that host methods are present in the generated native map and rejects symbols for the listed optional contracts. Extend that list with new optional features. The initial executable measured 1,576,960 bytes on SDK 11.0.101. The 1,900,000-byte ceiling allows for toolchain variation. Review changes in the map and report before raising it. The report ranks directly attributed native method bytes by type. Inlining, generic sharing, runtime metadata and native dependencies prevent exact per-feature accounting. This check covers the empty host workload only.
+The script checks that host methods are present in the generated native map and rejects framework and asset symbols outside the small set of host infrastructure types. New optional gameplay types are checked automatically. Investigate the retention path before allowing another symbol. The initial executable measured 1,576,960 bytes on SDK 11.0.101. The 1,900,000-byte ceiling allows for toolchain variation. Review changes in the map and report before raising it. The report ranks directly attributed native method bytes by type. Inlining, generic sharing, runtime metadata and native dependencies prevent exact per-feature accounting. This check covers the empty host workload only.
 
 ## Navigation budgets
 

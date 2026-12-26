@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
+    <ProbeSource Condition="'$(ProbeSource)' == ''">../../../src</ProbeSource>
     <OutputType>Exe</OutputType>
     <PublishAot>true</PublishAot>
     <TrimMode>full</TrimMode>
@@ -7,7 +8,7 @@
     <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../../src/Smoke.GameFramework/Smoke.GameFramework.csproj" />
-    <ProjectReference Include="../../../src/Smoke.Assets/Smoke.Assets.csproj" />
+    <ProjectReference Include="$(ProbeSource)/Smoke.GameFramework/Smoke.GameFramework.csproj" />
+    <ProjectReference Include="$(ProbeSource)/Smoke.Assets/Smoke.Assets.csproj" />
   </ItemGroup>
 </Project>
