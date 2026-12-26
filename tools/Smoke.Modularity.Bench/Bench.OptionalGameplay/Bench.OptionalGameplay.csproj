@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <PublishAot>true</PublishAot>
+    <TrimMode>full</TrimMode>
+    <IlcGenerateMapFile>true</IlcGenerateMapFile>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../../src/Smoke.GameFramework/Smoke.GameFramework.csproj" />
+    <ProjectReference Include="../../../src/Smoke.Assets/Smoke.Assets.csproj" />
+  </ItemGroup>
+</Project>
