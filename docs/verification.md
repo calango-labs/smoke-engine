@@ -8,7 +8,7 @@ Three independent workflows run on pull requests, merge groups, main branch push
 | [Native AOT and runtime budgets](../.github/workflows/native-aot.yml) | Trimming, allocations and physics |
 | [GitHub Actions validation](../.github/workflows/workflow-validation.yml) | Validate workflow definitions |
 
-The matrix summary requires every platform to pass. The proposed main branch ruleset requires one approving review and resolution of all review threads. The jobs use GitHub-hosted machines, read-only repository contents, pinned action revisions and no deployment credentials. Dependabot checks action pins and NuGet dependencies weekly.
+The matrix summary requires every platform to pass. The main branch ruleset normally requires one code owner approval, resolved review threads and passing required checks. The three maintainers listed in [CODEOWNERS](../.github/CODEOWNERS) can bypass these requirements when merging a pull request, including their own. Direct pushes remain restricted. When maintainers change, update the numeric user IDs in the ruleset file and the live GitHub ruleset separately. The jobs use GitHub-hosted machines, read-only repository contents, pinned action revisions and no deployment credentials. Dependabot checks action pins and NuGet dependencies weekly.
 
 ## Module reviews
 
