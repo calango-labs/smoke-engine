@@ -9,8 +9,12 @@ namespace Smoke.Graphics.Vulkan;
 
 public sealed unsafe partial class VulkanViewportRenderer
 {
-    private void Initialize()
+    public GraphicsDeviceInfo GetSelectedDevice()
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_selectedDevice is not null)
+            return _selectedDevice;
+
         _vk = VulkanLoader.CreateApi();
         CreateInstance();
         var instanceContext = new LamdaNativeContext(name => (nint)_vk.GetInstanceProcAddr(_instance, name).Handle);
@@ -21,7 +25,12 @@ public sealed unsafe partial class VulkanViewportRenderer
         else
             _win32SurfaceApi = new KhrWin32Surface(instanceContext);
         CreateSurface();
-        SelectPhysicalDevice();
+        return _selectedDevice = SelectPhysicalDevice();
+    }
+
+    private void Initialize()
+    {
+        GetSelectedDevice();
         CreateLogicalDevice();
         _hostImageCopy = new VulkanHostImageCopy(
             _vk!, _physicalDevice, _device,
@@ -29,7 +38,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         _memoryBlocks = new VulkanMemoryBlockPool(_vk!, _device);
         _asyncTransferQueue = new VulkanAsyncTransferQueue(
             _vk!, _device, _transferQueue, _transferQueueFamily, _hasDedicatedTransferQueue);
-        _swapchainApi = new KhrSwapchain(new LamdaNativeContext(name => (nint)_vk.GetDeviceProcAddr(_device, name).Handle));
+        _swapchainApi = new KhrSwapchain(new LamdaNativeContext(name => (nint)_vk!.GetDeviceProcAddr(_device, name).Handle));
         CreateCommandPoolAndBuffer();
         CreatePipelineCache();
         CreateDefaultTextureResources();
@@ -104,7 +113,7 @@ public sealed unsafe partial class VulkanViewportRenderer
     private void CreateSurface() =>
         _surface = VulkanSurfaceFactory.CreateSurface(_target, _instance, _win32SurfaceApi, _metalSurfaceApi);
 
-    private void SelectPhysicalDevice()
+    private GraphicsDeviceInfo SelectPhysicalDevice()
     {
         var selected = VulkanPhysicalDeviceSelector.Select(
             _vk!, _instance, _surfaceApi!, _surface, _requestedApiVersion, _loaderApiVersion);
@@ -116,7 +125,6 @@ public sealed unsafe partial class VulkanViewportRenderer
         _gpuTimer.Configure(selected.TimestampValidBits, selected.TimestampPeriod);
         _deviceName = selected.DeviceName;
         ApiVersion = selected.NegotiatedApiVersion;
-        SelectedDevice = new GraphicsDeviceInfo(_deviceName, ApiVersion.ToString(), selected.IsDiscrete);
         _memoryProperties = selected.MemoryProperties;
         _hostWritableDeviceMemory = selected.HostWritableDeviceMemory;
         _anisotropyEnabled = selected.AnisotropyEnabled;
@@ -135,6 +143,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         _hostImageCopyUseCore14 = selected.HostImageCopyUseCore14;
         _hostImageCopyDstLayout = selected.HostImageCopyDstLayout;
         _pipelineCacheIdentity = selected.PipelineCacheIdentity;
+        return new GraphicsDeviceInfo(_deviceName, ApiVersion.ToString(), selected.IsDiscrete);
     }
 
     private void CreateLogicalDevice() =>

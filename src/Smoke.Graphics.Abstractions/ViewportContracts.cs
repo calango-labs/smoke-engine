@@ -686,8 +686,8 @@ public interface IFrameCapture
 public interface IViewportRenderer : IRenderSettings, ISceneRenderQueue, IUIRenderer, IFrameCapture, IMaterialShaderRegistry, IDisposable
 {
     string DeviceName { get; }
-    /// <summary>The adapter selected for rendering, when known.</summary>
-    GraphicsDeviceInfo? SelectedDevice => null;
+    /// <summary>Resolve the rendering adapter on the renderer thread, even before the first frame.</summary>
+    GraphicsDeviceInfo? GetSelectedDevice() => null;
     uint Width { get; }
     uint Height { get; }
     ulong PresentedFrameCount { get; }

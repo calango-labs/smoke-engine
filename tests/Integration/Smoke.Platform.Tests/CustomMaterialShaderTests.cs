@@ -74,6 +74,24 @@ public sealed class CustomMaterialShaderTests
     }
 
     [Fact]
+    public void DepthPassConsumesSkippedDisplacedCommandsButNotBlendedPrimitives()
+    {
+        using var renderer = new VulkanViewportRenderer(0, 0);
+        var handle = renderer.RegisterMaterialShader(new MaterialShaderDescription
+        {
+            FragmentSpirv = CreateMinimalSpirvHeader(),
+            ModifiesVertexPosition = true
+        });
+        var opaque = MeshMaterial.PreviewDefault;
+        var slot = 0;
+        Assert.False(renderer.ShouldDrawDepth(opaque with { AlphaMode = MaterialAlphaMode.Blend }, ref slot));
+        Assert.Equal(0, slot);
+        Assert.False(renderer.ShouldDrawDepth(opaque with { CustomShader = handle }, ref slot));
+        Assert.True(renderer.ShouldDrawDepth(opaque, ref slot));
+        Assert.Equal(1, slot);
+    }
+
+    [Fact]
     public void VulkanRendererRegistersAndUnregistersCustomMaterialShadersWithoutDevice()
     {
         using var renderer = new VulkanViewportRenderer(0, 0);

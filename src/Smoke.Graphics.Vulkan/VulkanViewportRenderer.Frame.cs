@@ -1113,9 +1113,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         foreach (var primitive in primitives)
         {
             var material = materials[(int)primitive.MaterialIndex];
-            if (material.AlphaMode == MaterialAlphaMode.Blend)
-                continue;
-            if (material.CustomShader.IsValid && _customMaterialPipelines?.ModifiesVertexPosition(material.CustomShader) == true)
+            if (!ShouldDrawDepth(in material, ref indirectSlot))
                 continue;
             var needsMask = material.AlphaMode == MaterialAlphaMode.Mask || hasPartialOpacity;
             var targetPipeline = needsMask
@@ -1146,6 +1144,18 @@ public sealed unsafe partial class VulkanViewportRenderer
                 useIndirect, gpuCullCmdStart, ref indirectSlot, in bounds, transformedBounds,
                 grassCardCullRange, in opacityContext, pushStages);
         }
+    }
+
+    internal bool ShouldDrawDepth(in MeshMaterial material, ref int indirectSlot)
+    {
+        if (material.AlphaMode == MaterialAlphaMode.Blend)
+            return false;
+        if (!material.CustomShader.IsValid || _customMaterialPipelines?.ModifiesVertexPosition(material.CustomShader) != true)
+            return true;
+
+        // EnqueueBatch reserves a command for every non-blended primitive, even when only the color pass draws it.
+        indirectSlot++;
+        return false;
     }
 
     private void SetMaterialCullMode(in MeshMaterial material, ref CullModeFlags currentCull)

@@ -10,6 +10,12 @@ public sealed class GraphicsQualityTests
     private sealed class RecordingRenderSettings : IViewportRenderer
     {
         public GraphicsDeviceInfo? SelectedDevice { get; init; }
+        public int DeviceQueries { get; private set; }
+        public GraphicsDeviceInfo? GetSelectedDevice()
+        {
+            DeviceQueries++;
+            return SelectedDevice;
+        }
         public string DeviceName => "Recording";
         public uint Width => 1280;
         public uint Height => 720;
@@ -153,7 +159,10 @@ public sealed class GraphicsQualityTests
         options.Graphics.AutoDetectPreset = true;
         var game = new QualityGame();
         using var window = new GameWindow(game, options);
-        window.Initialize(new RecordingRenderSettings { SelectedDevice = new("GPU", "1.3", discrete) });
+        var renderer = new RecordingRenderSettings { SelectedDevice = new("GPU", "1.3", discrete) };
+        window.Initialize(renderer);
+        Assert.Equal(1, renderer.DeviceQueries);
+        Assert.Equal(0UL, renderer.PresentedFrameCount);
         Assert.Equal(expected, game.GraphicsQuality.Shadows);
     }
 
@@ -183,6 +192,7 @@ public sealed class GraphicsQualityTests
         var renderer = new RecordingRenderSettings();
         window.Initialize(renderer);
 
+        Assert.Equal(0, renderer.DeviceQueries);
         Assert.True(game.ObservedShadowsBeforeOverride);
         Assert.False(renderer.ShadowsEnabled);
         Assert.Equal(GraphicsQualityLevel.High, game.GraphicsQuality.Water);

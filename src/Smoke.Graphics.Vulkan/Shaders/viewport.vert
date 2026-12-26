@@ -40,7 +40,7 @@ struct GpuDeformationLattice {
     vec4 nodes[24];
 };
 layout(std430, set = 1, binding = 8) readonly buffer DeformationLatticeBuffer {
-    GpuDeformationLattice lattices[64];
+    GpuDeformationLattice lattices[];
 } latticeData;
 #endif
 #ifdef SHADOW_PASS
@@ -459,7 +459,7 @@ void main() {
 #else
     uint latticeSlot = poseSurface.x >> 24;
     float deformScrape = 0.0;
-    if (latticeSlot > 0u && latticeSlot <= 64u) {
+    if (latticeSlot > 0u && latticeSlot <= uint(latticeData.lattices.length())) {
         float latticeScrape = applyLattice(latticeSlot - 1u, localPosition, localNormal, localTangent);
         float dentScrape = bitfieldExtract(poseDent.z, 24, 8) > 0u
             ? applyDent(localPosition, localNormal, localTangent, 0.45)

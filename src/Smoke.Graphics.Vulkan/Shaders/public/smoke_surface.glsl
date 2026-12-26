@@ -126,14 +126,22 @@ vec2 smokeScreenUv() {
     return gl_FragCoord.xy / max(shadow.waveTime.zw, vec2(1.0));
 }
 
+// Only the active rectangle is copied into the maximum-size snapshot. Clamp to texel
+// centers so filtering at its edges cannot blend in data from a previous frame.
+vec2 smokeOpaqueUv(vec2 screenUv) {
+    vec2 activeSize = max(shadow.waveTime.zw, vec2(1.0));
+    vec2 pixel = clamp(screenUv * activeSize, vec2(0.5), activeSize - 0.5);
+    return pixel / vec2(textureSize(opaqueScene[0], 0));
+}
+
 // Requires MaterialShaderDescription.ReadsOpaqueScene = true.
 vec3 smokeSampleOpaqueScene(vec2 screenUv) {
-    return texture(opaqueScene[0], clamp(screenUv, vec2(0.0), vec2(1.0))).rgb;
+    return texture(opaqueScene[0], smokeOpaqueUv(screenUv)).rgb;
 }
 
 // Requires MaterialShaderDescription.ReadsOpaqueScene = true.
 float smokeSampleOpaqueDepth(vec2 screenUv) {
-    return texture(opaqueScene[1], clamp(screenUv, vec2(0.0), vec2(1.0))).r;
+    return texture(opaqueScene[1], smokeOpaqueUv(screenUv)).r;
 }
 
 vec3 smokeSimpleLitColor(vec3 baseColor, vec3 normal, vec3 viewDir, float roughness) {

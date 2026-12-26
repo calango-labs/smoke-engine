@@ -137,7 +137,7 @@ public abstract class Game : GameSubsystem
         else if (_graphicsConfiguration is { } cfg)
         {
             initial = cfg.InitialSettings ?? profile.GetPreset(
-                cfg.AutoDetectPreset && renderer.SelectedDevice is { } device
+                cfg.AutoDetectPreset && renderer.GetSelectedDevice() is { } device
                     ? GraphicsQualitySettings.SuggestPreset(device)
                     : cfg.DefaultPreset);
         }
