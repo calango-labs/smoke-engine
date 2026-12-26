@@ -40,14 +40,22 @@ public sealed class NavMeshTileSet
     internal byte[][] Tiles => _tiles;
     internal NavMeshGeometryBuilder.OffMeshLink[] Links => _links;
 
+    /// <summary>Raw tile and link payload size, including the format header.</summary>
+    public int SerializedSizeBytes
+    {
+        get
+        {
+            var size = 16L + _links.Length * 29L;
+            foreach (var tile in _tiles)
+                size += 4L + tile.Length;
+            return checked((int)size);
+        }
+    }
+
     /// <summary>Serializes the set into a self-contained little-endian blob.</summary>
     public byte[] ToArray()
     {
-        var size = 16;
-        foreach (var tile in _tiles)
-            size += 4 + tile.Length;
-        size += _links.Length * 29;
-
+        var size = SerializedSizeBytes;
         var bytes = new byte[size];
         var span = bytes.AsSpan();
         BinaryPrimitives.WriteUInt32LittleEndian(span, Magic);
@@ -103,14 +111,18 @@ public sealed class NavMeshTileSet
     }
 
     /// <summary>Parses a raw (<c>SMNT</c>) or Zstandard-compressed (<c>SMNZ</c>) blob written by this class.</summary>
-    public static NavMeshTileSet Read(ReadOnlySpan<byte> bytes)
+    public static NavMeshTileSet Read(ReadOnlySpan<byte> bytes) => Read(bytes, int.MaxValue);
+
+    /// <summary>Limits the raw payload before allocating the decompression buffer or materializing tiles.</summary>
+    public static NavMeshTileSet Read(ReadOnlySpan<byte> bytes, int maxDecodedBytes)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxDecodedBytes);
         if (bytes.Length >= 12 && BinaryPrimitives.ReadUInt32LittleEndian(bytes) == CompressedMagic)
         {
             if (BinaryPrimitives.ReadInt32LittleEndian(bytes[4..]) != Version)
                 throw new InvalidDataException("Unsupported compressed NavMesh tile set version.");
             var rawLength = BinaryPrimitives.ReadInt32LittleEndian(bytes[8..]);
-            if (rawLength < 16 || rawLength > 256 * 1024 * 1024)
+            if (rawLength < 16 || rawLength > maxDecodedBytes || rawLength > 256 * 1024 * 1024)
                 throw new InvalidDataException("Compressed NavMesh tile set length is out of range.");
             var rented = ArrayPool<byte>.Shared.Rent(rawLength);
             try
@@ -125,6 +137,8 @@ public sealed class NavMeshTileSet
             }
         }
 
+        if (bytes.Length > maxDecodedBytes)
+            throw new InvalidDataException("Tile payload exceeds the configured limit.");
         return ReadRaw(bytes);
     }
 
