@@ -9,6 +9,34 @@ namespace Smoke.Platform.Tests;
 public sealed class VolumetricCloudTests
 {
     [Fact]
+    public void ReprojectionUsesTheShortestWindDisplacementAcrossTheVolumeSeam()
+    {
+        var layer = new VolumetricCloudSettings { LargeNoiseScale = 100 };
+        var controller = new CloudWindController();
+        var speed = new VolumetricCloudDrift(default, new(1, -1, 0), default, default, default);
+        var before = controller.Advance(layer, speed, 49);
+        var after = controller.Advance(layer, speed, 2);
+        var motion = VulkanVolumetricCloudPass.MassMotion(after.Large, before.Large, layer.LargeNoiseScale);
+        Assert.Equal(new Vector3(2, -2, 0), motion);
+    }
+
+    [Fact]
+    public void UpperCloudsRequireASeparateAltitudeAndValidLocalCurvature()
+    {
+        var layer = new VolumetricCloudSettings { PlanetRadius = 6_371_000, HighClouds = new(7000, .7f, .4f) };
+        layer.Validate();
+        Assert.Throws<ArgumentOutOfRangeException>((layer with { HighClouds = new(layer.Ceiling, .5f, 1) }).Validate);
+        Assert.Throws<ArgumentOutOfRangeException>((layer with { HighClouds = new(8000, 2, 1) }).Validate);
+        Assert.Throws<ArgumentOutOfRangeException>((layer with { HighClouds = new(8000, .5f, -1) }).Validate);
+        Assert.Throws<ArgumentOutOfRangeException>((layer with { PlanetRadius = 100 }).Validate);
+        Assert.Throws<ArgumentOutOfRangeException>((layer with { MaxStepDistance = float.MaxValue }).Validate);
+
+        var history = new VulkanVolumetricCloudPass.HistoryState(layer, 0, 0);
+        Assert.NotEqual(history, new VulkanVolumetricCloudPass.HistoryState(layer with { HighClouds = null }, 0, 0));
+        Assert.NotEqual(history, new VulkanVolumetricCloudPass.HistoryState(layer with { PlanetRadius = 0 }, 0, 0));
+    }
+
+    [Fact]
     public void GeneratedWeatherIsRepeatableAndSurvivesAssetPacking()
     {
         var first = CloudField.Generate(73, .4f, TestContext.Current.CancellationToken);

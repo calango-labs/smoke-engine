@@ -512,9 +512,9 @@ public sealed unsafe partial class VulkanViewportRenderer
         EnsureSuccess(_vk.BeginCommandBuffer(_commandBuffer, &beginInfo), "vkBeginCommandBuffer");
         _iblResources.RecordPendingSkyCopy(_commandBuffer);
         _bindlessTable.FlushMaterialUploads(_commandBuffer);
-        RecordCloudShadow(clouds);
         if (recordGpuTiming)
             _gpuTimer.BeginFrame(_vk, _commandBuffer, frameSlot);
+        RecordCloudShadow(clouds);
         var hasGrass = IsGrassActive && !_loadingFrame;
         if (hasGrass)
             PrepareAndRecordGrassPlacement(frameSlot, in worldToClip, worldEye);

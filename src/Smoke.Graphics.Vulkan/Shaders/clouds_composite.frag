@@ -5,8 +5,8 @@
 layout(location=0) in vec2 uv;
 layout(location=0) out vec4 result;
 layout(binding=2) uniform sampler2D depthBuffer;
-layout(binding=13) uniform sampler2D radiance;
-layout(binding=14) uniform sampler2D geometry;
+layout(binding=12) uniform sampler2D radiance;
+layout(binding=13) uniform sampler2D geometry;
 
 void main() {
     vec3 ray = cameraDirection(uv);
@@ -18,20 +18,28 @@ void main() {
     vec4 cloud = vec4(0);
     if (centre.w > 0.0 && centre.x < distanceMetres) {
         int radius = clouds.resolve.x > 0.0 ? int(clouds.resolve.y) : 0;
+        // Clip the Gaussian where the remaining taps contribute less than one part in 1024.
+        radius = min(radius, int(ceil(min(6.0, 2.4 * clouds.resolve.x + 0.5))));
         float spread = max(0.25, clouds.resolve.x * clouds.resolve.x);
         float weight = 0.0;
-        for (int y = -radius; y <= radius; ++y)
-        for (int x = -radius; x <= radius; ++x) {
-            ivec2 q = nearest + ivec2(x, y);
-            if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, ivec2(clouds.raster.xy)))) continue;
-            vec4 hit = texelFetch(geometry, q, 0);
-            if (hit.x >= distanceMetres || hit.w == 0.0) continue;
-            vec2 d = vec2(q) - grid;
-            float w = exp2(-1.8 * dot(d,d) / spread) / (1.0 + abs(centre.z - hit.z) / clouds.layer.w);
-            cloud += texelFetch(radiance, q, 0) * w;
-            weight += w;
+        // With no foreground surface, a bilinear sample reconstructs the default footprint.
+        if (radius == 1 && clouds.resolve.x == 1.0 && distanceMetres == CLOUD_SKY_DISTANCE) {
+            vec2 at = clamp(grid + 0.5, vec2(0.5), clouds.raster.xy - 0.5);
+            cloud = textureLod(radiance, at / clouds.raster.zw, 0.0);
+        } else {
+            for (int y = -radius; y <= radius; ++y)
+            for (int x = -radius; x <= radius; ++x) {
+                ivec2 q = nearest + ivec2(x, y);
+                if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, ivec2(clouds.raster.xy)))) continue;
+                vec4 hit = texelFetch(geometry, q, 0);
+                if (hit.x >= distanceMetres || hit.w == 0.0) continue;
+                vec2 d = vec2(q) - grid;
+                float w = exp2(-1.8 * dot(d,d) / spread) / (1.0 + abs(centre.z - hit.z) / clouds.layer.w);
+                cloud += texelFetch(radiance, q, 0) * w;
+                weight += w;
+            }
+            cloud /= max(weight, 1e-6);
         }
-        cloud /= max(weight, 1e-6);
     }
 
     // Sky behind the cloud and air between the eye and cloud have different path lengths.

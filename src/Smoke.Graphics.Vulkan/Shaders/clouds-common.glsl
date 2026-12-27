@@ -39,6 +39,9 @@ layout(std140, set = 0, binding = 0) uniform CloudUniforms {
     vec4 wind; // xy: direction, z: swept range, w: swept strength.
     vec4 counts; // point lights, effectors, dither offset, interleave phase.
     vec4 shadowMap; // xy: centre of the ground shadow map in world XZ metres, z: 1 / extent.
+    vec4 motion; // xyz: bulk displacement since last frame, w: 1 / (2 * planet radius) or zero.
+    vec4 highClouds; // altitude, coverage, vertical optical depth, reserved.
+    vec4 mapMotion; // displacement of the upper deck in world metres.
 } clouds;
 
 layout(std140, set = 0, binding = 1) uniform CloudLights {

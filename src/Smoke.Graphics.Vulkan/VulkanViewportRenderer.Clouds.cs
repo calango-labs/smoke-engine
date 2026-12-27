@@ -10,6 +10,8 @@ public sealed unsafe partial class VulkanViewportRenderer : IVolumetricCloudRend
     private VulkanVolumetricCloudPass CloudPass => _cloudPass ??= new(this, MaxFramesInFlight);
     private ImageView _cloudDistanceView;
 
+    partial void QueryCloudImageBytes(ref ulong bytes) => bytes = _cloudPass?.ImageBytes() ?? 0;
+
     partial void GetCloudShadowDescriptor(ref DescriptorImageInfo info)
     {
         if (_cloudPass is { ShadowResolution: > 0 } pass)

@@ -4,7 +4,7 @@
 
 layout(local_size_x=8, local_size_y=8) in;
 layout(binding=2) uniform sampler2D sceneDepth;
-layout(binding=15, r32f) uniform writeonly image2D coarseDepth;
+layout(binding=14, r32f) uniform writeonly image2D coarseDepth;
 
 void main() {
     ivec2 tile = ivec2(gl_GlobalInvocationID.xy);

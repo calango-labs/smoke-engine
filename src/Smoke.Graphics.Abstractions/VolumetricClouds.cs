@@ -88,6 +88,9 @@ public enum VolumetricCloudQuality : byte
     Reference
 }
 
+/// <summary>A thin upper deck above the volumetric layer. Altitude is in metres, optical depth is vertical.</summary>
+public readonly record struct HighCloudLayer(float Altitude, float Coverage, float OpticalDepth);
+
 /// <summary>
 /// Look and cost of the volumetric cloud layer. Distances are metres and colours are linear.
 /// </summary>
@@ -134,6 +137,12 @@ public readonly record struct VolumetricCloudSettings
     public float LightingSharpness { get; init; } = .6f;
     public float WindSweptRange { get; init; } = .7f;
     public float WindSweptStrength { get; init; }
+    /// <summary>Optional thin high clouds sharing the weather map and its drift.</summary>
+    public HighCloudLayer? HighClouds { get; init; }
+
+    /// <summary>Local horizon curvature in metres. Zero keeps the layer flat.</summary>
+    public float PlanetRadius { get; init; }
+
     public float Floor { get; init; } = 1_100f;
     public float Ceiling { get; init; } = 4_300f;
 
@@ -201,6 +210,14 @@ public readonly record struct VolumetricCloudSettings
         ArgumentOutOfRangeException.ThrowIfNotFinite(Floor);
         ArgumentOutOfRangeException.ThrowIfNotFinite(Ceiling);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(Ceiling, Floor);
+        ArgumentOutOfRangeException.ThrowIfNotFiniteNonNegative(PlanetRadius);
+        if (HighClouds is { } high)
+        {
+            ArgumentOutOfRangeException.ThrowIfNotFinite(high.Altitude);
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(high.Altitude, Ceiling);
+            ArgumentOutOfRangeException.ThrowIfNotNormalized(high.Coverage);
+            ArgumentOutOfRangeException.ThrowIfNotFiniteNonNegative(high.OpticalDepth);
+        }
         ArgumentOutOfRangeException.ThrowIfNotFinitePositive(ShadowExtent);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxStepCount);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(MaxStepCount, 1024);
@@ -215,6 +232,10 @@ public readonly record struct VolumetricCloudSettings
         ArgumentOutOfRangeException.ThrowIfNotFinitePositive(MinStepDistance);
         ArgumentOutOfRangeException.ThrowIfNotFinite(MaxStepDistance);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxStepDistance, MinStepDistance);
+        ArgumentOutOfRangeException.ThrowIfNotFinite(MaxStepDistance * MaxStepCount);
+        // The local tangent approximation is intended for short distances relative to the radius.
+        if (PlanetRadius > 0)
+            ArgumentOutOfRangeException.ThrowIfLessThan(PlanetRadius, MaxStepDistance * MaxStepCount * 4);
         ArgumentOutOfRangeException.ThrowIfNotFinitePositive(LightingDistance);
     }
 }
