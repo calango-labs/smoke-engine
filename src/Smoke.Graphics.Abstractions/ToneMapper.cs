@@ -10,5 +10,11 @@ public enum ToneMapper
     /// Hable filmic curve per channel, with no split tone of its own. <see cref="ColorGrade"/> works on the sRGB-encoded colour,
     /// so its contrast, saturation and tints act on what the screen shows.
     /// </summary>
-    Hable
+    Hable,
+
+    /// <summary>
+    /// <see cref="Hable"/> in the shadows and midtones, with a long shoulder in place of its white point at 1: bright clouds, water
+    /// glints and lamps keep their shape and drift toward white instead of clipping. Grades like <see cref="Hable"/>.
+    /// </summary>
+    Filmic
 }

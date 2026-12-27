@@ -545,6 +545,7 @@ public static partial class GlbMeshImporter
             {
                 "water" => MaterialShaderPreset.Water,
                 "foliageWind" => MaterialShaderPreset.FoliageWind,
+                "unlit" => MaterialShaderPreset.UnlitEmissive,
                 _ => MaterialShaderPreset.StandardPbr
             }
             : MaterialShaderPreset.StandardPbr;

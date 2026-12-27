@@ -106,6 +106,10 @@ if [[ -d tools/Smoke.Graphics.Aot ]]; then
     compile -DMOTION_READBACK "$viewport_dir/taa.comp" -o tools/Smoke.Graphics.Aot/taa.motion.comp.spv
     validate tools/Smoke.Graphics.Aot/taa.motion.comp.spv
 fi
+compile "$viewport_dir/motion_blur.comp" -o "$viewport_dir/motion_blur.comp.spv"
+validate "$viewport_dir/motion_blur.comp.spv"
+compile "$viewport_dir/lake_water.frag" -o "$viewport_dir/lake_water.frag.spv"
+validate "$viewport_dir/lake_water.frag.spv"
 compile "$viewport_dir/hiz_downsample.comp" -o "$viewport_dir/hiz_downsample.comp.spv"
 validate "$viewport_dir/hiz_downsample.comp.spv"
 compile "$viewport_dir/gpu_cull.comp" -o "$viewport_dir/gpu_cull.comp.spv"

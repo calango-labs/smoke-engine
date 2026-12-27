@@ -46,6 +46,7 @@
     <EmbeddedResource Include="Shaders\bloom_downsample.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.bloom_downsample.comp.spv" />
     <EmbeddedResource Include="Shaders\bloom_upsample.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.bloom_upsample.comp.spv" />
     <EmbeddedResource Include="Shaders\taa.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.taa.comp.spv" />
+    <EmbeddedResource Include="Shaders\motion_blur.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.motion_blur.comp.spv" />
     <EmbeddedResource Include="Shaders\hiz_downsample.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.hiz_downsample.comp.spv" />
     <EmbeddedResource Include="Shaders\gpu_cull.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.gpu_cull.comp.spv" />
     <EmbeddedResource Include="Shaders\exposure_histogram.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.exposure_histogram.comp.spv" />
@@ -72,6 +73,12 @@
     <EmbeddedResource Include="Shaders\clouds_march.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.clouds_march.comp.spv" />
     <EmbeddedResource Include="Shaders\clouds_shadow.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.clouds_shadow.comp.spv" />
     <EmbeddedResource Include="Shaders\clouds_composite.frag.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.clouds_composite.frag.spv" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(SmokeLakeWater)' == 'false'">
+    <Compile Remove="VulkanViewportRenderer.LakeWater.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(SmokeLakeWater)' != 'false'">
+    <EmbeddedResource Include="Shaders\lake_water.frag.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.lake_water.frag.spv" />
   </ItemGroup>
   <ItemGroup Condition="'$(SmokeGrass)' == 'false'">
     <Compile Remove="VulkanViewportRenderer.Grass.cs;Passes/VulkanGrassFieldPass.cs" />
