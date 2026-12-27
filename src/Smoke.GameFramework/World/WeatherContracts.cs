@@ -14,9 +14,7 @@ public readonly record struct WeatherRegimeProfile(
 
 /// <summary>
 /// Data-driven diurnal climate envelope and optional afternoon convective shower curve
-/// consumed by <see cref="WeatherSimulation"/>. The wind blows toward <paramref name="PrevailingWindAngleRadians"/> on the XZ plane
-/// and wanders by up to <paramref name="WindSwingRadians"/> to either side. Keep the prevailing angle in step with
-/// <see cref="SolarLightingProfile.CloudDirection"/>, the steady direction that grass, foliage and water are animated along.
+/// consumed by <see cref="WeatherSimulation"/>.
 /// </summary>
 public readonly record struct ClimateProfile(
     float PreDawnMinTempC,
@@ -36,9 +34,17 @@ public readonly record struct ClimateProfile(
     float DiurnalShowerWindOffsetMps = 3.3f,
     byte DryClearRegimeId = 0,
     byte OvercastRegimeId = 1,
-    byte LightRainRegimeId = 4,
-    float PrevailingWindAngleRadians = 2.4980915f,
-    float WindSwingRadians = 0.43633232f);
+    byte LightRainRegimeId = 4)
+{
+    /// <summary>
+    /// The direction on the XZ plane that the wind blows toward on average. Keep it in step with
+    /// <see cref="SolarLightingProfile.CloudDirection"/>, the steady direction that grass, foliage and water are animated along.
+    /// </summary>
+    public float PrevailingWindAngleRadians { get; init; } = 2.4980915f;
+
+    /// <summary>How far the wind wanders to either side of the prevailing direction.</summary>
+    public float WindSwingRadians { get; init; } = 0.43633232f;
+}
 
 /// <summary>
 /// Read-only view of active world time, weather regime, wind, temperature, soil saturation, and localized rainfall.
