@@ -320,6 +320,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             refract ? _hdrSceneTarget.OpaqueColorView : _defaultTextures.BlackView,
             refract ? _hdrSceneTarget.OpaqueDepthView : _defaultTextures.BlackView);
         uniforms.WaveTime = new Vector4(Swell.Seconds, refract ? 2f : Swell != default ? 1f : 0f, _renderExtent.Width, _renderExtent.Height);
+        uniforms.RainWeather.W = TerrainReliefMeters;
         uniforms.PreviousWind = _taa.Active && _computePost.SingleSample ? _previousWind : new Vector4(0, 0, 0, -1);
         uniforms.Jitter = new Vector4(_taa.Jitter, SkyIrradianceEnabled ? 1f : 0f, SimplifyDistantTerrain ? 1f : 0f);
         if (atmosphere is { } atmo)
@@ -342,7 +343,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             if (rainCloud is { IsActive: true } rain)
             {
                 uniforms.RainRegion = new Vector4(rain.Center.X, rain.Center.Y, rain.Radii.X, rain.Radii.Y);
-                uniforms.RainWeather = new Vector4(rain.Intensity, rain.BaseAltitude, rain.HazeLuminance, 0f);
+                uniforms.RainWeather = new Vector4(rain.Intensity, rain.BaseAltitude, rain.HazeLuminance, TerrainReliefMeters);
             }
             if (_rainCellCount > 0)
             {

@@ -126,7 +126,8 @@ layout(std140, set = 1, binding = 1) uniform SceneUniforms {
     vec4 skySh[9];
     // x: cloud shadow strength (0 off), yz: cloud field drift in metres (XZ), w: cloud coverage 0-1.
     vec4 cloudShadow;
-    // Rain cell center and radii in world XZ metres. Rain weather holds intensity, base altitude and haze luminance.
+    // Rain cell center and radii in world XZ metres. Rain weather holds intensity, base altitude and haze luminance; its w is the
+    // terrain relief in metres (0: flat).
     vec4 rainRegion;
     vec4 rainWeather;
     vec4 rainCellMeta;
@@ -349,6 +350,7 @@ void main() {
     }
     bool splat = matSurfaceFlags.z > 0.5;
     float splatHeight = 0.5;
+    float reliefSunlit = 1.0;
     float shoreHeight = 1.0;
     float splatViewMeters = length(inViewDirection) / max(scene.modelScale, 1e-4);
     vec4 baseTex;
@@ -377,12 +379,21 @@ void main() {
         float arrayRoughness = 1.0;
         normal = geomNormal;
         if (distantWeight < 1.0) {
-            // No parallax offset here: hex tiling shifts every tile at random, so a height read at the plain coordinate belongs to
-            // another part of the scan and the offset tore pebbles and leaves into shreds.
+            // Relief fades out before the hex tiling ends, and on slopes, which other projections texture.
+            float reliefNear = shadow.rainWeather.w > 0.0
+                ? (1.0 - smoothstep(10.0, 24.0, splatViewMeters)) * smoothstep(0.78, 0.92, geomNormal.y) : 0.0;
+            vec2 reliefOffset = vec2(0.0);
+            if (reliefNear > 0.0) {
+                vec3 relief = traceSplatRelief(groundUv, dx, dy, weights, geomNormal, normalize(inViewDirection),
+                    normalize(shadow.lightDirection.xyz), shadow.rainWeather.w * reliefNear, smokeReflectionNoise(gl_FragCoord.xy));
+                reliefOffset = relief.xy;
+                reliefSunlit = mix(1.0, relief.z, reliefNear);
+            }
             vec3 tNormal;
             float sideRock;
             vec3 sideRockNormal;
-            sampleSplatArrays(groundUv, dx, dy, scenePos, sceneDx, sceneDy, geomNormal, weights,
+            float broad = shadow.rainWeather.w > 0.0 ? 1.0 - smoothstep(30.0, 80.0, splatViewMeters) : 0.0;
+            sampleSplatArrays(groundUv, dx, dy, reliefOffset, broad, scenePos, sceneDx, sceneDy, geomNormal, weights,
                               matPbrParams.z, splatViewMeters, albedo, arrayRoughness, tNormal, sideRock, sideRockNormal, splatHeight);
             // Add tactile close-up micro-grain normal relief on earth, paths and rock.
             float microFade = 1.0 - smoothstep(5.0, 19.0, splatViewMeters);
@@ -750,7 +761,7 @@ void main() {
         roughness = sqrt(sqrt(min(alpha * alpha + spread, 1.0)));
     }
     vec3 f0 = mix(vec3(shaderPreset == 3 ? 0.02 : 0.04), baseColor, metallic);
-    float lit = sampleShadow(surfacePosition, geomNormal, dot(geomNormal, lightDirection)) * cloudShadowFactor(worldPosition);
+    float lit = sampleShadow(surfacePosition, geomNormal, dot(geomNormal, lightDirection)) * cloudShadowFactor(worldPosition) * reliefSunlit;
     vec3 directTerm;
     vec3 ambient;
     bool specularEnabled = shadow.localLightCount.w > 0.5;

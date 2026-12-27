@@ -74,6 +74,12 @@
     <EmbeddedResource Include="Shaders\clouds_shadow.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.clouds_shadow.comp.spv" />
     <EmbeddedResource Include="Shaders\clouds_composite.frag.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.clouds_composite.frag.spv" />
   </ItemGroup>
+  <ItemGroup Condition="'$(SmokeLakeWater)' == 'false'">
+    <Compile Remove="VulkanViewportRenderer.LakeWater.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(SmokeLakeWater)' != 'false'">
+    <EmbeddedResource Include="Shaders\lake_water.frag.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.lake_water.frag.spv" />
+  </ItemGroup>
   <ItemGroup Condition="'$(SmokeGrass)' == 'false'">
     <Compile Remove="VulkanViewportRenderer.Grass.cs;Passes/VulkanGrassFieldPass.cs" />
   </ItemGroup>

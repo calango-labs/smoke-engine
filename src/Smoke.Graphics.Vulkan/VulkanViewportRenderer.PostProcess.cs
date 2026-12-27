@@ -47,6 +47,19 @@ public sealed unsafe partial class VulkanViewportRenderer
         }
     }
 
+    private float _terrainReliefMeters;
+
+    /// <inheritdoc />
+    public float TerrainReliefMeters
+    {
+        get => _terrainReliefMeters;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNotFiniteNonNegative(value);
+            _terrainReliefMeters = value;
+        }
+    }
+
     // The resolved MSAA image has lost the motion of each object.
     private bool MotionBlurRequested => MotionBlurSeconds > 0f && _msaaSamples == SampleCountFlags.Count1Bit;
 

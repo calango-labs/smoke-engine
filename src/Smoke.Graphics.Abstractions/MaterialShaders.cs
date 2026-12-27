@@ -60,5 +60,10 @@ public readonly record struct MaterialShaderDescription
 public interface IMaterialShaderRegistry
 {
     MaterialShaderHandle RegisterMaterialShader(in MaterialShaderDescription description) => MaterialShaderHandle.Invalid;
+    /// <summary>
+    /// Registers the renderer's own lake surface, tuned by <see cref="LakeWater"/>. Release it with
+    /// <see cref="UnregisterMaterialShader"/>. Invalid when the renderer was built without it.
+    /// </summary>
+    MaterialShaderHandle RegisterLakeWaterShader() => MaterialShaderHandle.Invalid;
     bool UnregisterMaterialShader(MaterialShaderHandle handle) => false;
 }

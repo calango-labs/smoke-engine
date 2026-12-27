@@ -631,6 +631,11 @@ public interface IRenderSettings
     /// until the fog starts.
     /// </summary>
     float AerialHaze { get => 0f; set { } }
+    /// <summary>
+    /// Height in metres between the deepest and the highest point of the terrain splat layers, read from the alpha of their albedo
+    /// array. Near the camera the ground gets parallax and shades itself; 0, the default, draws it flat.
+    /// </summary>
+    float TerrainReliefMeters { get => 0f; set { } }
 }
 
 /// <summary>Camera and 3D static/skinned mesh batch submission contract.</summary>
