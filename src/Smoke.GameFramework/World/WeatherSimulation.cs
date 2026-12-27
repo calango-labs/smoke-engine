@@ -13,6 +13,7 @@ public struct WeatherSimulation
     private const int WindDriftSeed = 401;
     private const int WindGustSeed = 709;
     private const int MaxRegimes = 32;
+    private const float MaxWindTurnRadiansPerSecond = 0.056f;
 
     private ClimateProfile _climate;
     private WeatherRegimeProfile[] _regimes;
@@ -52,7 +53,7 @@ public struct WeatherSimulation
         {
             _climate = climate,
             _regimes = BuildRegimeTable(regimes),
-            _windAngleRadians = MathF.Atan2(0.6f, 0.8f),
+            _windAngleRadians = climate.PrevailingWindAngleRadians,
             _gustClockSeconds = float.IsFinite(initialTimeOfDayHours) ? MathF.Max(0f, initialTimeOfDayHours) * 25f : 0f,
             BaseRegimeId = initialRegimeId,
             _diurnalShowers = diurnalShowers
@@ -172,8 +173,11 @@ public struct WeatherSimulation
 
         _gustClockSeconds += simulationDeltaSeconds;
         var driftNoise = Noise2D.Sample(_gustClockSeconds * 0.045f, 1.37f, WindDriftSeed);
-        var angularVelocity = 0.032f + driftNoise * 0.024f;
-        _windAngleRadians = (_windAngleRadians + simulationDeltaSeconds * angularVelocity) % MathF.Tau;
+        // Turning at a limited rate also brings a restored angle or a new climate back to the prevailing wind without a jump.
+        _windAngleRadians = AngleMath.TurnToward(
+            _windAngleRadians,
+            _climate.PrevailingWindAngleRadians + driftNoise * _climate.WindSwingRadians,
+            simulationDeltaSeconds * MaxWindTurnRadiansPerSecond);
         if (_windAngleRadians < 0f)
             _windAngleRadians += MathF.Tau;
 
