@@ -58,7 +58,7 @@ public sealed unsafe partial class VulkanViewportRenderer : IVolumetricFogRender
         var cloudShadow = new DescriptorImageInfo(_iblResources.BrdfLutSampler, _defaultTextures.WhiteLinearView, ImageLayout.ShaderReadOnlyOptimal);
         GetCloudShadowDescriptor(ref cloudShadow);
         var inputs = new VulkanVolumetricFogPass.Inputs(
-            _shadowMap.ArrayView, cloudShadow.ImageView, cloudShadow.Sampler, _sceneDepthSampledView, _localShadowAtlas.View);
+            _shadowMap.ArrayView, cloudShadow.ImageView, cloudShadow.Sampler, cloudShadow.ImageLayout, _sceneDepthSampledView, _localShadowAtlas.View);
         _fogPass.Prepare(slot, in settings, in camera, eye, modelScale, projection, in inputs, _hdrFormat, _msaaSamples);
         active = true;
     }

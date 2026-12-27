@@ -2,67 +2,46 @@
 #extension GL_GOOGLE_include_directive : require
 #include "clouds-common.glsl"
 
-layout(location = 0) in vec2 uv;
-layout(location = 0) out vec4 outColor;
-
-layout(set = 0, binding = 2) uniform sampler2D sceneDepth;
-layout(set = 0, binding = 13) uniform sampler2D cloudColor;
-layout(set = 0, binding = 14) uniform sampler2D cloudData;
-
-vec4 sampleCloud(vec2 at) {
-    vec2 halfTexel = 0.5 / clouds.raster.xy;
-    vec2 clampedUv = clamp(at, halfTexel, 1.0 - halfTexel) * clouds.raster.xy / clouds.raster.zw;
-    return textureLod(cloudColor, clampedUv, 0.0);
-}
+layout(location=0) in vec2 uv;
+layout(location=0) out vec4 result;
+layout(binding=2) uniform sampler2D depthBuffer;
+layout(binding=13) uniform sampler2D radiance;
+layout(binding=14) uniform sampler2D geometry;
 
 void main() {
+    vec3 ray = cameraDirection(uv);
     ivec2 pixel = ivec2(gl_FragCoord.xy);
-    ivec2 sceneSize = ivec2(clouds.scene.xy);
-    pixel = clamp(pixel, ivec2(0), sceneSize - 1);
-    vec4 data = texelFetch(cloudData, ivec2(uv * clouds.raster.xy), 0);
-    vec3 viewRay = cloudViewRay(uv);
-    vec3 ray = cloudWorldRay(viewRay);
-    float sceneDistance = cloudSceneDistance(texelFetch(sceneDepth, pixel, 0).r, viewRay);
-    float firstCloud = data.r;
-    float marchedDistance = data.g;
-    float visibility = firstCloud > 0.0 && firstCloud < sceneDistance ? 1.0 : 0.0;
-    if (visibility > 0.0 && marchedDistance > sceneDistance) {
-        float occlusionWidth = max(clouds.layer.z, 1.0);
-        visibility *= cloudSaturate((sceneDistance - firstCloud) / occlusionWidth);
-    }
-    visibility *= smoothstep(0.0, max(clouds.layer.z * 2.0, 1.0), sceneDistance);
-
-    vec4 cloud = vec4(0.0);
-    if (visibility > 0.0) {
-        cloud = sampleCloud(uv);
-        float focus = cloudSaturate(data.b / max(float(clouds.steps.x) * clouds.layer.w, 1.0));
-        float radius = clouds.resolve.x * (1.0 - focus) + max(0.0, 1.0 - data.a / 6.0) * 1.5;
-        if (radius > 0.01) {
-            int rings = clamp(int(clouds.resolve.y), 1, 6);
-            vec4 filtered = cloud;
-            float totalWeight = 1.0;
-            for (int ring = 1; ring <= rings; ring++) {
-                vec2 ringRadius = radius * float(ring) / float(rings) / clouds.scene.xy;
-                for (int tap = 0; tap < 8; tap++) {
-                    float angle = (float(tap) + 0.5 * float(ring)) * (2.0 * CLOUD_PI / 8.0);
-                    vec2 offset = vec2(cos(angle), sin(angle)) * ringRadius;
-                    float weight = 1.0 / (1.0 + float(ring * ring));
-                    filtered += sampleCloud(uv + offset) * weight;
-                    totalWeight += weight;
-                }
-            }
-            cloud = filtered / totalWeight;
+    float distanceMetres = rangeAt(texelFetch(depthBuffer, pixel, 0).r, ray);
+    vec2 grid = uv * clouds.raster.xy - 0.5;
+    ivec2 nearest = ivec2(round(grid));
+    vec4 centre = texelFetch(geometry, nearest, 0);
+    vec4 cloud = vec4(0);
+    if (centre.w > 0.0 && centre.x < distanceMetres) {
+        int radius = clouds.resolve.x > 0.0 ? int(clouds.resolve.y) : 0;
+        float spread = max(0.25, clouds.resolve.x * clouds.resolve.x);
+        float weight = 0.0;
+        for (int y = -radius; y <= radius; ++y)
+        for (int x = -radius; x <= radius; ++x) {
+            ivec2 q = nearest + ivec2(x, y);
+            if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, ivec2(clouds.raster.xy)))) continue;
+            vec4 hit = texelFetch(geometry, q, 0);
+            if (hit.x >= distanceMetres || hit.w == 0.0) continue;
+            vec2 d = vec2(q) - grid;
+            float w = exp2(-1.8 * dot(d,d) / spread) / (1.0 + abs(centre.z - hit.z) / clouds.layer.w);
+            cloud += texelFetch(radiance, q, 0) * w;
+            weight += w;
         }
+        cloud /= max(weight, 1e-6);
     }
 
-    float cloudOpacity = cloudSaturate(cloud.a * visibility);
-    vec4 atmosphere = cloudAtmosphere(clouds.eye.xyz, ray, sceneDistance, normalize(lights.sunDirection.xyz), vec3(1.0));
-    float atmosphereFactor = sceneDistance >= clouds.steps.x * clouds.layer.w
-        ? 1.0 : cloudSaturate(clouds.atmosphere.z);
-    float hazeOpacity = cloudSaturate(atmosphere.a * atmosphereFactor);
-    vec3 hazeColour = atmosphere.rgb * atmosphereFactor;
-    vec3 premultipliedCloud = cloud.rgb * visibility;
-    vec3 premultipliedHaze = hazeColour * (1.0 - cloudOpacity);
-    float combinedOpacity = cloudOpacity + hazeOpacity * (1.0 - cloudOpacity);
-    outColor = vec4(premultipliedCloud + premultipliedHaze, combinedOpacity);
+    // Sky behind the cloud and air between the eye and cloud have different path lengths.
+    float path = min(distanceMetres, reach());
+    float density = clouds.atmosphere.x * 0.000025;
+    float haze = 1.0 - exp(-density * path);
+    haze *= distanceMetres < reach() ? clouds.atmosphere.z : 1.0;
+    float fore = 1.0 - exp(-density * centre.y);
+    float mu = dot(ray, lights.sunDirection.xyz);
+    vec3 air = clouds.atmosphereColor.rgb * mix(0.6 + 0.18 * phaseRatio(mu, clouds.atmosphere.w), 1.0, clouds.atmosphere.y);
+    float background = (1.0 - cloud.a) * haze;
+    result = vec4(cloud.rgb * (1.0 - fore) + air * (fore * cloud.a + background), cloud.a + background);
 }

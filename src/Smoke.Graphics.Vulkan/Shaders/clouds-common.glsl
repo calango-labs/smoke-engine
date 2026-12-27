@@ -48,63 +48,23 @@ layout(std140, set = 0, binding = 1) uniform CloudLights {
     CloudEffector effectors[64];
 } lights;
 
-float cloudSaturate(float value) {
-    return clamp(value, 0.0, 1.0);
+vec3 cameraDirection(vec2 uv) {
+    vec2 slope = (uv * 2.0 - 1.0) / vec2(clouds.right.w, -clouds.up.w);
+    return normalize(clouds.forward.xyz + slope.x * clouds.right.xyz + slope.y * clouds.up.xyz);
 }
 
-float cloudMapRange(float value, float low, float high) {
-    return (value - low) / max(high - low, 1e-6);
+float rangeAt(float depth, vec3 direction) {
+    if (depth >= 1.0) return CLOUD_SKY_DISTANCE;
+    float z = clouds.depthParams.y / (depth - clouds.depthParams.x);
+    return z * clouds.depthParams.z / max(dot(direction, clouds.forward.xyz), 1e-5);
 }
 
-vec3 cloudViewRay(vec2 uv) {
-    vec2 ndc = uv * 2.0 - 1.0;
-    return vec3(ndc.x / clouds.right.w, -ndc.y / clouds.up.w, 1.0);
+float reach() {
+    return clouds.steps.x * clouds.layer.w;
 }
 
-vec3 cloudWorldRay(vec3 viewRay) {
-    return normalize(clouds.right.xyz * viewRay.x + clouds.up.xyz * viewRay.y + clouds.forward.xyz * viewRay.z);
-}
-
-float cloudSceneDistance(float depth, vec3 viewRay) {
-    if (depth >= 1.0)
-        return CLOUD_SKY_DISTANCE;
-    return clouds.depthParams.y / (depth - clouds.depthParams.x) * length(viewRay) * clouds.depthParams.z;
-}
-
-bool cloudLayerInterval(vec3 origin, vec3 ray, float maximumDistance, out float start, out float finish) {
-    start = 0.0;
-    finish = 0.0;
-    if (abs(ray.y) < 1e-6) {
-        if (origin.y < clouds.layer.x || origin.y > clouds.layer.y || maximumDistance <= 0.0)
-            return false;
-        finish = maximumDistance;
-        return true;
-    }
-
-    float a = (clouds.layer.x - origin.y) / ray.y;
-    float b = (clouds.layer.y - origin.y) / ray.y;
-    start = max(min(a, b), 0.0);
-    finish = min(max(a, b), maximumDistance);
-    return finish > start;
-}
-
-float cloudPhase(float anisotropy, float cosine) {
-    float g = clamp(anisotropy, -0.95, 0.95);
-    float denominator = max(1.0 + g * g - 2.0 * g * cosine, 1e-4);
-    return (1.0 - g * g) / (4.0 * CLOUD_PI * denominator * sqrt(denominator));
-}
-
-vec4 cloudAtmosphere(vec3 origin, vec3 ray, float distanceToScene, vec3 sunDirection, vec3 sunRadiance) {
-    float atmosphereDensity = max(clouds.atmosphere.x, 0.0) * 0.00008;
-    float path = min(distanceToScene, 120000.0);
-    float height = cloudSaturate(max(origin.y, 0.0) / 40000.0);
-    float density = atmosphereDensity * (0.25 + 0.75 * (1.0 - height));
-    float transmittance = exp(-density * path);
-    float opacity = cloudSaturate(1.0 - transmittance);
-    float phase = cloudPhase(clouds.atmosphere.w, dot(ray, sunDirection));
-    float sunlight = max(dot(ray, sunDirection), 0.0);
-    vec3 scattered = clouds.atmosphereColor.rgb
-        * (sunRadiance * phase * (4.0 * CLOUD_PI) * (0.4 + sunlight) + clouds.ambientColor.rgb * 0.08);
-    vec3 colour = mix(scattered, clouds.atmosphereColor.rgb, cloudSaturate(clouds.atmosphere.y));
-    return vec4(colour * opacity, opacity);
+// Henyey-Greenstein relative to isotropic scattering.
+float phaseRatio(float cosine, float g) {
+    float d = max(1.0 + g*g - 2.0*g*clamp(cosine, -1.0, 1.0), 1e-4);
+    return (1.0 - g*g) * inversesqrt(d) / d;
 }

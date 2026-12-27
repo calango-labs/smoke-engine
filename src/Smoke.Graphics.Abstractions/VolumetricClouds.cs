@@ -40,7 +40,7 @@ public sealed class CloudNoiseTexture
 /// <param name="Medium">3D billows.</param>
 /// <param name="Small">3D edge erosion.</param>
 /// <param name="Curl">3D RGBA displacement that frays the billows.</param>
-/// <param name="Dither">2D blue noise that offsets each ray.</param>
+/// <param name="Dither">2D jitter that offsets each ray.</param>
 /// <param name="HeightGradient">RGBA profile from the layer floor (left) to its ceiling (right): R body, G edge erosion, B coverage, A curl attenuation.</param>
 public sealed record VolumetricCloudNoise(
     CloudNoiseTexture ExtraLarge,
@@ -96,23 +96,24 @@ public readonly record struct VolumetricCloudSettings
     public VolumetricCloudSettings() { }
 
     /// <summary>Share of the sky the masses cover, 0 to 1.</summary>
-    public float Coverage { get; init; } = 0.874f;
-    public float Density { get; init; } = 0.14f;
-    public float AtmosphericDensity { get; init; } = 0.503f;
+    public float Coverage { get; init; } = .52f;
+    /// <summary>Extinction per kilometre of condensed cloud.</summary>
+    public float Density { get; init; } = 2.4f;
+    public float AtmosphericDensity { get; init; } = .18f;
     /// <summary>How fast the clouds absorb light on its way to a sample.</summary>
-    public float LightingDensity { get; init; } = 0.982f;
+    public float LightingDensity { get; init; } = 1f;
     /// <summary>Atmospheric haze over geometry nearer than the last cloud step, 0 to 1.</summary>
     public float GroundHaze { get; init; } = 1f;
     /// <summary>0 uses the scattering integral for the haze, 1 a flat mix toward <see cref="AtmosphereColor"/>.</summary>
     public float FlatHaze { get; init; }
 
-    public float Anisotropy { get; init; } = 0.16f;
-    public float Powder { get; init; } = 0.5f;
-    public Vector3 AmbientColor { get; init; } = new Vector3(0.761f, 0.784f, 0.824f) * new Vector3(0.133f, 0.2f, 0.243f);
+    public float Anisotropy { get; init; } = .48f;
+    public float Powder { get; init; } = .32f;
+    public Vector3 AmbientColor { get; init; } = new(.42f, .52f, .68f);
     /// <summary>Tint of the haze. The renderer scales it by the sun, so it fades at night.</summary>
-    public Vector3 AtmosphereColor { get; init; } = Vector3.One;
-    public Vector3 OcclusionColor { get; init; } = Vector3.UnitX;
-    public float OcclusionStrength { get; init; } = 1f;
+    public Vector3 AtmosphereColor { get; init; } = new(.65f, .78f, .95f);
+    public Vector3 OcclusionColor { get; init; } = new(.32f, .39f, .52f);
+    public float OcclusionStrength { get; init; } = .8f;
 
     /// <summary>
     /// Marches one pixel of each 2x2 block a frame and moves the history of the other three with the camera, for about a quarter of
@@ -122,45 +123,51 @@ public readonly record struct VolumetricCloudSettings
     public bool InterleavedRays { get; init; }
 
     /// <summary>Share of the reprojected history kept each frame.</summary>
-    public float AccumulationDecay { get; init; } = 0.7f;
-    public float ExtraLargeNoiseScale { get; init; } = 320_000f;
-    public float LargeNoiseScale { get; init; } = 120_000f;
-    public float MediumNoiseScale { get; init; } = 20_000f;
-    public float SmallNoiseScale { get; init; } = 8_500f;
-    public float Sharpness { get; init; } = 0.746f;
-    public float DetailPower { get; init; } = 1.075f;
-    public float CurlStrength { get; init; } = 4_500f;
-    public float LightingSharpness { get; init; } = 0.38f;
-    public float WindSweptRange { get; init; } = 0.54f;
+    public float AccumulationDecay { get; init; } = .82f;
+    public float ExtraLargeNoiseScale { get; init; } = 72_000f;
+    public float LargeNoiseScale { get; init; } = 18_000f;
+    public float MediumNoiseScale { get; init; } = 5_400f;
+    public float SmallNoiseScale { get; init; } = 1_200f;
+    public float Sharpness { get; init; } = 1.25f;
+    public float DetailPower { get; init; } = .65f;
+    public float CurlStrength { get; init; } = 280f;
+    public float LightingSharpness { get; init; } = .6f;
+    public float WindSweptRange { get; init; } = .7f;
     public float WindSweptStrength { get; init; }
-    public float Floor { get; init; } = 1_500f;
-    public float Ceiling { get; init; } = 25_000f;
+    public float Floor { get; init; } = 1_100f;
+    public float Ceiling { get; init; } = 4_300f;
 
     /// <summary>Side of the square around the camera in which the clouds shadow the ground, in metres.</summary>
-    public float ShadowExtent { get; init; } = 20_000f;
+    public float ShadowExtent { get; init; } = 32_000f;
 
-    public int MaxStepCount { get; init; } = 300;
-    public int MaxLightingSteps { get; init; } = 32;
+    public int MaxStepCount { get; init; } = 128;
+    public int MaxLightingSteps { get; init; } = 12;
     /// <summary>Pixels of the scene per cloud ray along each axis: 1, 2, 4 or 8.</summary>
     public int ResolutionDivisor { get; init; } = 2;
     public float LodBias { get; init; } = 1f;
-    public float BlurPower { get; init; } = 2f;
+    public float BlurPower { get; init; } = 1f;
     public int BlurQuality { get; init; } = 1;
-    public float MinStepDistance { get; init; } = 400f;
-    public float MaxStepDistance { get; init; } = 500f;
-    public float LightingDistance { get; init; } = 10_000f;
+    public float MinStepDistance { get; init; } = 64f;
+    public float MaxStepDistance { get; init; } = 480f;
+    public float LightingDistance { get; init; } = 6_000f;
 
     /// <summary>The same look at another cost. <see cref="VolumetricCloudQuality.Reference"/> keeps the highest quality tier.</summary>
     public VolumetricCloudSettings WithQuality(VolumetricCloudQuality quality)
     {
-        var light = quality == VolumetricCloudQuality.Light;
+        var (samples, lighting, spacing, divisor) = quality switch
+        {
+            VolumetricCloudQuality.Light => (48, 4, 160f, 4),
+            VolumetricCloudQuality.Medium => (80, 7, 96f, 4),
+            VolumetricCloudQuality.Reference => (128, 12, 64f, 2),
+            _ => throw new ArgumentOutOfRangeException(nameof(quality))
+        };
         return this with
         {
-            ResolutionDivisor = quality == VolumetricCloudQuality.Reference ? 2 : 4,
-            MaxStepCount = light ? 150 : 300,
-            MaxLightingSteps = light ? 8 : 32,
-            MinStepDistance = light ? 600f : 400f,
-            MaxStepDistance = light ? 1_000f : 500f,
+            ResolutionDivisor = divisor,
+            MaxStepCount = samples,
+            MaxLightingSteps = lighting,
+            MinStepDistance = spacing,
+            MaxStepDistance = 61_440f / samples,
             InterleavedRays = quality != VolumetricCloudQuality.Reference
         };
     }

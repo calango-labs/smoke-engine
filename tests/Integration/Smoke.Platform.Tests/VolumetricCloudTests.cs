@@ -1,11 +1,66 @@
 using Smoke.Graphics.Abstractions;
 using Smoke.Graphics.Vulkan;
+using Smoke.World;
+using System.Numerics;
 using Xunit;
 
 namespace Smoke.Platform.Tests;
 
 public sealed class VolumetricCloudTests
 {
+    [Fact]
+    public void GeneratedWeatherIsRepeatableAndSurvivesAssetPacking()
+    {
+        var first = CloudField.Generate(73, .4f, TestContext.Current.CancellationToken);
+        first.Validate();
+        var second = CloudField.Generate(73, .4f, TestContext.Current.CancellationToken);
+        var packed = Smoke.Assets.VolumetricCloudNoiseFile.Encode(first);
+        var restored = Smoke.Assets.VolumetricCloudNoiseFile.Decode(packed);
+        for (int i = 0; i < VolumetricCloudNoise.TextureCount; i++)
+        {
+            Assert.True(first[i].Texels.Span.SequenceEqual(second[i].Texels.Span));
+            Assert.True(first[i].Texels.Span.SequenceEqual(restored[i].Texels.Span));
+        }
+        var profile = first.HeightGradient.Texels.Span;
+        Assert.Equal(0, profile[0]);
+        Assert.Equal(255, profile[102 * 4]);
+        Assert.Equal(0, profile[^4]);
+        Assert.False(first.ExtraLarge.Texels.Span.SequenceEqual(CloudField.Generate(74, cancellationToken: TestContext.Current.CancellationToken).ExtraLarge.Texels.Span));
+    }
+
+    [Fact]
+    public void FieldGenerationHonoursCancellationAndRejectsInvalidPeaks()
+    {
+        Assert.Throws<OperationCanceledException>(() => CloudField.Generate(5, cancellationToken: new CancellationToken(true)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => CloudField.Generate(5, 1, TestContext.Current.CancellationToken));
+        Assert.Throws<ArgumentOutOfRangeException>(() => CloudField.Generate(5, float.NaN, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public void WindWrapsEachVolumeIndependentlyInThreeDimensions()
+    {
+        var layer = new VolumetricCloudSettings { SmallNoiseScale = 10 };
+        var wind = new CloudWindController();
+        var speed = new VolumetricCloudDrift(default, Vector3.UnitY, -Vector3.UnitZ, new(6, -6, 1), default);
+        var offset = wind.Advance(layer, speed, 2);
+        Assert.Equal(new Vector3(2, -2, 2), offset.Small);
+        Assert.Equal(2 * Vector3.UnitY, offset.Large);
+        Assert.Equal(-2 * Vector3.UnitZ, offset.Medium);
+        Assert.Equal(offset, wind.Advance(layer, speed, 0));
+    }
+
+    [Fact]
+    public void QualityTiersShareTheSameHorizon()
+    {
+        var settings = new VolumetricCloudSettings();
+        foreach (var quality in Enum.GetValues<VolumetricCloudQuality>())
+        {
+            var tier = settings.WithQuality(quality);
+            tier.Validate();
+            Assert.Equal(settings.MaxStepCount * settings.MaxStepDistance, tier.MaxStepCount * tier.MaxStepDistance);
+        }
+    }
+
     [Fact]
     public void CloudHistorySurvivesGradualCoverageChangesButResetsWhenCloudsOrLightSourcesAppearOrDisappear()
     {

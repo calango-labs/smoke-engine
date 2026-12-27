@@ -57,7 +57,7 @@ internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int
     private int _effectorCount;
     private VolumetricCloudNoise? _pendingNoise;
     private GpuBuffer _staging;
-    private int _stagingFrames;
+    private int _uploadSlot = -1;
     private bool _noiseReady;
 
     private bool _buffersCreated;
@@ -148,54 +148,16 @@ internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int
         return new Vector4(entry, 1f / settings.ShadowExtent, 0f);
     }
 
-    /// <summary>Creates the ground shadow map, starting as a 1×1 placeholder until volumetric clouds are enabled.</summary>
-    public void CreateShadowTarget(uint size = 1)
+    public void CreateShadowTarget()
     {
-        if (_shadow.View.Handle != 0 && ShadowResolution >= size)
-            return;
-        if (_shadow.View.Handle != 0)
-        {
-            VulkanResult.EnsureSuccess(host.Vk.DeviceWaitIdle(host.Device), "vkDeviceWaitIdle(cloud shadow resize)");
-            DestroyTexture(ref _shadow);
-        }
-        VulkanPostProcessHelpers.CreateImage2D(host, new Extent2D(size, size), Format.R32Sfloat, 1,
+        VulkanPostProcessHelpers.CreateImage2D(host, new Extent2D(ShadowSize, ShadowSize), Format.R32Sfloat, 1,
             ImageUsageFlags.StorageBit | ImageUsageFlags.SampledBit, ImageAspectFlags.ColorBit,
             out _shadow.Image, out _shadow.Memory, out _shadow.View, "cloud shadow");
-        if (_shadowSampler.Handle == 0)
-            _shadowSampler = CreateSampler(Filter.Linear, SamplerAddressMode.ClampToEdge);
-        ShadowResolution = size;
-        _shadowInitialized = false;
+        _shadowSampler = CreateSampler(Filter.Linear, SamplerAddressMode.ClampToEdge);
+        ShadowResolution = ShadowSize;
     }
 
-    public void EnsureFullShadowTarget()
-    {
-        if (ShadowResolution >= ShadowSize)
-            return;
-        CreateShadowTarget(ShadowSize);
-        if (_sets[0].Handle == 0)
-            return;
-        var image = new DescriptorImageInfo(default, _shadow.View, ImageLayout.General);
-        var writes = stackalloc WriteDescriptorSet[_sets.Length];
-        for (var i = 0; i < _sets.Length; i++)
-        {
-            writes[i] = new WriteDescriptorSet
-            {
-                SType = StructureType.WriteDescriptorSet,
-                DstSet = _sets[i],
-                DstBinding = 19,
-                DescriptorCount = 1,
-                DescriptorType = DescriptorType.StorageImage,
-                PImageInfo = &image
-            };
-        }
-        host.Vk.UpdateDescriptorSets(host.Device, (uint)_sets.Length, writes, 0, null);
-    }
-
-    /// <summary>
-    /// Uploads pending noise and draws the ground shadow map, before anything that samples it. With <paramref name="draw"/> false
-    /// it only puts the map in the layout the scene descriptors declare.
-    /// </summary>
-    public void RecordShadow(CommandBuffer cmd, bool draw)
+    public void RecordShadow(CommandBuffer cmd)
     {
         var vk = host.Vk;
         if (!_shadowInitialized)
@@ -205,18 +167,16 @@ internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int
                 AccessFlags2.None, AccessFlags2.ShaderStorageWriteBit);
             _shadowInitialized = true;
         }
-        if (!draw)
-            return;
         RecordNoiseUpload(cmd);
         // The previous frame's scene may still read the map.
-        VulkanDynamicRendering.MemoryBarrier2(vk, cmd, PipelineStageFlags2.FragmentShaderBit, AccessFlags2.ShaderSampledReadBit,
+        VulkanDynamicRendering.MemoryBarrier2(vk, cmd, PipelineStageFlags2.FragmentShaderBit | PipelineStageFlags2.ComputeShaderBit, AccessFlags2.ShaderSampledReadBit,
             PipelineStageFlags2.ComputeShaderBit, AccessFlags2.ShaderStorageWriteBit);
         var set = _sets[_slot * 2 + _parity];
         vk.CmdBindDescriptorSets(cmd, PipelineBindPoint.Compute, _pipelineLayout, 0, 1, &set, 0, null);
         vk.CmdBindPipeline(cmd, PipelineBindPoint.Compute, _shadowPipeline);
         vk.CmdDispatch(cmd, ShadowSize / 8, ShadowSize / 8, 1);
         VulkanDynamicRendering.MemoryBarrier2(vk, cmd, PipelineStageFlags2.ComputeShaderBit, AccessFlags2.ShaderStorageWriteBit,
-            PipelineStageFlags2.FragmentShaderBit, AccessFlags2.ShaderSampledReadBit);
+            PipelineStageFlags2.FragmentShaderBit | PipelineStageFlags2.ComputeShaderBit, AccessFlags2.ShaderSampledReadBit);
     }
 
     /// <summary>Red is the distance to the first cloud along each ray in metres, 0 where there is none. Replaced, after a wait for the GPU, when the targets change.</summary>
@@ -375,6 +335,7 @@ internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int
         _shadowInitialized = false;
         host.DestroyBuffer(in _staging);
         _staging = default;
+        _uploadSlot = -1;
         _noiseReady = false;
         if (!_buffersCreated)
             return;
@@ -576,46 +537,59 @@ internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int
         DescriptorImageInfo Target(int target, Sampler sampler) => new(sampler, _targets[target].View, ImageLayout.General);
     }
 
+    // A preceding R8 volume may have an odd byte count. RGBA copies need four-byte alignment.
+    private static int UploadSize(CloudNoiseTexture texture) => checked(texture.Texels.Length + 3) & ~3;
+
     private void CreateNoise(VolumetricCloudNoise noise)
     {
         var vk = host.Vk;
         var device = host.Device;
         var bytes = 0;
         for (var i = 0; i < NoiseCount; i++)
-            bytes += noise[i].Texels.Length;
+            bytes = checked(bytes + UploadSize(noise[i]));
         _staging = new GpuBuffer { ExcludeFromMeshUsage = true };
         host.CreateBuffer((ulong)bytes, BufferUsageFlags.TransferSrcBit,
             MemoryPropertyFlags.HostVisibleBit | MemoryPropertyFlags.HostCoherentBit, ref _staging);
         void* mapped = null;
         VulkanResult.EnsureSuccess(vk.MapMemory(device, _staging.Memory, 0, (ulong)bytes, 0, &mapped), "vkMapMemory(cloud noise)");
-        var staging = new Span<byte>(mapped, bytes);
+        try
+        {
+            var staging = new Span<byte>(mapped, bytes);
+            for (var i = 0; i < NoiseCount; i++)
+            {
+                var source = noise[i];
+                source.Texels.Span.CopyTo(staging);
+                staging = staging[UploadSize(source)..];
+            }
+        }
+        finally
+        {
+            vk.UnmapMemory(device, _staging.Memory);
+        }
+
         for (var i = 0; i < NoiseCount; i++)
         {
             var source = noise[i];
-            source.Texels.Span.CopyTo(staging);
-            staging = staging[source.Texels.Length..];
-
             ref var texture = ref _noise[i];
             VulkanPostProcessHelpers.CreateImage(host, source.Depth == 1 ? ImageType.Type2D : ImageType.Type3D,
                 new Extent3D((uint)source.Width, (uint)source.Height, (uint)source.Depth),
                 source.Channels == 1 ? Format.R8Unorm : Format.R8G8B8A8Unorm, 1, ImageUsageFlags.SampledBit | ImageUsageFlags.TransferDstBit,
                 ImageAspectFlags.ColorBit, out texture.Image, out texture.Memory, out texture.View, "cloud noise");
         }
-        vk.UnmapMemory(device, _staging.Memory);
+    }
+
+    // Prepare runs after the fence for this slot, even if clouds were switched off after upload.
+    public void ReleaseUpload(int slot)
+    {
+        if (slot != _uploadSlot) return;
+        host.DestroyBuffer(in _staging);
+        _staging = default;
+        _uploadSlot = -1;
     }
 
     private void RecordNoiseUpload(CommandBuffer cmd)
     {
-        if (_pendingNoise is not { } noise)
-        {
-            // The copy has left the GPU once every frame slot came around again.
-            if (_staging.Handle.Handle != 0 && ++_stagingFrames > maxFramesInFlight)
-            {
-                host.DestroyBuffer(in _staging);
-                _staging = default;
-            }
-            return;
-        }
+        if (_pendingNoise is not { } noise) return;
         ulong offset = 0;
         for (var i = 0; i < NoiseCount; i++)
         {
@@ -633,11 +607,11 @@ internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int
             VulkanDynamicRendering.TransitionImageLayout2(host.Vk, cmd, _noise[i].Image, ImageAspectFlags.ColorBit,
                 ImageLayout.TransferDstOptimal, ImageLayout.ShaderReadOnlyOptimal, PipelineStageFlags2.TransferBit,
                 PipelineStageFlags2.ComputeShaderBit, AccessFlags2.TransferWriteBit, AccessFlags2.ShaderSampledReadBit);
-            offset += (ulong)source.Texels.Length;
+            offset += (ulong)UploadSize(source);
         }
         _pendingNoise = null;
         _noiseReady = true;
-        _stagingFrames = 0;
+        _uploadSlot = _slot;
     }
 
     private void DestroyTexture(ref Texture texture)

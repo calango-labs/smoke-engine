@@ -526,7 +526,6 @@ public sealed unsafe partial class VulkanViewportRenderer
             };
             new Span<ClusterCell>(&clusterPtr->Cells, ClusteredLightGrid.ClusterCount).Clear();
         }
-        CreateCloudShadowTarget();
         SetFogSceneBuffers();
         CreateRainOcclusionBuffers();
         CreateWaterRippleBuffers();

@@ -2,31 +2,22 @@
 #extension GL_GOOGLE_include_directive : require
 #include "clouds-common.glsl"
 
-layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
-layout(set = 0, binding = 2) uniform sampler2D sceneDepth;
-layout(set = 0, binding = 15, r32f) uniform writeonly image2D outDepth;
+layout(local_size_x=8, local_size_y=8) in;
+layout(binding=2) uniform sampler2D sceneDepth;
+layout(binding=15, r32f) uniform writeonly image2D coarseDepth;
 
 void main() {
-    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-    ivec2 rasterSize = ivec2(clouds.raster.xy);
-    if (any(greaterThanEqual(pixel, rasterSize)))
-        return;
+    ivec2 tile = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 grid = ivec2(clouds.raster.xy);
+    if (any(greaterThanEqual(tile, grid))) return;
 
-    int scale = int(clouds.steps.w);
-    ivec2 sceneSize = ivec2(clouds.scene.xy);
-    ivec2 first = pixel * scale - ivec2(scale / 2);
-    float furthestDepth = 0.0;
-    for (int y = 0; y < scale * 2; y++) {
-        for (int x = 0; x < scale * 2; x++) {
-            ivec2 sourcePixel = first + ivec2(x, y);
-            if (any(lessThan(sourcePixel, ivec2(0))) || any(greaterThanEqual(sourcePixel, sceneSize)))
-                continue;
-            furthestDepth = max(furthestDepth, texelFetch(sceneDepth, sourcePixel, 0).r);
-            if (furthestDepth >= 1.0)
-                break;
-        }
-        if (furthestDepth >= 1.0)
-            break;
-    }
-    imageStore(outDepth, pixel, vec4(furthestDepth));
+    // Partition the entire viewport, including the remainder on odd-sized surfaces.
+    ivec2 extent = ivec2(clouds.scene.xy);
+    ivec2 lo = tile * extent / grid;
+    ivec2 hi = (tile + 1) * extent / grid;
+    float depth = 0.0;
+    for (int y = lo.y; y < hi.y && depth < 1.0; ++y)
+        for (int x = lo.x; x < hi.x; ++x)
+            depth = max(depth, texelFetch(sceneDepth, ivec2(x, y), 0).r);
+    imageStore(coarseDepth, tile, vec4(depth));
 }

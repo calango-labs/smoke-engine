@@ -6,26 +6,32 @@ namespace Smoke.Graphics.Vulkan;
 
 public sealed unsafe partial class VulkanViewportRenderer : IVolumetricCloudRenderer
 {
-    private VulkanVolumetricCloudPass _cloudPass = null!;
+    private VulkanVolumetricCloudPass? _cloudPass;
+    private VulkanVolumetricCloudPass CloudPass => _cloudPass ??= new(this, MaxFramesInFlight);
     private ImageView _cloudDistanceView;
 
-    partial void InitializeClouds() => _cloudPass = new VulkanVolumetricCloudPass(this, MaxFramesInFlight);
-    partial void CreateCloudShadowTarget() => _cloudPass.CreateShadowTarget();
-    partial void GetCloudShadowDescriptor(ref DescriptorImageInfo info) =>
-        info = new DescriptorImageInfo(_cloudPass.ShadowSampler, _cloudPass.ShadowView, ImageLayout.General);
-    partial void RecordCloudShadow(bool draw) => _cloudPass.RecordShadow(_commandBuffer, draw);
-    partial void RecordCloudMarch() => _cloudPass.RecordMarch(_commandBuffer);
-    partial void RecordCloudComposite() => _cloudPass.RecordComposite(_commandBuffer);
+    partial void GetCloudShadowDescriptor(ref DescriptorImageInfo info)
+    {
+        if (_cloudPass is { ShadowResolution: > 0 } pass)
+            info = new DescriptorImageInfo(pass.ShadowSampler, pass.ShadowView, ImageLayout.General);
+    }
+
+    partial void RecordCloudShadow(bool draw)
+    {
+        if (draw) CloudPass.RecordShadow(_commandBuffer);
+    }
+    partial void RecordCloudMarch() => CloudPass.RecordMarch(_commandBuffer);
+    partial void RecordCloudComposite() => CloudPass.RecordComposite(_commandBuffer);
     partial void DestroyCloudTargets()
     {
-        _cloudPass.DestroyTargets();
+        _cloudPass?.DestroyTargets();
         _cloudDistanceView = default;
     }
-    partial void DestroyCloudPipelines() => _cloudPass.DestroyPipelines();
-    partial void DestroyClouds() => _cloudPass.DestroyAll();
+    partial void DestroyCloudPipelines() => _cloudPass?.DestroyPipelines();
+    partial void DestroyClouds() => _cloudPass?.DestroyAll();
     partial void FillCloudShadowUniforms(Vector3 worldEye, ref Vector4 cloudShadowMap, ref ViewportRainCloud rainCloud, ref float rainCellBase)
     {
-        if (VolumetricClouds is { } cloudSettings && !_loadingFrame && _cloudPass.HasNoise)
+        if (VolumetricClouds is { } cloudSettings && !_loadingFrame && _cloudPass is { HasNoise: true })
         {
             var region = VulkanVolumetricCloudPass.ShadowMapRegion(worldEye, CloudSun.DirectionToLight, in cloudSettings);
             cloudShadowMap = region with { W = cloudSettings.Floor };
@@ -58,21 +64,30 @@ public sealed unsafe partial class VulkanViewportRenderer : IVolumetricCloudRend
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(noise);
-        _cloudPass.SetNoise(noise);
+        CloudPass.SetNoise(noise);
     }
 
     /// <inheritdoc/>
-    public void SetVolumetricCloudLights(ReadOnlySpan<VolumetricCloudLight> lights) => _cloudPass.SetLights(lights);
+    public void SetVolumetricCloudLights(ReadOnlySpan<VolumetricCloudLight> lights)
+    {
+        if (!lights.IsEmpty || _cloudPass is not null)
+            CloudPass.SetLights(lights);
+    }
 
     /// <inheritdoc/>
-    public void SetVolumetricCloudEffectors(ReadOnlySpan<VolumetricCloudEffector> effectors) => _cloudPass.SetEffectors(effectors);
+    public void SetVolumetricCloudEffectors(ReadOnlySpan<VolumetricCloudEffector> effectors)
+    {
+        if (!effectors.IsEmpty || _cloudPass is not null)
+            CloudPass.SetEffectors(effectors);
+    }
 
     partial void PrepareVolumetricClouds(int slot, Vector3 eye, Vector3 worldEye, float modelScale, Vector4 projection, ref bool active)
     {
+        _cloudPass?.ReleaseUpload(slot);
         _computePost.CloudDistanceActive = false;
-        if (VolumetricClouds is not { } settings || _loadingFrame)
+        if (VolumetricClouds is not { } settings || _loadingFrame || _cloudPass is not { HasNoise: true })
         {
-            _cloudPass.ResetHistory();
+            _cloudPass?.ResetHistory();
             return;
         }
         // The same basis viewport.vert builds.
@@ -83,7 +98,9 @@ public sealed unsafe partial class VulkanViewportRenderer : IVolumetricCloudRend
             worldEye, new Vector4(right, projection.X), new Vector4(up, projection.Y), forward);
         if (_cloudPass.ShadowResolution < VulkanVolumetricCloudPass.ShadowSize)
         {
-            _cloudPass.EnsureFullShadowTarget();
+            // All frame slots share the scene descriptors updated below.
+            WaitAllInFlightFences("first cloud shadow");
+            _cloudPass.CreateShadowTarget();
             _shadowDescriptors.UpdateCloudShadowView(
                 new DescriptorImageInfo(_cloudPass.ShadowSampler, _cloudPass.ShadowView, ImageLayout.General));
         }

@@ -123,6 +123,14 @@ public sealed partial class VolumetricCloudSubsystem : GameSubsystem, IRenderSub
     private uint _flashSequence;
     private bool _flashLit;
 
+    /// <summary>Accepts a field prepared during loading, for example by <see cref="CloudField.Generate"/>.</summary>
+    public VolumetricCloudSubsystem(VolumetricCloudSkyProfile profile, VolumetricCloudNoise field)
+        : this(profile, () => field)
+    {
+        ArgumentNullException.ThrowIfNull(field);
+        field.Validate();
+    }
+
     public VolumetricCloudSubsystem(VolumetricCloudSkyProfile profile, Func<VolumetricCloudNoise> loadNoise)
     {
         ArgumentNullException.ThrowIfNull(profile);

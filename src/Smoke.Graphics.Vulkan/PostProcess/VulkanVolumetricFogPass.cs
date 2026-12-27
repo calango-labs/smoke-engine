@@ -34,7 +34,7 @@ internal sealed unsafe class VulkanVolumetricFogPass(IVulkanPassHost host, int m
     }
 
     /// <summary>Views the descriptors read from outside the pass. A change rewrites them.</summary>
-    internal readonly record struct Inputs(ImageView ShadowArray, ImageView CloudShadow, Sampler CloudShadowSampler, ImageView SceneDepth, ImageView LocalShadowAtlas);
+    internal readonly record struct Inputs(ImageView ShadowArray, ImageView CloudShadow, Sampler CloudShadowSampler, ImageLayout CloudLayout, ImageView SceneDepth, ImageView LocalShadowAtlas);
 
     private readonly VulkanUniformBufferRing<FogUniforms> _uniforms = new(host, maxFramesInFlight, "fog uniforms");
     private readonly Volume[] _volumes = new Volume[VolumeCount];
@@ -336,7 +336,7 @@ internal sealed unsafe class VulkanVolumetricFogPass(IVulkanPassHost host, int m
             for (var parity = 0; parity < 2; parity++)
             {
                 images[3] = new DescriptorImageInfo(default, _inputs.ShadowArray, ImageLayout.ShaderReadOnlyOptimal);
-                images[4] = new DescriptorImageInfo(_inputs.CloudShadowSampler, _inputs.CloudShadow, ImageLayout.General);
+                images[4] = new DescriptorImageInfo(_inputs.CloudShadowSampler, _inputs.CloudShadow, _inputs.CloudLayout);
                 // This frame writes the scattering of its parity and reads the other one as history.
                 images[5] = new DescriptorImageInfo(default, _volumes[parity].View, ImageLayout.General);
                 images[6] = new DescriptorImageInfo(_linearClamp, _volumes[parity ^ 1].View, ImageLayout.General);
