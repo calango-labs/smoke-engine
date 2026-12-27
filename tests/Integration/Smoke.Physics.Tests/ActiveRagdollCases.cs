@@ -206,6 +206,36 @@ internal static class ActiveRagdollCases
         Require(MathF.Abs(head.Orientation.Y) > 0.001f, "the head must still yield to angular impulse");
     }
 
+    public static void ValidateResetToPoseRestoresBaseNeckDampingAfterDeath()
+    {
+        using var world = new PhysicsWorld(Vector3.Zero);
+        using var freshRig = new RagdollRig(world, new Vector3(-3f, 0f, 0f), Quaternion.Identity, collisionGroupId: 1);
+        using var reusedRig = new RagdollRig(world, new Vector3(3f, 0f, 0f), Quaternion.Identity, collisionGroupId: 2);
+        const float dt = 1f / 60f;
+
+        // Warm up both rigs and put reusedRig through death (activates limp neck damping boost) then reuse it.
+        reusedRig.BeginStumbleToDeath(fadeDurationSeconds: 0f);
+        world.Step(dt);
+        reusedRig.StepReflexes(dt);
+
+        var allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        reusedRig.ResetToPose(new Vector3(3f, 0f, 0f), Quaternion.Identity);
+        var allocReset = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+        Require(allocReset == 0, $"ResetToPose must allocate 0 bytes (allocated {allocReset})");
+
+        // Compare identical angular impulse response between a fresh rig and the reset rig.
+        // If limp damping (48/42) leaked past ResetToPose, reusedRig's neck would twist far less than freshRig's.
+        world.ApplyAngularImpulse(freshRig.GetBoneBodyId(RagdollBone.Head), Vector3.UnitY * 0.08f);
+        world.ApplyAngularImpulse(reusedRig.GetBoneBodyId(RagdollBone.Head), Vector3.UnitY * 0.08f);
+        for (var i = 0; i < 6; i++)
+            world.Step(dt);
+
+        var freshYaw = MathF.Abs(freshRig.GetBoneState(RagdollBone.Head).Orientation.Y);
+        var reusedYaw = MathF.Abs(reusedRig.GetBoneState(RagdollBone.Head).Orientation.Y);
+        Require(freshYaw > 0.001f && MathF.Abs(reusedYaw - freshYaw) < 0.002f,
+            $"reset rig neck response must match fresh rig (fresh={freshYaw:F5}, reused={reusedYaw:F5})");
+    }
+
     public static void ValidateBraceForImpactWhenFalling()
     {
         using var world = new PhysicsWorld(new Vector3(0f, -9.81f, 0f));

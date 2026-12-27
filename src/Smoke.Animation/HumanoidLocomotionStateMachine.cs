@@ -47,7 +47,10 @@ public readonly record struct HumanoidLocomotionInput(
     float DeltaSeconds,
     float GroundSpeed = -1f,
     bool LandedFromTraversal = false,
-    float StrafeWalkInputThreshold = 0.6f);
+    float StrafeWalkInputThreshold = 0.6f,
+    float BlendedStrideMeters = -1f,
+    float FreeWalkToRunSpeed = -1f,
+    float FreeRunToWalkSpeed = -1f);
 
 /// <summary>Zero-allocation output of one <see cref="HumanoidLocomotionStateMachine.Step"/> call.</summary>
 public readonly record struct HumanoidLocomotionSample(
@@ -86,6 +89,8 @@ public sealed class HumanoidLocomotionStateMachine
     public const float JumpTakeoffSkipSeconds = 0.30f;
     public const float AirClipCrossfadeSeconds = 0.08f;
     public const float TurnInPlaceRadiansPerSecond = 1.2f;
+    public const float FreeWalkToRunSpeed = 2.05f;
+    public const float FreeRunToWalkSpeed = 1.75f;
     private const float MaxGroundPlaybackRate = 1.75f;
 
     private AnimationClip? _clipNow;
@@ -236,20 +241,49 @@ public sealed class HumanoidLocomotionStateMachine
                     : forward;
                 var strafeGait = input.MoveInput.LengthSquared() < input.StrafeWalkInputThreshold * input.StrafeWalkInputThreshold ? clips.Walk : clips.Run;
                 var alternateGait = ReferenceEquals(strafeGait, clips.Walk) ? clips.Run : clips.Walk;
+                var freeWalk = false;
+                if (!input.IsStrafing && !input.IsSprinting && clips.Walk.Length > forward && clips.Walk[forward] is not null)
+                {
+                    var wasWalking = ReferenceEquals(_clipNow, clips.Walk[forward]);
+                    if (!input.IsMoving)
+                    {
+                        freeWalk = wasWalking;
+                    }
+                    else
+                    {
+                        var lightStick = input.MoveInput.LengthSquared() < input.StrafeWalkInputThreshold * input.StrafeWalkInputThreshold;
+                        if (input.GroundSpeed >= 0f)
+                        {
+                            var walkToRun = input.FreeWalkToRunSpeed > 0f ? input.FreeWalkToRunSpeed : FreeWalkToRunSpeed;
+                            var runToWalk = input.FreeRunToWalkSpeed > 0f ? MathF.Min(input.FreeRunToWalkSpeed, walkToRun) : MathF.Min(FreeRunToWalkSpeed, walkToRun);
+                            var threshold = wasWalking ? walkToRun : runToWalk;
+                            freeWalk = lightStick || input.GroundSpeed < threshold;
+                        }
+                        else
+                        {
+                            freeWalk = lightStick;
+                        }
+                    }
+                }
                 chosen = input.IsSprinting
                     ? (GetClip(clips.Sprint, direction) ?? GetClip(clips.Sprint, forward) ?? GetClip(clips.Run, direction) ?? GetClip(clips.Run, forward) ?? GetClip(clips.Walk, direction) ?? GetClip(clips.Walk, forward))
                     : input.IsStrafing
                         ? (GetClip(strafeGait, direction) ?? GetClip(alternateGait, direction) ?? GetClip(strafeGait, forward) ?? GetClip(alternateGait, forward))
-                        : (GetClip(clips.Run, direction) ?? GetClip(clips.Run, forward) ?? GetClip(clips.Walk, direction) ?? GetClip(clips.Walk, forward));
+                        : freeWalk
+                            ? (GetClip(clips.Walk, forward) ?? GetClip(clips.Run, forward))
+                            : (GetClip(clips.Run, direction) ?? GetClip(clips.Run, forward) ?? GetClip(clips.Walk, direction) ?? GetClip(clips.Walk, forward));
                 if (chosen is { Duration: > 1e-4f })
                 {
                     if (input.GroundSpeed >= 0f)
                     {
-                        var stride = 0f;
-                        if (chosen.Metadata is { IsValidated: true, StrideDistanceMeters: > 1e-4f } metadata)
-                            stride = metadata.StrideDistanceMeters;
-                        else if (clips.GroundStrides?.TryGetValue(chosen, out var measuredStride) == true)
-                            stride = measuredStride;
+                        var stride = input.BlendedStrideMeters > 1e-4f ? input.BlendedStrideMeters : 0f;
+                        if (stride <= 1e-4f)
+                        {
+                            if (chosen.Metadata is { IsValidated: true, StrideDistanceMeters: > 1e-4f } metadata)
+                                stride = metadata.StrideDistanceMeters;
+                            else if (clips.GroundStrides?.TryGetValue(chosen, out var measuredStride) == true)
+                                stride = measuredStride;
+                        }
 
                         if (stride > 1e-4f)
                             playbackRate = MathF.Min(input.GroundSpeed * chosen.Duration / stride, MaxGroundPlaybackRate);
@@ -347,20 +381,8 @@ public sealed class HumanoidLocomotionStateMachine
             rightRegion);
     }
 
-    private static float MapGaitPhaseToClipTime(AnimationClip clip, float gaitPhase)
-    {
-        if (clip.Metadata is { IsValidated: true } metadata)
-        {
-            var alignedPhase = gaitPhase;
-            if (metadata.TryGetLeadingContactPhase(FootSide.Left, out var leadPhase))
-                alignedPhase = (gaitPhase + leadPhase) % 1f;
-            if (metadata.StrideDistanceMeters > 1e-4f &&
-                metadata.TrySampleTimeForDistance(alignedPhase * metadata.StrideDistanceMeters, out var mappedTime))
-                return Math.Clamp(mappedTime, 0f, clip.Duration);
-            return alignedPhase * clip.Duration;
-        }
-        return gaitPhase * clip.Duration;
-    }
+    private static float MapGaitPhaseToClipTime(AnimationClip clip, float gaitPhase) =>
+        SyncGroupClock.MapPhaseToClipTime(clip, gaitPhase);
 
     private static void EvaluateFootContacts(
         AnimationClip? current,
@@ -449,7 +471,7 @@ public sealed class HumanoidLocomotionStateMachine
                 ? (GetClip(clips.Sprint, 0) ?? GetClip(clips.Run, 0) ?? GetClip(clips.Walk, 0))
                 : GetClip(clips.Walk, 0);
             _descentGroundClip = groundClip;
-            _descentGroundTime = groundClip is { Duration: > 1e-4f } ? _gaitPhase * groundClip.Duration : 0f;
+            _descentGroundTime = groundClip is { Duration: > 1e-4f } ? MapGaitPhaseToClipTime(groundClip, _gaitPhase) : 0f;
         }
         else
         {

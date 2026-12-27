@@ -1,5 +1,6 @@
 using BepuPhysics;
 using BepuPhysics.Constraints;
+using Smoke.Extensions;
 using System.Numerics;
 
 namespace Smoke.Physics;
@@ -147,6 +148,8 @@ public sealed partial class PhysicsWorld
     internal PhysicsConstraintId AddAngularDampingConstraint(PhysicsBodyId bodyA, PhysicsBodyId bodyB,
         float damping, float maximumTorque)
     {
+        ArgumentOutOfRangeException.ThrowIfNotFiniteNonNegative(damping);
+        ArgumentOutOfRangeException.ThrowIfNotFiniteNonNegative(maximumTorque);
         RequireDifferentBodies(bodyA, bodyB, out var handleA, out var handleB);
         var description = new AngularMotor
         {
@@ -154,6 +157,20 @@ public sealed partial class PhysicsWorld
             Settings = new MotorSettings { Damping = damping, MaximumForce = maximumTorque }
         };
         return RegisterConstraint(_simulation.Solver.Add(handleA, handleB, in description));
+    }
+
+    /// <summary>Updates damping strength on an existing angular damping constraint.</summary>
+    internal void UpdateAngularDampingConstraint(PhysicsConstraintId constraintId, float damping, float maximumTorque)
+    {
+        ArgumentOutOfRangeException.ThrowIfNotFiniteNonNegative(damping);
+        ArgumentOutOfRangeException.ThrowIfNotFiniteNonNegative(maximumTorque);
+        var handle = RequireConstraint(constraintId);
+        var description = new AngularMotor
+        {
+            TargetVelocityLocalA = Vector3.Zero,
+            Settings = new MotorSettings { Damping = damping, MaximumForce = maximumTorque }
+        };
+        _simulation.Solver.ApplyDescription(handle, in description);
     }
 
     /// <summary>Removes a solver constraint from the simulation.</summary>

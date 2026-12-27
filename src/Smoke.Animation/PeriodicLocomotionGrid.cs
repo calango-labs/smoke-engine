@@ -184,20 +184,8 @@ public sealed class PeriodicLocomotionGrid
         return weightSum > 1e-4f ? weightedStride / weightSum : 0f;
     }
 
-    private static float MapClipTime(AnimationClip clip, float normalizedPhase)
-    {
-        if (clip.Metadata is { IsValidated: true } metadata)
-        {
-            var aligned = normalizedPhase;
-            if (metadata.TryGetLeadingContactPhase(FootSide.Left, out var leadPhase))
-                aligned = (normalizedPhase + leadPhase) % 1f;
-            if (metadata.StrideDistanceMeters > 1e-4f &&
-                metadata.TrySampleTimeForDistance(aligned * metadata.StrideDistanceMeters, out var mappedTime))
-                return Math.Clamp(mappedTime, 0f, clip.Duration);
-            return aligned * clip.Duration;
-        }
-        return normalizedPhase * clip.Duration;
-    }
+    private static float MapClipTime(AnimationClip clip, float normalizedPhase) =>
+        SyncGroupClock.MapPhaseToClipTime(clip, normalizedPhase);
 
     private static float WrapDegrees(float angleDegrees)
     {
