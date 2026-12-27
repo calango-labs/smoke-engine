@@ -66,7 +66,7 @@ public sealed partial class VulkanViewportRenderer
         }
     }
 
-    private float _coveredSkyLight = 0.2f;
+    private float _coveredSkyLight = 0.85f;
 
     /// <summary>Copies the map into this frame's slot when it changed, and writes the wetness and sky cover uniforms.</summary>
     private void WriteSurfaceWetness(ref SceneUniforms uniforms)

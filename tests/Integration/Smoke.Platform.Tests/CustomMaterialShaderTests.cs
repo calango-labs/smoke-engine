@@ -43,6 +43,31 @@ public sealed class CustomMaterialShaderTests
     }
 
     [Fact]
+    public void LakeWaterRegistersItsEmbeddedShaderAndPacksItsParameters()
+    {
+        using var renderer = new VulkanViewportRenderer(0, 0);
+        var handle = renderer.RegisterLakeWaterShader();
+        Assert.True(handle.IsValid);
+        Assert.True(renderer.UnregisterMaterialShader(handle));
+        Assert.False(renderer.UnregisterMaterialShader(handle));
+
+        var water = new LakeWater
+        {
+            WaveScale = 1,
+            WaveSpeed = 2,
+            Refraction = 3,
+            Caustics = 4,
+            ShallowTint = new(5, 6, 7),
+            Absorption = 8,
+            DeepTint = new(9, 10, 11),
+            FresnelExponent = 12
+        };
+        Assert.Equal(new Vector4(1, 2, 3, 4), water.Params0);
+        Assert.Equal(new Vector4(5, 6, 7, 8), water.Params1);
+        Assert.Equal(new Vector4(9, 10, 11, 12), water.Params2);
+    }
+
+    [Fact]
     public void MeshMaterialValidatesCustomParamsAndForcesFullShaderWhenCustomShaderSet()
     {
         MeshVertex[] vertices =

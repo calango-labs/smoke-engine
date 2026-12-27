@@ -47,6 +47,7 @@ layout(std430, set = 1, binding = 8) readonly buffer DeformationLatticeBuffer {
 // The shadow pass reads the prefix of SceneUniforms in viewport.frag and selects its cascade from shadowCascade.
 layout(std140, set = 1, binding = 1) uniform ShadowUniforms {
     mat4 sceneToShadow[4];
+    vec4 wind;
 } shadow;
 struct GpuLocalLight {
     vec4 posRange;
@@ -140,11 +141,12 @@ mat3 cofactor(mat3 m) {
 #endif
 
 // Octahedral impostor, after the hemi-octahedral atlas of SamG-Coder/SmartImposter (MIT).
-// The tangent holds the baked sphere's centre, w is -(1 + views per axis) and the texture coordinate is the quad corner. The
+// The tangent holds the baked sphere's centre, w is -(1 + views per axis), above the sway codes that start at -64 (limbSwayCode),
+// and the texture coordinate is the quad corner. The
 // authored corners span the sphere, so culling bounds hold for every orientation. The colour pass blends the three views
 // around the camera direction (viewport.frag, viewport.depth.mask.frag); shadows use the nearest view.
 bool impostorCoded() {
-    return inTangent.w < -2.5;
+    return inTangent.w < -2.5 && inTangent.w > -63.5;
 }
 
 #ifdef SHADOW_PASS
@@ -323,13 +325,39 @@ vec3 applySurface(vec3 tint, vec3 localNormal) {
 #endif
 #endif
 
+// Plants say which limb a vertex belongs to with a code of 64 + 32 * flex (0..60) + limb (0..31), see LimbSway: flex grows from
+// the trunk to the twigs, and every vertex of a limb, its twigs and its leaves shares the limb number. Solid meshes multiply the
+// handedness in tangent w by the code (a plain tangent has a magnitude of 1). Foliage cards, whose w is the wind weight, keep the
+// code in tangent z.
+bool foliageSwayCoded() {
+    return inTangent.w > -1.5 && inTangent.w < -0.04 && inTangent.z > 63.5;
+}
+
+float limbSwayCode() {
+    if (abs(inTangent.w) > 63.5)
+        return abs(inTangent.w) - 64.0;
+    return foliageSwayCoded() ? inTangent.z - 64.0 : -1.0;
+}
+
+// Hash without sine (Hoskins): fract(sin(x) * big) loses precision on the GPU at world coordinates in the thousands.
+float hash12(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+vec4 windCorners(vec2 cell) {
+    return vec4(hash12(cell), hash12(cell + vec2(1, 0)),
+                hash12(cell + vec2(0, 1)), hash12(cell + vec2(1, 1)));
+}
+
 #ifndef SHADOW_PASS
 // Foliage cards carry a wind weight in the tangent they do not otherwise use: no tangent (xyz zero) and a negative w, where
 // -w - 0.05 runs from 0 at the root to 1 at the tip. Anything else, including mirrored normal-mapped meshes, gets no sway.
 // The tangent xy may also carry the distance fade (far, near, in metres), which is told apart from a real unit tangent by its
 // length: a fade-coded tangent has xyz length of at least 2 (the far fade is never under 2 m).
 bool foliageFadeCoded() {
-    return inTangent.w > -1.5 && inTangent.w < -0.04 && dot(inTangent.xyz, inTangent.xyz) > 4.0;
+    return inTangent.w > -1.5 && inTangent.w < -0.04 && !foliageSwayCoded() && dot(inTangent.xyz, inTangent.xyz) > 4.0;
 }
 
 float foliageWindWeight() {
@@ -362,18 +390,6 @@ vec3 applyFoliageFade(vec3 world, vec3 base, vec3 center, out float foliageAlpha
         foliageAlpha = clamp(scale * 1.35, 0.0, 1.0);
     }
     return base + (world - base) * scale;
-}
-
-// Hash without sine (Hoskins): fract(sin(x) * big) loses precision on the GPU at world coordinates in the thousands.
-float hash12(vec2 p) {
-    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-    p3 += dot(p3, p3.yzx + 33.33);
-    return fract((p3.x + p3.y) * p3.z);
-}
-
-vec4 windCorners(vec2 cell) {
-    return vec4(hash12(cell), hash12(cell + vec2(1, 0)),
-                hash12(cell + vec2(0, 1)), hash12(cell + vec2(1, 1)));
 }
 
 vec3 windOffset(vec2 p, vec4 corners, vec4 wind, float phase, float weightSquared) {
@@ -414,6 +430,68 @@ vec3 bendFoliage(vec3 world) {
     return world + current;
 }
 #endif
+
+// Three layers, in metres: the whole plant leans with height, each limb swings on its own rhythm and carries its twigs and leaves,
+// and the leaf tips tremble. The first two depend only on the height, the limb and the flex, so joined parts stay joined.
+// The renderer widens the culling bounds of these meshes by the largest offset (LimbSway.Reach).
+vec3 limbOffset(vec3 world, vec3 root, vec4 wind, float flex, float limb, float leaf) {
+    vec2 p = root.xz * 0.035 - wind.xy * wind.z * 0.12;
+    vec4 corners = windCorners(floor(p));
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    vec2 row = mix(corners.xz, corners.yw, f.x);
+    float gust = 0.35 + 0.65 * mix(row.x, row.y, f.y);
+    float plantPhase = hash12(root.xz) * 6.2832;
+    float limbPhase = plantPhase + limb * 2.3999;
+    float limbRate = 1.3 + 0.9 * fract(limb * 0.618);
+    vec3 along = vec3(wind.x, 0.0, wind.y);
+    vec3 across = vec3(-wind.y, 0.0, wind.x);
+
+    float height = max(world.y - root.y, 0.0);
+    float lean = 0.020 * height * min(height / 8.0, 1.0);
+    vec3 offset = (along * (0.6 + 0.4 * sin(wind.z * 0.9 + plantPhase)) + across * (0.25 * sin(wind.z * 0.7 + plantPhase * 1.7))) * lean;
+
+    vec3 swing = along * (0.35 + 0.65 * sin(wind.z * limbRate + limbPhase))
+        + across * (0.45 * sin(wind.z * limbRate * 0.83 + limbPhase * 1.3))
+        + vec3(0.0, 0.55 * sin(wind.z * limbRate * 1.21 + limbPhase * 0.7), 0.0);
+    offset += swing * (0.42 * flex);
+
+    float tremblePhase = dot(world, vec3(3.1, 2.3, 2.7));
+    vec3 tremble = along * (0.5 + 0.5 * sin(wind.z * 5.3 + tremblePhase)) + vec3(0.0, 0.7 * sin(wind.z * 6.7 + tremblePhase * 1.4), 0.0);
+    offset += tremble * (0.06 * leaf);
+    return offset * (gust * wind.w);
+}
+
+vec3 swayLimb(vec3 world, vec3 root, float code) {
+#ifdef SHADOW_PASS
+    if (shadow.wind.w <= 0.0)
+        return world;
+#else
+    if (shadow.wind.w <= 0.0 && shadow.previousWind.w <= 0.0)
+        return world;
+#endif
+    float limb = mod(code, 32.0);
+    float flex = floor(code / 32.0) / 60.0;
+    float leaf = foliageSwayCoded() ? clamp(-inTangent.w - 0.05, 0.0, 1.0) : 0.0;
+    vec3 current = limbOffset(world, root, shadow.wind, flex, limb, leaf);
+#ifndef SHADOW_PASS
+    if (shadow.previousWind.w >= 0.0)
+        deformation = (limbOffset(world, root, shadow.previousWind, flex, limb, leaf) - current) * scene.modelScale;
+#endif
+    return world + current;
+}
+
+// The shadows of these plants follow the sway. Grass and other foliage cards keep still shadows.
+vec3 applyWind(vec3 world, vec3 root) {
+    float code = limbSwayCode();
+    if (code >= 0.0)
+        return swayLimb(world, root, code);
+#ifdef SHADOW_PASS
+    return world;
+#else
+    return bendFoliage(world);
+#endif
+}
 
 #ifdef GPU_SKINNING
 mat4 skinAt(uint offset) {
@@ -480,9 +558,11 @@ void main() {
 #endif
     vec3 world = rotateQuaternion(localPosition * poseScale, poseOrientation) + posePosition;
     float foliageAlpha = 1.0;
-#if !defined(SHADOW_PASS) && !defined(GPU_SKINNING)
+#ifndef GPU_SKINNING
+#ifndef SHADOW_PASS
     world = applyFoliageFade(world, posePosition, center, foliageAlpha);
-    world = bendFoliage(world);
+#endif
+    world = applyWind(world, posePosition);
 #endif
     position = (world - center) * scene.modelScale;
     normal = rotateQuaternion(localNormal / poseScale, poseOrientation);
@@ -507,8 +587,8 @@ void main() {
         vec3 world = rotateQuaternion(scaledPosition, scene.instanceOrientation) + scene.instancePosition;
 #ifndef SHADOW_PASS
         world = applyFoliageFade(world, scene.instancePosition, center, foliageAlpha);
-        world = bendFoliage(world);
 #endif
+        world = applyWind(world, scene.instancePosition);
         position = (world - center) * scene.modelScale;
         normal = rotateQuaternion(objectNormal / scene.instanceScale.xyz, scene.instanceOrientation);
         tangent = rotateQuaternion(objectTangent * scene.instanceScale.xyz, scene.instanceOrientation);
@@ -584,8 +664,10 @@ void main() {
     float normalLenSq = dot(normal, normal);
     worldNormal = normalLenSq > 1e-12 ? normal * inversesqrt(normalLenSq) : vec3(0.0, 1.0, 0.0);
 #ifndef GPU_SKINNING
-    if (foliageFadeCoded())
+    if (foliageFadeCoded() || foliageSwayCoded())
         tangent = vec3(0.0);
+    if (abs(tangentSign) > 63.5)
+        tangentSign = sign(tangentSign);
 #endif
     float tangentLenSq = dot(tangent, tangent);
     worldTangent = tangentLenSq > 1e-12 ? vec4(tangent * inversesqrt(tangentLenSq), tangentSign) : vec4(0.0, 0.0, 0.0, 1.0);

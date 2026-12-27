@@ -34,7 +34,17 @@ public readonly record struct ClimateProfile(
     float DiurnalShowerWindOffsetMps = 3.3f,
     byte DryClearRegimeId = 0,
     byte OvercastRegimeId = 1,
-    byte LightRainRegimeId = 4);
+    byte LightRainRegimeId = 4)
+{
+    /// <summary>
+    /// The direction on the XZ plane that the wind blows toward on average. Keep it in step with
+    /// <see cref="SolarLightingProfile.CloudDirection"/>, the steady direction that grass, foliage and water are animated along.
+    /// </summary>
+    public float PrevailingWindAngleRadians { get; init; } = 2.4980915f;
+
+    /// <summary>How far the wind wanders to either side of the prevailing direction.</summary>
+    public float WindSwingRadians { get; init; } = 0.43633232f;
+}
 
 /// <summary>
 /// Read-only view of active world time, weather regime, wind, temperature, soil saturation, and localized rainfall.

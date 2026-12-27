@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "rain-density.glsl"
+#include "public/smoke_atmosphere.glsl"
 
 layout(early_fragment_tests) in;
 layout(location = 0) in vec3 direction;
@@ -353,6 +354,11 @@ void main() {
         float visibility = aboveHorizon * (1.0 - overcastDeck);
         skyColor += mix(horizonColor, sunColor.rgb, 0.35) * horizonBand * visibility;
         skyColor += sunColor.rgb * (halo + disc) * sunDirection.w * visibility;
+    }
+    // At and below the horizon the ray ends in the same air the far ground fades into, so the edge of the world leaves no line.
+    if (shadow.fogDistances.w > 0.5) {
+        vec3 air = smokeAirColor(shadow.fogColor, ray, normalize(shadow.lightDirection.xyz), shadow.lightColor.rgb);
+        skyColor = mix(air, skyColor, smoothstep(-0.02, 0.10, ray.y));
     }
     if (rainParams.x > 0.0)
         skyColor = rainCloudColor(skyColor, ray);

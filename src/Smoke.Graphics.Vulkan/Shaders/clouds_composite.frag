@@ -42,6 +42,10 @@ void main() {
         }
     }
 
+    // Fade premultiplied radiance and opacity together, easing out as the eye enters the layer.
+    float below = smoothstep(0.0, 0.1 * (clouds.layer.y - clouds.layer.x), clouds.layer.x - clouds.eye.y);
+    cloud *= mix(1.0, smoothstep(0.0, 0.14, ray.y), below);
+
     // Sky behind the cloud and air between the eye and cloud have different path lengths.
     float path = min(distanceMetres, reach());
     float density = clouds.atmosphere.x * 0.000025;
