@@ -23,8 +23,6 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
     partial void DestroyFog();
 
     // The compiler removes these calls when the clouds module is excluded.
-    partial void InitializeClouds();
-    partial void CreateCloudShadowTarget();
     partial void GetCloudShadowDescriptor(ref DescriptorImageInfo info);
     partial void PrepareVolumetricClouds(int slot, Vector3 eye, Vector3 worldEye, float modelScale, Vector4 projection, ref bool active);
     partial void RecordCloudShadow(bool draw);
@@ -272,7 +270,6 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
         _gpuCuller = new VulkanGpuDrivenCuller(this, MaxFramesInFlight);
         InitializeGrass();
         _autoExposureLut = new VulkanAutoExposureAndLut(this);
-        InitializeClouds();
         InitializeFog();
         _bindlessTable = new VulkanBindlessMaterialTable(this, MaxFramesInFlight);
         _msaaColorTarget = new VulkanMsaaColorTarget(this);

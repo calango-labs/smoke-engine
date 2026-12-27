@@ -34,14 +34,14 @@ public sealed class CloudNoiseTexture
     public ReadOnlyMemory<byte> Texels { get; }
 }
 
-/// <summary>The noise the volumetric clouds are built from, in the roles of SunshineClouds2.</summary>
+/// <summary>The noise textures used by the volumetric cloud density field.</summary>
 /// <param name="ExtraLarge">2D. Places the cloud masses.</param>
 /// <param name="Large">3D shape of each mass.</param>
 /// <param name="Medium">3D billows.</param>
 /// <param name="Small">3D edge erosion.</param>
-/// <param name="Curl">3D displacement that frays the billows.</param>
-/// <param name="Dither">2D blue noise that offsets each ray.</param>
-/// <param name="HeightGradient">Profile from the layer floor (left) to its ceiling (right): R large, G small, B extra large, A inverse curl.</param>
+/// <param name="Curl">3D RGBA displacement that frays the billows.</param>
+/// <param name="Dither">2D jitter that offsets each ray.</param>
+/// <param name="HeightGradient">RGBA profile from the layer floor (left) to its ceiling (right): R body, G edge erosion, B coverage, A curl attenuation.</param>
 public sealed record VolumetricCloudNoise(
     CloudNoiseTexture ExtraLarge,
     CloudNoiseTexture Large,
@@ -66,9 +66,14 @@ public sealed record VolumetricCloudNoise(
         _ => throw new ArgumentOutOfRangeException(nameof(index))
     };
 
-    /// <summary>Throws when a texture is 2D where the shaders read a volume, or the other way around.</summary>
+    /// <summary>Checks texture dimensions and the channels read by the cloud shaders.</summary>
     public void Validate()
     {
+        if (Curl.Channels != 4)
+            throw new ArgumentException("Curl needs RGB displacement in an RGBA texture.", nameof(Curl));
+        if (HeightGradient.Channels != 4)
+            throw new ArgumentException("The height profile needs all four RGBA channels.", nameof(HeightGradient));
+
         for (var i = 0; i < TextureCount; i++)
             if (this[i].Depth > 1 != i is > 0 and < 5)
                 throw new ArgumentException($"Cloud noise texture {i} must be {(i is > 0 and < 5 ? "3D" : "2D")}.");
@@ -83,32 +88,35 @@ public enum VolumetricCloudQuality : byte
     Reference
 }
 
+/// <summary>A thin upper deck above the volumetric layer. Altitude is in metres, optical depth is vertical.</summary>
+public readonly record struct HighCloudLayer(float Altitude, float Coverage, float OpticalDepth);
+
 /// <summary>
-/// Look and cost of the volumetric cloud layer. Distances are metres and colours are linear. The defaults are the ones of
-/// SunshineClouds2 (MIT, David House), which this renderer ports:
+/// Look and cost of the volumetric cloud layer. Distances are metres and colours are linear.
 /// </summary>
 public readonly record struct VolumetricCloudSettings
 {
     public VolumetricCloudSettings() { }
 
     /// <summary>Share of the sky the masses cover, 0 to 1.</summary>
-    public float Coverage { get; init; } = 0.874f;
-    public float Density { get; init; } = 0.14f;
-    public float AtmosphericDensity { get; init; } = 0.503f;
+    public float Coverage { get; init; } = .56f;
+    /// <summary>Extinction per kilometre of condensed cloud.</summary>
+    public float Density { get; init; } = 6f;
+    public float AtmosphericDensity { get; init; } = .18f;
     /// <summary>How fast the clouds absorb light on its way to a sample.</summary>
-    public float LightingDensity { get; init; } = 0.982f;
+    public float LightingDensity { get; init; } = 1f;
     /// <summary>Atmospheric haze over geometry nearer than the last cloud step, 0 to 1.</summary>
     public float GroundHaze { get; init; } = 1f;
     /// <summary>0 uses the scattering integral for the haze, 1 a flat mix toward <see cref="AtmosphereColor"/>.</summary>
     public float FlatHaze { get; init; }
 
-    public float Anisotropy { get; init; } = 0.16f;
-    public float Powder { get; init; } = 0.5f;
-    public Vector3 AmbientColor { get; init; } = new Vector3(0.761f, 0.784f, 0.824f) * new Vector3(0.133f, 0.2f, 0.243f);
+    public float Anisotropy { get; init; } = .48f;
+    public float Powder { get; init; } = .32f;
+    public Vector3 AmbientColor { get; init; } = new(.42f, .52f, .68f);
     /// <summary>Tint of the haze. The renderer scales it by the sun, so it fades at night.</summary>
-    public Vector3 AtmosphereColor { get; init; } = Vector3.One;
-    public Vector3 OcclusionColor { get; init; } = Vector3.UnitX;
-    public float OcclusionStrength { get; init; } = 1f;
+    public Vector3 AtmosphereColor { get; init; } = new(.65f, .78f, .95f);
+    public Vector3 OcclusionColor { get; init; } = new(.24f, .42f, .55f);
+    public float OcclusionStrength { get; init; } = .8f;
 
     /// <summary>
     /// Marches one pixel of each 2x2 block a frame and moves the history of the other three with the camera, for about a quarter of
@@ -118,45 +126,57 @@ public readonly record struct VolumetricCloudSettings
     public bool InterleavedRays { get; init; }
 
     /// <summary>Share of the reprojected history kept each frame.</summary>
-    public float AccumulationDecay { get; init; } = 0.7f;
-    public float ExtraLargeNoiseScale { get; init; } = 320_000f;
-    public float LargeNoiseScale { get; init; } = 120_000f;
-    public float MediumNoiseScale { get; init; } = 20_000f;
-    public float SmallNoiseScale { get; init; } = 8_500f;
-    public float Sharpness { get; init; } = 0.746f;
-    public float DetailPower { get; init; } = 1.075f;
-    public float CurlStrength { get; init; } = 4_500f;
-    public float LightingSharpness { get; init; } = 0.38f;
-    public float WindSweptRange { get; init; } = 0.54f;
+    public float AccumulationDecay { get; init; } = .82f;
+    public float ExtraLargeNoiseScale { get; init; } = 72_000f;
+    public float LargeNoiseScale { get; init; } = 18_000f;
+    public float MediumNoiseScale { get; init; } = 4_350f;
+    public float SmallNoiseScale { get; init; } = 1_400f;
+    public float Sharpness { get; init; } = 1.25f;
+    public float DetailPower { get; init; } = .65f;
+    public float CurlStrength { get; init; } = 280f;
+    public float LightingSharpness { get; init; } = .6f;
+    public float WindSweptRange { get; init; } = .7f;
     public float WindSweptStrength { get; init; }
-    public float Floor { get; init; } = 1_500f;
-    public float Ceiling { get; init; } = 25_000f;
+    /// <summary>Optional thin high clouds sharing the weather map and its drift.</summary>
+    public HighCloudLayer? HighClouds { get; init; }
+
+    /// <summary>Local horizon curvature in metres. Zero keeps the layer flat.</summary>
+    public float PlanetRadius { get; init; }
+
+    public float Floor { get; init; } = 1_100f;
+    public float Ceiling { get; init; } = 4_300f;
 
     /// <summary>Side of the square around the camera in which the clouds shadow the ground, in metres.</summary>
-    public float ShadowExtent { get; init; } = 20_000f;
+    public float ShadowExtent { get; init; } = 32_000f;
 
-    public int MaxStepCount { get; init; } = 300;
-    public int MaxLightingSteps { get; init; } = 32;
+    public int MaxStepCount { get; init; } = 128;
+    public int MaxLightingSteps { get; init; } = 12;
     /// <summary>Pixels of the scene per cloud ray along each axis: 1, 2, 4 or 8.</summary>
     public int ResolutionDivisor { get; init; } = 2;
     public float LodBias { get; init; } = 1f;
-    public float BlurPower { get; init; } = 2f;
+    public float BlurPower { get; init; } = 1f;
     public int BlurQuality { get; init; } = 1;
-    public float MinStepDistance { get; init; } = 400f;
-    public float MaxStepDistance { get; init; } = 500f;
-    public float LightingDistance { get; init; } = 10_000f;
+    public float MinStepDistance { get; init; } = 64f;
+    public float MaxStepDistance { get; init; } = 480f;
+    public float LightingDistance { get; init; } = 6_000f;
 
-    /// <summary>The same look at another cost. <see cref="VolumetricCloudQuality.Reference"/> is the cost of the original.</summary>
+    /// <summary>The same look at another cost. <see cref="VolumetricCloudQuality.Reference"/> keeps the highest quality tier.</summary>
     public VolumetricCloudSettings WithQuality(VolumetricCloudQuality quality)
     {
-        var light = quality == VolumetricCloudQuality.Light;
+        var (samples, lighting, spacing, divisor) = quality switch
+        {
+            VolumetricCloudQuality.Light => (48, 4, 160f, 4),
+            VolumetricCloudQuality.Medium => (80, 7, 96f, 4),
+            VolumetricCloudQuality.Reference => (128, 12, 64f, 2),
+            _ => throw new ArgumentOutOfRangeException(nameof(quality))
+        };
         return this with
         {
-            ResolutionDivisor = quality == VolumetricCloudQuality.Reference ? 2 : 4,
-            MaxStepCount = light ? 150 : 300,
-            MaxLightingSteps = light ? 8 : 32,
-            MinStepDistance = light ? 600f : 400f,
-            MaxStepDistance = light ? 1_000f : 500f,
+            ResolutionDivisor = divisor,
+            MaxStepCount = samples,
+            MaxLightingSteps = lighting,
+            MinStepDistance = spacing,
+            MaxStepDistance = 61_440f / samples,
             InterleavedRays = quality != VolumetricCloudQuality.Reference
         };
     }
@@ -190,6 +210,14 @@ public readonly record struct VolumetricCloudSettings
         ArgumentOutOfRangeException.ThrowIfNotFinite(Floor);
         ArgumentOutOfRangeException.ThrowIfNotFinite(Ceiling);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(Ceiling, Floor);
+        ArgumentOutOfRangeException.ThrowIfNotFiniteNonNegative(PlanetRadius);
+        if (HighClouds is { } high)
+        {
+            ArgumentOutOfRangeException.ThrowIfNotFinite(high.Altitude);
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(high.Altitude, Ceiling);
+            ArgumentOutOfRangeException.ThrowIfNotNormalized(high.Coverage);
+            ArgumentOutOfRangeException.ThrowIfNotFiniteNonNegative(high.OpticalDepth);
+        }
         ArgumentOutOfRangeException.ThrowIfNotFinitePositive(ShadowExtent);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxStepCount);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(MaxStepCount, 1024);
@@ -204,6 +232,10 @@ public readonly record struct VolumetricCloudSettings
         ArgumentOutOfRangeException.ThrowIfNotFinitePositive(MinStepDistance);
         ArgumentOutOfRangeException.ThrowIfNotFinite(MaxStepDistance);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxStepDistance, MinStepDistance);
+        ArgumentOutOfRangeException.ThrowIfNotFinite(MaxStepDistance * MaxStepCount);
+        // The local tangent approximation is intended for short distances relative to the radius.
+        if (PlanetRadius > 0)
+            ArgumentOutOfRangeException.ThrowIfLessThan(PlanetRadius, MaxStepDistance * MaxStepCount * 4);
         ArgumentOutOfRangeException.ThrowIfNotFinitePositive(LightingDistance);
     }
 }

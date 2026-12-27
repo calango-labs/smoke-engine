@@ -2,384 +2,332 @@
 #extension GL_GOOGLE_include_directive : require
 #include "clouds-common.glsl"
 
-layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(local_size_x=8, local_size_y=8) in;
+layout(binding=3) uniform sampler2D weather;
+layout(binding=4) uniform sampler3D mass;
+layout(binding=5) uniform sampler3D folds;
+layout(binding=6) uniform sampler3D grain;
+layout(binding=7) uniform sampler3D flow;
+layout(binding=8) uniform sampler2D offsets;
+layout(binding=9) uniform sampler2D vertical;
 
-layout(set = 0, binding = 3) uniform sampler2D extraLargeNoise;
-layout(set = 0, binding = 4) uniform sampler3D largeNoise;
-layout(set = 0, binding = 5) uniform sampler3D mediumNoise;
-layout(set = 0, binding = 6) uniform sampler3D smallNoise;
-layout(set = 0, binding = 7) uniform sampler3D curlNoise;
-layout(set = 0, binding = 8) uniform sampler2D ditherNoise;
-layout(set = 0, binding = 9) uniform sampler2D heightGradient;
-layout(set = 0, binding = 10) uniform sampler2D rayDepth;
-layout(set = 0, binding = 11) uniform sampler2D historyColor;
-layout(set = 0, binding = 12) uniform sampler2D historyData;
-layout(set = 0, binding = 16, rgba16f) uniform writeonly image2D outColor;
-// r: distance to the first cloud, g: distance marched, b: distance to the densest sample, a: mean cloud distance plus one,
-// negative when the scene stopped the ray.
-layout(set = 0, binding = 17, rgba32f) uniform writeonly image2D outData;
-layout(set = 0, binding = 18, rgba32f) uniform writeonly image2D outComposite;
-
-float quadraticOut(float t) { return -t * (t - 2.0); }
-float quadraticIn(float t) { return t * t; }
-
-float henyeyGreenstein(float g, float cosine) {
-    return (1.0 - g * g) / (4.0 * CLOUD_PI * pow(1.0 + g * g - 2.0 * g * cosine, 1.5));
+bool clearSky() {
+    return clouds.shape.y <= 0.0 || (clouds.shape.x <= 0.0 && clouds.counts.y == 0.0);
 }
 
-float sampleMask(vec3 position) {
-    return textureLod(extraLargeNoise, (position.xz - clouds.extraLargeNoise.xz) / clouds.extraLargeNoise.w, 0.0).r;
+vec3 coordinates(vec3 world, vec4 field) {
+    return (world - field.xyz) / field.w;
 }
 
-float effectorsAt(vec3 position) {
-    float total = 0.0;
-    for (int i = 0; i < int(clouds.counts.y); i++) {
+// Return extinction in inverse metres. Secondary rays use a low-pass approximation.
+float extinction(vec3 p, float detail) {
+    vec2 lateral = p.xz - clouds.eye.xz;
+    float h = (p.y + clouds.motion.w * dot(lateral, lateral) - clouds.layer.x) / (clouds.layer.y - clouds.layer.x);
+    if (h <= 0.0 || h >= 1.0) return 0.0;
+    float local = 0.0;
+    for (int i = 0; i < int(clouds.counts.y); ++i) {
         vec4 sphere = lights.effectors[i].position;
-        float away = distance(sphere.xyz, position);
-        if (away < sphere.w)
-            total += mix(lights.effectors[i].power.x, 0.0, away / sphere.w);
-    }
-    return total;
-}
-
-vec3 curlOffset(vec3 position, float strength) {
-    vec3 curl = textureLod(curlNoise, (position - clouds.mediumNoise.xyz) / clouds.mediumNoise.w, 0.0).xyz * 2.0 - 1.0;
-    return (curl * vec3(1.0, 0.2, 1.0) + vec3(clouds.wind.x, 0.0, clouds.wind.y) * 0.9) * strength;
-}
-
-// The noise has no mip levels. Where one ray covers more than half a cell of an octave, the octave aliases into speckle that
-// crawls as the wind moves it, so it fades toward its mean (0.49 for every octave of the pack) by two cells a ray.
-float noiseAt(sampler3D noise, vec3 at, vec3 position, float scale) {
-    float footprint = distance(position, clouds.eye.xyz) * 2.0 / (clouds.up.w * clouds.raster.y);
-    float fade = clamp(footprint * float(textureSize(noise, 0).x) / scale * (2.0 / 3.0) - (1.0 / 3.0), 0.0, 1.0);
-    return fade < 1.0 ? mix(textureLod(noise, at, 0.0).r, 0.49, fade) : 0.49;
-}
-
-// Cloud density at a point, 0 to 1. Shadow and occlusion samples skip the curl.
-float sampleDensity(vec3 position, float mask, float lod, bool secondary) {
-    float coverage = clouds.shape.x * 1.01;
-    float height = cloudRemap(position.y, clouds.layer.x, clouds.layer.y, 0.0, 1.0);
-    vec4 profile = textureLod(heightGradient, vec2(height, 0.5), 0.0);
-    float edgeFade = min(cloudRamp(0.0, 0.1, height), cloudRamp(1.0, 0.9, height));
-    float extraLarge = mask * profile.b;
-    vec3 smallPosition = (position - clouds.smallNoise.xyz) / clouds.smallNoise.w;
-    float curlHeight = 1.0 - profile.a;
-
-    position += vec3(clouds.wind.x, 0.0, clouds.wind.y) * clouds.wind.w
-        * quadraticIn(1.0 - clamp(height / clouds.wind.z, 0.0, 1.0));
-    float effector = lod > 0.0 && clouds.counts.y > 0.0 ? effectorsAt(position) * edgeFade : 0.0;
-
-    // The large noise only scales the mask down, so a mask below the threshold is empty whatever it holds. Not in the original:
-    // the result is the same and most of the sky skips six texture reads.
-    if (effector <= 0.0 && (edgeFade <= 0.0 || 1.0 - extraLarge >= coverage))
-        return 0.0;
-
-    if (lod > 0.0 && !secondary && curlHeight > 0.0 && min(clouds.resolve.z, lod) > 0.5) {
-        float strength = clouds.resolve.z * curlHeight * cloudRemap(lod, 0.5, 1.0, 0.0, 1.0);
-        position += curlOffset(position, strength);
-        position += curlOffset(position, strength);
-        position += curlOffset(position, strength);
-        height = cloudRemap(position.y, clouds.layer.x, clouds.layer.y, 0.0, 1.0);
-        profile = textureLod(heightGradient, vec2(height, 0.5), 0.0);
+        vec3 q = (p - sphere.xyz) / sphere.w;
+        float weight = max(0.0, 1.0 - dot(q,q));
+        local += weight * weight * lights.effectors[i].power.x;
     }
 
-    float large = textureLod(largeNoise, (position - clouds.largeNoise.xyz) / clouds.largeNoise.w, 0.0).r * extraLarge;
-    large = cloudRamp(coverage, coverage - 0.1, 1.0 - large * profile.r) + max(effector, 0.0);
-    if (large <= 0.0)
-        return 0.0;
+    if (clouds.shape.x == 0.0) return clamp(local, 0.0, 1.0) * (clouds.shape.y * 0.001);
+    vec4 profile = textureLod(vertical, vec2(h, 0.5), 0.0);
+    float map = textureLod(weather, coordinates(p, clouds.extraLargeNoise).xz, 0.0).r;
+    // Narrow the column toward its crown. Condensation controls the silhouette as well as extinction.
+    float humidity = clouds.shape.x + (map - 0.5) * 1.15 - (1.0 - profile.b) * 0.42;
+    humidity -= (1.0 - profile.r) * 0.24;
+    if (humidity <= 0.08)
+        return clamp(local, 0.0, 1.0) * (clouds.shape.y * 0.001);
 
-    float medium = 1.0 - noiseAt(mediumNoise, (position - clouds.mediumNoise.xyz) / clouds.mediumNoise.w, position, clouds.mediumNoise.w);
-    float shape = clamp(cloudRemap(medium + max(effector, 0.0), 1.0 - large, 1.0, 0.0, 1.0), 0.0, 1.0);
-    if (shape <= 0.0)
-        return 0.0;
-    float small = noiseAt(smallNoise, smallPosition, position, clouds.smallNoise.w) * profile.g * pow(1.0 - medium, clouds.shape.w);
-    shape = small < 1.0 ? clamp(cloudRemap(shape, small, 1.0, 0.0, 1.0), 0.0, 1.0) : 0.0;
-    shape += min(effector, 0.0);
-    return clamp(shape * edgeFade, 0.0, 1.0);
-}
-
-// Density between a sample and a light, with steps that spread out with distance. Stops at the limit, where no light is left.
-float sampleLightPath(float limit, int stepCount, vec3 position, vec3 toLight, float density, float upWeight, float distanceToCover, float lod) {
-    float total = 0.0;
-    float count = max(float(stepCount) * lod, 2.0);
-    float reach = mix(distanceToCover * 4.0, distanceToCover, lod);
-    float firstStep = reach / float(stepCount);
-    float horizon = 1.0 - upWeight;
-    for (float i = 0.0; i < count; i++) {
-        vec3 at = position + toLight * mix(firstStep, reach, clamp(quadraticOut(i / count), 0.0, 1.0));
-        if (total >= limit || at.y < clouds.layer.x || at.y > clouds.layer.y)
-            break;
-        float height = cloudRemap(at.y, clouds.layer.x, clouds.layer.y, 0.0, 1.0);
-        height = cloudRamp(horizon - 0.1, horizon, height);
-        float here = sampleDensity(at, sampleMask(at), lod, true) * density / count;
-        total += mix(1.0, here, height);
+    p.xz -= clouds.wind.xy * clouds.wind.w * smoothstep(0.0, clouds.wind.z, h);
+    float bulk = textureLod(mass, coordinates(p, clouds.largeNoise), 0.0).r;
+    float field = humidity + 0.82 * (bulk - 0.5) - 0.53;
+    // Wider sampling intervals cannot resolve individual erosion features.
+    float footprint = clouds.layer.z / clouds.smallNoise.w;
+    float unresolved = smoothstep(0.05, 0.15, footprint);
+    float width = max(0.001, mix(0.26, 0.115 + 0.09 * unresolved, detail) / (1.0 + clouds.shape.z));
+    // Detail cannot add more than 0.23 or erode more than the fold and grain amplitudes.
+    if (detail > 0.0 && field + 0.23 * detail > -width
+        && field - detail * (0.23 + 0.22 * profile.g * clouds.shape.w) < width) {
+        vec3 uv = coordinates(p, clouds.mediumNoise);
+        vec3 warp = textureLod(flow, uv, 0.0).xyz * 2.0 - 1.0;
+        p += warp * clouds.resolve.z * (1.0 - profile.a);
+        float fold = textureLod(folds, coordinates(p, clouds.mediumNoise), 0.0).r;
+        float edge = textureLod(grain, coordinates(p, clouds.smallNoise), 0.0).r;
+        edge = mix(edge, 0.5, unresolved);
+        field += detail * (0.46 * (fold - 0.5) - 0.22 * profile.g * edge * clouds.shape.w);
     }
-    return total;
+    float body = smoothstep(-width, width, field) * smoothstep(0.0, 0.45, profile.r);
+    float fill = body * smoothstep(0.08, 0.18, humidity) * min(1.0, 5.0 * clouds.shape.x);
+    return clamp(fill + local, 0.0, 1.0) * (clouds.shape.y * 0.001);
 }
 
-#ifndef CLOUD_SHADOW
-// The history data keeps in its alpha the mean cloud distance in whole metres, the number of frames accumulated in the history
-// (up to 63), and in its sign whether the scene stopped the ray.
-const float HISTORY_AGES = 64.0;
-
-float packHistory(float cloudDistance, bool stopped, float age) {
-    return (floor(min(cloudDistance, 250000.0) + 1.0) * HISTORY_AGES + age) * (stopped ? -1.0 : 1.0);
+// Thin upper deck. Solve the local tangent parabola for its nearest forward crossing.
+float highDistance(vec3 origin, vec3 ray) {
+    vec2 offset = origin.xz - clouds.eye.xz;
+    float a = clouds.motion.w * dot(ray.xz, ray.xz);
+    float b = ray.y + 2.0 * clouds.motion.w * dot(offset, ray.xz);
+    float c = origin.y - clouds.highClouds.x + clouds.motion.w * dot(offset, offset);
+    float discriminant = b*b - 4.0*a*c;
+    if (discriminant < 0.0) return -1.0;
+    float root = sqrt(discriminant);
+    if (c > 0.0) return b < 0.0 ? 2.0*c / (root - b) : -1.0;
+    if (b < 0.0) return a > 0.0 ? (root - b) / (2.0*a) : -1.0;
+    return -2.0*c / max(root + b, 1e-6);
 }
 
-float historyDistance(float packed) {
-    return floor(abs(packed) / HISTORY_AGES) - 1.0;
+float highDepth(vec3 p, vec3 ray) {
+    vec2 uv = coordinates(p, clouds.extraLargeNoise).xz;
+    float veil = textureLod(weather, uv + vec2(0.35, 0.61), 0.0).r;
+    float streak = textureLod(weather, uv * vec2(2.0, 9.0), 0.0).r;
+    float cover = smoothstep(0.88, 1.12, clouds.highClouds.y + mix(veil, streak, 0.35));
+    return cover * clouds.highClouds.z / max(abs(ray.y), 0.12);
 }
 
-float historyAge(float packed) {
-    return mod(abs(packed), HISTORY_AGES);
+bool highActive() {
+    return clouds.highClouds.y > 0.0 && clouds.highClouds.z > 0.0;
 }
 
-void marchPixel(ivec2 pixel) {
-    ivec2 size = ivec2(clouds.raster.xy);
-    vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
-    vec3 viewRay = cloudViewRay(uv);
-    vec3 ray = cloudWorldRay(viewRay);
-    vec3 origin = clouds.eye.xyz;
-    float sceneDistance = cloudSceneDistance(texelFetch(rayDepth, pixel, 0).r, viewRay);
-    // One noise texel per ray. The original reads it at uv * 40, which skips texels and leaves a visible weave in thin clouds.
-    // Golden ratio offsets then spread the rays of consecutive frames evenly, so the history settles in fewer frames than
-    // with the unrelated noise slices of the original.
-    float dither = fract(texelFetch(ditherNoise, pixel % textureSize(ditherNoise, 0), 0).r + clouds.counts.z);
-
-    int stepCount = int(clouds.steps.x);
-    float floorHeight = clouds.layer.x;
-    float ceiling = clouds.layer.y;
-    float minStep = clouds.layer.z;
-    float maxStep = clouds.layer.w;
-    float density = clouds.shape.y;
-    float sharpness = clamp(1.0 - clouds.shape.z, 0.001, 1.0) * 2.0;
-    float lightDensity = clouds.lighting.x * (1.0 + 3.0 * clouds.shape.x * 1.01);
-    float anisotropy = clouds.atmosphere.w;
-    float phasePower = mix(1.0, 2.0, 1.0 - anisotropy);
-    float furthest = float(stepCount) * maxStep;
-    float lodDistance = furthest * clouds.steps.z;
-
-    vec3 toSun = lights.sunDirection.xyz;
-    vec4 sun = lights.sunColor;
-    float sunUp = cloudRamp(-0.03, 0.07, toSun.y);
-    float sunPhase = pow(henyeyGreenstein(anisotropy, dot(toSun, ray)), phasePower);
-    vec3 sunTint = pow(sun.rgb * sun.a * sunUp, vec3(2.2));
-    // The 2.2 of the colour curve folds into the exponent. Past the limit less than 2e-7 of the light is left.
-    float absorption = 2.2 * clouds.lighting.y * clouds.lighting.z * sunPhase;
-    float pathLimit = min(1.0, 16.0 / max(absorption, 1e-6));
-
-    bool sceneStopped = false;
-    float travelled = maxStep * dither;
-    float densest = 0.0;
-    float densestDistance = furthest;
-    float firstDistance = 0.0;
-    float opacity = 0.0;
-    float occlusion = 0.0;
-    float litSamples = 0.0;
-    float weight = 0.0;
-    float weightedDistance = 0.0;
-    vec3 color = vec3(0.0);
-
-    for (int i = 0; i < stepCount; i++) {
-        sceneStopped = sceneStopped || travelled > sceneDistance;
-        vec3 position = origin + ray * travelled;
-        float nextStep = maxStep;
-        if (position.y >= floorHeight && position.y <= ceiling) {
-            float mask = sampleMask(position);
-            float lod = 1.0 - clamp(travelled / lodDistance, 0.0, 1.0);
-            float here = pow(sampleDensity(position, mask, lod, false) * density, sharpness);
-            if (here > 0.0) {
-                if (firstDistance == 0.0)
-                    firstDistance = travelled;
-                float powder = pow(here, clouds.lighting.w * 2.0);
-                litSamples += 1.0;
-
-                if (sunUp > 0.0 && sun.a > 0.0) {
-                    float path = sampleLightPath(pathLimit, int(clouds.steps.y), position, toSun, density * lightDensity, sunUp, clouds.lighting.z, lod);
-                    color += sunTint * exp(-absorption * path) * powder;
-                }
-
-                for (int k = 0; k < int(clouds.counts.x); k++) {
-                    vec4 source = lights.pointLights[k].position;
-                    vec4 tint = lights.pointLights[k].color;
-                    vec3 toLight = source.xyz - position;
-                    float away = length(toLight);
-                    if (tint.a <= 0.0 || away >= source.w)
-                        continue;
-                    toLight /= max(away, 1e-3);
-                    float path = sampleLightPath(1.0, 3, position, toLight, density, 1.0, min(maxStep, away), lod);
-                    float phase = pow(henyeyGreenstein(anisotropy, dot(toLight, ray)), phasePower);
-                    float light = mix(exp(-away * path * phase), here, 0.5) * powder;
-                    color += pow(tint.rgb * tint.a * pow(1.0 - away / source.w, 2.2) * light, vec3(2.2));
-                }
-
-                if (clouds.occlusionColor.a > 0.0)
-                    occlusion += sampleDensity(position + vec3(0.0, minStep, 0.0), mask, lod, true) * density * lightDensity;
-
-                nextStep = mix(mix(maxStep, minStep, pow(here, 0.1)), maxStep, float(i) / float(stepCount));
-                weight += here;
-                weightedDistance += here * travelled;
-                if (here > densest) {
-                    densest = here;
-                    densestDistance = travelled;
-                }
-            }
-            if (i == 0)
-                here = mix(here, 0.0, travelled / maxStep);
-            opacity += here;
-            if (opacity >= 1.0)
-                break;
-        } else if (min(position.y - ceiling, ray.y) > 0.0 || max(position.y - floorHeight, ray.y) < 0.0) {
-            // Outside the layer and moving away from it.
-            travelled = min(furthest, sceneDistance);
-            break;
-        }
-        travelled += nextStep;
-        if (sceneStopped)
-            break;
+// Quadratic spacing resolves the nearby occluders most accurately.
+float opticalDepth(vec3 origin, vec3 sun, float lengthMetres, float budget) {
+    if (clouds.lighting.x == 0.0) return 0.0;
+    float sum = 0.0;
+    float begin = 0.0;
+    // Grow only the last interval as the budget crosses an integer. Rounding the entire
+    // distribution moves every occlusion sample at once and causes visible bands.
+    int count = int(ceil(budget));
+    for (int i = 1; i <= count; ++i) {
+        float t = min(1.0, float(i) / budget);
+        float end = lengthMetres * t * t;
+        // Resolve nearby self-shadowing with the same folds as the view ray.
+        float nearDetail = i == 1 ? 0.85 : 0.0;
+        float sigma = extinction(origin + sun * ((begin + end) * 0.5), nearDetail);
+        float fill = clamp(sigma * 1000.0 / max(clouds.shape.y, 1e-6), 0.0, 1.0);
+        sum += sigma * pow(fill, clouds.lighting.y + 1e-5) * (end - begin);
+        begin = end;
+        if (sum * clouds.lighting.x > 10.0) break;
     }
-
-    opacity *= cloudRamp(furthest, minStep * float(stepCount), travelled);
-    if (litSamples > 0.0) {
-        occlusion = clamp(occlusion / litSamples, 0.0, 1.0);
-        vec3 ambient = clouds.ambientColor.rgb * sun.a * sunUp;
-        color += mix(ambient, ambient * clouds.occlusionColor.rgb, occlusion * clouds.occlusionColor.a);
-    }
-
-    if (sceneDistance > maxStep) {
-        float power = sun.a * cloudRamp(0.0, 0.4, toSun.y) * (1.0 - clamp(dot(toSun, ray) * opacity, 0.0, 1.0));
-        vec4 air = cloudAtmosphere(origin, ray, sceneDistance, max(travelled, 1.0) / 10.0, toSun, sun.rgb * power);
-        color = mix(color, mix(air.rgb, clouds.atmosphereColor.rgb, clouds.atmosphere.y), air.a);
-    }
-
-    // Accumulate over the reprojected previous frame.
-    vec4 result = vec4(color, opacity);
-    vec3 data = vec3(firstDistance, travelled, min(travelled, densestDistance));
-    float stopped = float(sceneStopped);
-    // The original reprojects the end of the ray, which the dither moves every frame, and truncates to whole texels. Both shake
-    // when the camera moves. The mean cloud distance and a filtered read hold still.
-    float cloudDistance = weight > 0.0 ? weightedDistance / weight : min(travelled, sceneDistance);
-    float age = 0.0;
-    vec3 fromPrevious = origin + ray * cloudDistance - clouds.prevEye.xyz;
-    float previousDepth = dot(fromPrevious, clouds.prevForward.xyz);
-    if (clouds.eye.w > 0.0 && previousDepth > 0.01) {
-        vec2 previousNdc = vec2(dot(fromPrevious, clouds.prevRight.xyz) * clouds.prevRight.w,
-                                -dot(fromPrevious, clouds.prevUp.xyz) * clouds.prevUp.w) / previousDepth;
-        vec2 previousUv = previousNdc * 0.5 + 0.5;
-        if (all(greaterThanEqual(previousUv, vec2(0.0))) && all(lessThan(previousUv, vec2(1.0)))) {
-            vec2 previousSize = vec2(clouds.prevEye.w, clouds.prevForward.w);
-            vec2 previousTexel = previousUv * previousSize;
-            vec4 oldData = texelFetch(historyData, ivec2(previousTexel), 0);
-            float cameraTravel = length(origin - clouds.prevEye.xyz) + maxStep;
-            if (stopped == float(oldData.a < 0.0) || abs(firstDistance - oldData.r) <= cameraTravel) {
-                // Where the reprojection is exact the history keeps more and averages the dither of more rays: up to 0.9 below a
-                // tenth of a ray of error, back to the set share at one ray. A turning camera moves the clouds kilometres away without
-                // error, so only travel counts: the cloud distance is a mean, off by up to a ray for every 2 m a frame. Counting the
-                // motion on screen too left the edges of clouds grainy whenever the camera turned.
-                float moved = length(origin - clouds.prevEye.xyz) * 0.5;
-                float keep = mix(max(clouds.resolve.w, 0.9), clouds.resolve.w, clamp((moved - 0.1) / 0.9, 0.0, 1.0));
-                // A young history is the mean of its frames: with a fixed share the first, noisiest ray would outweigh the next
-                // dozens, and a cloud that has just come into view would stay grainy for a second.
-                float oldAge = historyAge(oldData.a);
-                keep = min(keep, (oldAge + 1.0) / (oldAge + 2.0));
-                age = min(oldAge + 1.0, HISTORY_AGES - 1.0);
-                vec2 historyUv = clamp(previousTexel, vec2(0.5), previousSize - 0.5) / clouds.raster.zw;
-                result = mix(result, textureLod(historyColor, historyUv, 0.0), keep);
-                data = mix(data, oldData.rgb, keep);
-            }
-        }
-    }
-    imageStore(outColor, pixel, result);
-    imageStore(outData, pixel, vec4(data, packHistory(cloudDistance, sceneStopped, age)));
-    // The composite blurs a history of few frames.
-    imageStore(outComposite, pixel, vec4(min(data.r, firstDistance), data.gb, age));
+    return sum * clouds.lighting.x;
 }
 
-// Moves the history of a pixel that is not marched this frame with the camera, at the cloud distance the previous frame found
-// there. Returns false when that history no longer fits the scene, and the pixel has to be marched. Clamping it to the colours
-// marched around it this frame measured worse.
-bool reusePixel(ivec2 pixel) {
-    if (clouds.eye.w <= 0.0)
-        return false;
-    vec2 uv = (vec2(pixel) + 0.5) / clouds.raster.xy;
-    vec3 viewRay = cloudViewRay(uv);
-    vec3 ray = cloudWorldRay(viewRay);
-    vec3 origin = clouds.eye.xyz;
-    vec2 previousSize = vec2(clouds.prevEye.w, clouds.prevForward.w);
-    float guess = historyDistance(texelFetch(historyData, ivec2(uv * previousSize), 0).a);
-    vec3 fromPrevious = origin + ray * guess - clouds.prevEye.xyz;
-    float previousDepth = dot(fromPrevious, clouds.prevForward.xyz);
-    if (previousDepth <= 0.01)
-        return false;
-    vec2 previousUv = vec2(dot(fromPrevious, clouds.prevRight.xyz) * clouds.prevRight.w,
-                           -dot(fromPrevious, clouds.prevUp.xyz) * clouds.prevUp.w) / previousDepth * 0.5 + 0.5;
-    if (any(lessThan(previousUv, vec2(0.0))) || any(greaterThanEqual(previousUv, vec2(1.0))))
-        return false;
-    vec2 previousTexel = previousUv * previousSize;
-    vec4 oldData = texelFetch(historyData, ivec2(previousTexel), 0);
-    // A young history, such as clouds the camera has just turned toward, is marched until it holds a few frames. Moved instead, the
-    // four pixels of a block would fill at their own pace and show the blocks as a grid of bricks.
-    if (historyAge(oldData.a) < 4.0)
-        return false;
-    float maxStep = clouds.layer.w;
-    float cameraTravel = length(origin - clouds.prevEye.xyz) + maxStep;
-    float sceneDistance = cloudSceneDistance(texelFetch(rayDepth, pixel, 0).r, viewRay);
-    // The scene must still stop the ray where it did, or still let it through.
-    if (oldData.a < 0.0 ? abs(sceneDistance - oldData.g) > cameraTravel + maxStep : sceneDistance < oldData.g - cameraTravel)
-        return false;
-    vec2 historyUv = clamp(previousTexel, vec2(0.5), previousSize - 0.5) / clouds.raster.zw;
-    imageStore(outColor, pixel, textureLod(historyColor, historyUv, 0.0));
-    imageStore(outData, pixel, oldData);
-    imageStore(outComposite, pixel, vec4(oldData.rgb, historyAge(oldData.a)));
-    return true;
-}
-
+#ifdef CLOUD_SHADOW
+layout(binding=17, r32f) uniform writeonly image2D shadow;
 void main() {
-    ivec2 size = ivec2(clouds.raster.xy);
-    int phase = int(clouds.counts.w);
-    if (phase == 0) {
-        ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-        if (all(lessThan(pixel, size)))
-            marchPixel(pixel);
-        return;
+    ivec2 cell = ivec2(gl_GlobalInvocationID.xy);
+    vec2 uv = (vec2(cell) + 0.5) / vec2(imageSize(shadow));
+    vec2 ground = clouds.shadowMap.xy + (uv - 0.5) / clouds.shadowMap.z;
+    vec3 sun = lights.sunDirection.xyz;
+    float tau = 0.0;
+    if (!clearSky() && sun.y > 0.0) {
+        float path = (clouds.layer.y - clouds.layer.x) / max(sun.y, 0.05);
+        float budget = max(1.0, clouds.steps.y * mix(1.0, 0.65, sun.y));
+        tau = opticalDepth(vec3(ground.x, clouds.layer.x, ground.y), sun, path, budget);
     }
-    // Each invocation owns a 2x2 block and marches one of its pixels, so idle lanes do not hold a wave back.
-    ivec2 marched = ivec2((phase - 1) & 1, (phase - 1) >> 1);
-    for (int i = 0; i < 4; i++) {
-        ivec2 corner = ivec2(i & 1, i >> 1);
-        ivec2 pixel = ivec2(gl_GlobalInvocationID.xy) * 2 + corner;
-        if (any(greaterThanEqual(pixel, size)))
-            continue;
-        if (corner == marched || !reusePixel(pixel))
-            marchPixel(pixel);
+    if (highActive() && sun.y > 0.0) {
+        vec3 origin = vec3(ground.x, clouds.layer.x, ground.y);
+        float t = highDistance(origin, sun);
+        if (t > 0.0) tau += highDepth(origin + t * sun, sun);
     }
+    imageStore(shadow, cell, vec4(exp(-tau * smoothstep(0.0, 0.05, sun.y))));
 }
 #else
-layout(set = 0, binding = 19, r32f) uniform writeonly image2D outShadow;
+// Each invocation owns its pixel. Once read, scene depth becomes the distance for TAA.
+layout(binding=14, r32f) uniform image2D rayDepth;
+layout(binding=10) uniform sampler2D priorLight;
+layout(binding=11) uniform sampler2D priorGeometry;
+layout(binding=15, rgba16f) uniform writeonly image2D lightBuffer;
+layout(binding=16, rgba32f) uniform writeonly image2D geometryBuffer;
 
-// Sunlight left after crossing the layer, for the ground. A texel is the point where a sun ray enters the floor of the layer, so
-// one map serves receivers at any height. Samples sit in the middle of their steps: a per-texel offset shows up as a weave on the
-// ground.
-void main() {
-    ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
-    ivec2 size = imageSize(outShadow);
-    if (any(greaterThanEqual(texel, size)))
-        return;
-    vec3 toSun = lights.sunDirection.xyz;
-    vec2 at = clouds.shadowMap.xy + ((vec2(texel) + 0.5) / vec2(size) - 0.5) / clouds.shadowMap.z;
-    float rise = max(toSun.y, 0.05);
-    float pathLength = (clouds.layer.y - clouds.layer.x) / rise;
-    const int stepCount = 16;
-    float stepLength = pathLength / float(stepCount);
-    float total = 0.0;
-    for (int i = 0; i < stepCount; i++) {
-        vec3 position = vec3(at.x, clouds.layer.x, at.y) + toSun * ((float(i) + 0.5) * stepLength);
-        // A LOD above 0 keeps the effectors; below 0.5 it skips the curl.
-        total += sampleDensity(position, sampleMask(position), 0.01, true);
+vec3 sunlight() {
+    float elevation = lights.sunDirection.y;
+    float low = 1.0 - smoothstep(0.0, 0.24, elevation);
+    return lights.sunColor.rgb * lights.sunColor.a * mix(vec3(1), vec3(1, 0.64, 0.38), low)
+        * smoothstep(-0.04, 0.06, elevation);
+}
+
+vec3 incoming(vec3 p, vec3 ray, float opacity, float detail, inout float cachedDepth, inout float remaining) {
+    vec3 sun = lights.sunDirection.xyz;
+    float mu = dot(ray, sun);
+    float g = clouds.atmosphere.w;
+    vec2 lateral = p.xz - clouds.eye.xz;
+    float altitude = p.y + clouds.motion.w * dot(lateral, lateral);
+    float height = clamp((altitude - clouds.layer.x) / (clouds.layer.y - clouds.layer.x), 0.0, 1.0);
+    vec3 sky = clouds.ambientColor.rgb * mix(0.22, 0.86, height);
+    vec3 light = sky;
+    if (sun.y > -0.04) {
+        float path = min(clouds.lighting.z, (clouds.layer.y - altitude) / max(sun.y, 0.01));
+        // The filtered solar field varies more slowly than fine density. Reuse only within a fraction of a mass cell.
+        if (remaining <= 0.0) {
+            float fraction = clamp(path / clouds.lighting.z, 0.15, 1.0);
+            float budget = max(1.0, clouds.steps.y * mix(0.3, 1.0, detail) * sqrt(fraction));
+            cachedDepth = opticalDepth(p, sun, path, budget);
+            remaining = min(0.012 * clouds.largeNoise.w, 0.06 * (clouds.layer.y - clouds.layer.x));
+            if (clouds.counts.y > 0.0) remaining = 0.0;
+        }
+        float tau = cachedDepth;
+        float direct = exp(-tau);
+        float shade = (1.0 - direct) * clouds.occlusionColor.w * smoothstep(-0.04, 0.04, sun.y);
+        light = sky * mix(vec3(1.0), clouds.occlusionColor.rgb, shade);
+        // Each successive scattering order loses directionality and travels a shorter path.
+        float scatter = direct * phaseRatio(mu, g)
+            + 0.32 * exp(-0.32 * tau) * phaseRatio(mu, g * 0.44)
+            + 0.12 * exp(-0.13 * tau);
+        float rim = 1.0 + clouds.lighting.w * opacity * (1.0 - mu * mu);
+        light += sunlight() * scatter * rim * 0.66;
     }
-    // The same density and sharpness as the light paths of the march, over metres instead of the lighting distance.
-    float lightDensity = clouds.lighting.x * (1.0 + 3.0 * clouds.shape.x * 1.01);
-    float opticalDepth = total * stepLength * clouds.shape.y * lightDensity * clouds.lighting.y * 0.02;
-    imageStore(outShadow, texel, vec4(exp(-opticalDepth)));
+    for (int i = 0; i < int(clouds.counts.x); ++i) {
+        CloudPointLight source = lights.pointLights[i];
+        vec3 v = source.position.xyz - p;
+        float r = length(v);
+        float f = max(0.0, 1.0 - r / source.position.w);
+        light += source.color.rgb * (source.color.w * f*f * phaseRatio(dot(ray, v) / max(r, 1e-5), g));
+    }
+    return light;
+}
+
+// Geometry stores entry, opacity-weighted range, scene limit and effective sample count.
+void publish(ivec2 pixel, vec4 light, vec4 geometry) {
+    imageStore(lightBuffer, pixel, light);
+    imageStore(geometryBuffer, pixel, geometry);
+    imageStore(rayDepth, pixel, vec4(geometry.x));
+}
+
+vec3 displacement(vec3 ray, float metres) {
+    if (!highActive()) return clouds.motion.xyz;
+    float height = clouds.eye.y + metres * ray.y + clouds.motion.w * dot(ray.xz, ray.xz) * metres * metres;
+    float fraction = smoothstep(clouds.layer.y, clouds.highClouds.x, height);
+    return mix(clouds.motion.xyz, clouds.mapMotion.xyz, fraction);
+}
+
+bool previous(vec3 ray, float distanceMetres, float limit, out ivec2 texel) {
+    vec3 v = clouds.eye.xyz - clouds.prevEye.xyz - displacement(ray, distanceMetres) + ray * distanceMetres;
+    float z = dot(v, clouds.prevForward.xyz);
+    if (z <= 0.0) return false;
+    vec2 uv = 0.5 + 0.5 * vec2(dot(v, clouds.prevRight.xyz) * clouds.prevRight.w,
+                              -dot(v, clouds.prevUp.xyz) * clouds.prevUp.w) / z;
+    if (any(lessThan(uv, vec2(0))) || any(greaterThanEqual(uv, vec2(1)))) return false;
+    texel = ivec2(uv * clouds.raster.xy);
+    vec4 old = texelFetch(priorGeometry, texel, 0);
+    float tolerance = clouds.layer.z + distance(clouds.eye.xyz, clouds.prevEye.xyz);
+    return old.w > 0.0 && abs(old.z - limit) <= tolerance && abs(old.y - length(v)) < 3.0 * clouds.layer.w;
+}
+
+void trace(ivec2 pixel, bool refresh) {
+    if (any(greaterThanEqual(pixel, ivec2(clouds.raster.xy)))) return;
+    vec3 ray = cameraDirection((vec2(pixel) + 0.5) / clouds.raster.xy);
+    float limit = min(reach(), rangeAt(imageLoad(rayDepth, pixel).r, ray));
+    float start = 0.0, stop = limit;
+    // Conservative lower bound. The extinction function evaluates the actual curved altitude.
+    float drop = clouds.motion.w * dot(ray.xz, ray.xz) * limit * limit;
+    if (abs(ray.y) > 1e-6) {
+        vec2 bounds = (clouds.layer.xy - vec2(drop, 0.0) - clouds.eye.y) / ray.y;
+        start = max(0.0, min(bounds.x, bounds.y));
+        stop = min(limit, max(bounds.x, bounds.y));
+    } else if (clouds.eye.y <= clouds.layer.x - drop || clouds.eye.y >= clouds.layer.y) {
+        stop = 0.0;
+    }
+    float upper = highActive() ? highDistance(clouds.eye.xyz, ray) : -1.0;
+    bool seeUpper = upper > 0.0 && upper < limit;
+    if (clearSky()) stop = 0.0;
+    if (!seeUpper && start >= stop) {
+        publish(pixel, vec4(0), vec4(0));
+        return;
+    }
+
+    ivec2 prev;
+    if (!refresh && clouds.eye.w > 0.0) {
+        vec4 seed = texelFetch(priorGeometry, pixel, 0);
+        if (seed.w >= 2.0 && distance(clouds.eye.xyz, clouds.prevEye.xyz) < clouds.layer.z && previous(ray, seed.y, limit, prev)) {
+            vec4 hit = texelFetch(priorGeometry, prev, 0);
+            float shift = dot(clouds.prevEye.xyz - clouds.eye.xyz + displacement(ray, hit.y), ray);
+            hit.y += shift;
+            if (hit.x > 0.0) hit.x = max(hit.x + shift, 1e-4);
+            hit.z = limit;
+            if (hit.y >= start && hit.y <= (seeUpper ? limit : stop) && hit.w >= 2.0) {
+                publish(pixel, texelFetch(priorLight, prev, 0), hit);
+                return;
+            }
+        }
+    }
+
+    float jitter = fract(texelFetch(offsets, pixel % textureSize(offsets, 0), 0).r + clouds.counts.z);
+    vec4 sum = vec4(0);
+    float first = 0.0, moment = 0.0, cursor = start;
+    float cachedDepth = 0.0, remaining = 0.0;
+    float stride = clouds.layer.z;
+    // Centre the strata on average, including rays where the step budget dictates the spacing.
+    float phase = mix(0.22, 0.78, jitter);
+    // Cap empty steps at a quarter of the interval, subject to the configured minimum.
+    float emptyStride = clamp((stop - start) * 0.25, clouds.layer.z, min(clouds.layer.w, 2.5 * clouds.layer.z));
+    for (int i = 0; i < int(clouds.steps.x) && cursor < stop && sum.a < 0.995; ++i) {
+        float required = (stop - cursor) / (clouds.steps.x - float(i));
+        float span = min(stop - cursor, max(required, stride));
+        float t = cursor + span * phase;
+        vec3 p = clouds.eye.xyz + ray * t;
+        float detail = 1.0 - smoothstep(0.15, 0.85, t / (reach() * clouds.steps.z));
+        float sigma = extinction(p, detail);
+        // An empty-space probe may land just inside a boundary. Integrate that interval at the dense spacing.
+        if (sigma > 0.0 && span > 1.25 * max(required, clouds.layer.z)) {
+            stride = clouds.layer.z;
+            span = max(required, stride);
+            t = cursor + span * phase;
+            p = clouds.eye.xyz + ray * t;
+            sigma = extinction(p, detail);
+        }
+        cursor += span;
+        remaining -= span;
+        if (sigma <= 0.0) {
+            remaining = 0.0;
+            stride = min(emptyStride, 1.6 * stride);
+            continue;
+        }
+        stride = clouds.layer.z;
+        float alpha = 1.0 - exp(-span * sigma);
+        float contribution = (1.0 - sum.a) * alpha;
+        if (contribution <= 1e-6) continue;
+        if (first == 0.0) first = max(t, 1e-4);
+        sum += contribution * vec4(incoming(p, ray, alpha, detail, cachedDepth, remaining), 1.0);
+        moment += contribution * t;
+    }
+    if (seeUpper) {
+        float tau = highDepth(clouds.eye.xyz + upper * ray, ray);
+        float alpha = (1.0 - exp(-tau)) * (1.0 - smoothstep(0.75, 1.0, upper / reach()));
+        vec3 glow = clouds.ambientColor.rgb + sunlight() * 0.5;
+        if (alpha > 1e-5 && (first == 0.0 || upper < first)) {
+            sum = vec4(glow, 1.0) * alpha + sum * (1.0 - alpha);
+            moment = upper * alpha + moment * (1.0 - alpha);
+            first = upper;
+        } else {
+            float weight = alpha * (1.0 - sum.a);
+            sum += weight * vec4(glow, 1.0);
+            moment += upper * weight;
+        }
+    }
+    float centre = sum.a > 0.0 ? moment / sum.a : max(0.0, stop);
+    sum *= 1.0 - smoothstep(0.58, 1.0, centre / reach());
+    vec4 hit = vec4(first, centre, limit, 1.0);
+    if (clouds.eye.w > 0.0 && previous(ray, centre, limit, prev)) {
+        vec4 prior = texelFetch(priorLight, prev, 0);
+        vec4 geometry = texelFetch(priorGeometry, prev, 0);
+        float similarity = 1.0 - smoothstep(0.12, 0.52, abs(prior.a - sum.a));
+        if ((geometry.x > 0.0) == (first > 0.0) && similarity > 0.0) {
+            hit.w = min(32.0, geometry.w + 1.0);
+            sum = mix(sum, prior, similarity * min(clouds.resolve.w, 1.0 - 1.0 / hit.w));
+        }
+    }
+    publish(pixel, sum, hit);
+}
+
+void main() {
+    ivec2 id = ivec2(gl_GlobalInvocationID.xy);
+    int phase = int(clouds.counts.w);
+    if (phase == 0) {
+        trace(id, true);
+    } else {
+        for (int i = 0; i < 4; ++i)
+            trace(2 * id + ivec2(i & 1, i >> 1), i == phase - 1);
+    }
 }
 #endif

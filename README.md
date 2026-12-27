@@ -44,6 +44,8 @@ dotnet test smoke.slnx -c Release --no-build
 
 A default `GameHost` runs without gameplay subsystems. Create state only for the mechanics your game uses. The [modularity check](tools/Smoke.Modularity.Bench/verify-optional.ps1) exercises an empty host in Native AOT. See [Build and verification](docs/verification.md) for the checks, performance budget and limitations.
 
+[Volumetric clouds](docs/clouds.md) can generate their weather and density textures from a seed during loading.
+
 ## License
 
-Smoke Engine is available under the [MIT License](LICENSE). See [third-party notices](THIRD-PARTY-NOTICES.md) for included materials.
+Smoke Engine is available under the [MIT License](LICENSE).

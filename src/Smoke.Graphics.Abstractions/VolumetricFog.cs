@@ -6,8 +6,7 @@ namespace Smoke.Graphics.Abstractions;
 
 /// <summary>
 /// Participating medium near the camera, lit by the scene's directional light through its shadows, by the sky ambient and by local
-/// lights. Distances are metres and colours are linear. The defaults follow the Godot volumetric fog of the look reference:
-///
+/// lights. Distances are metres and colours are linear.
 /// </summary>
 public readonly record struct VolumetricFogSettings
 {

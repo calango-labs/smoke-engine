@@ -20,6 +20,7 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Smoke.Graphics.Aot" />
+    <InternalsVisibleTo Include="Smoke.Clouds.Bench" />
     <InternalsVisibleTo Include="Smoke.Graphics.Tests" />
     <InternalsVisibleTo Include="Smoke.Platform.Tests" />
     <EmbeddedResource Include="Shaders\overlay.vert.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.overlay.vert.spv" />
