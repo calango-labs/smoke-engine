@@ -1,0 +1,25 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "fsr-common.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D srcHdr;
+layout(set = 0, binding = 1, rgba16f) writeonly uniform image2D dstPerceptual;
+
+layout(push_constant) uniform FsrEasuConstants {
+    // xy: active input render extent, zw: output display extent.
+    vec4 extents;
+} pc;
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 outSize = max(ivec2(pc.extents.zw + 0.5), ivec2(1));
+    if (px.x >= outSize.x || px.y >= outSize.y)
+        return;
+
+    ivec2 activeInputSize = max(ivec2(pc.extents.xy + 0.5), ivec2(1));
+    vec2 uv = (vec2(px) + 0.5) / vec2(outSize);
+    vec3 perceptual = fsr1EasuSample(srcHdr, uv, activeInputSize);
+    imageStore(dstPerceptual, px, vec4(clamp(perceptual, vec3(0.0), vec3(1.0)), 1.0));
+}

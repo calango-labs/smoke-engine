@@ -41,6 +41,7 @@
     <EmbeddedResource Include="Shaders\viewport.shadow.mask.skinned.vert.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.viewport.shadow.mask.skinned.vert.spv" />
     <EmbeddedResource Include="Shaders\viewport.shadow.mask.frag.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.viewport.shadow.mask.frag.spv" />
     <EmbeddedResource Include="Shaders\fullscreen.vert.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.fullscreen.vert.spv" />
+    <EmbeddedResource Include="Shaders\fsr_easu.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.fsr_easu.comp.spv" />
     <EmbeddedResource Include="Shaders\post.frag.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.post.frag.spv" />
     <EmbeddedResource Include="Shaders\ssao.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.ssao.comp.spv" />
     <EmbeddedResource Include="Shaders\bloom_downsample.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.bloom_downsample.comp.spv" />

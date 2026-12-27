@@ -12,6 +12,9 @@ namespace Smoke.Navigation;
 /// </summary>
 public sealed class NavMeshQuery
 {
+    public const float DefaultDetourMarginMeters = 48f;
+    public const int DefaultMaxSearchNodes = 2048;
+
     private const int MaxCorridorPolys = 256;
     private const int MaxStraightPathPoints = 256;
 
@@ -21,12 +24,49 @@ public sealed class NavMeshQuery
     private readonly long[] _corridorBuffer = new long[MaxCorridorPolys];
     private readonly DtStraightPath[] _straightPathBuffer = new DtStraightPath[MaxStraightPathPoints];
     private readonly XorShiftRand _rand = new();
+    private float _detourMarginMeters = DefaultDetourMarginMeters;
+    private int _maxSearchNodes = DefaultMaxSearchNodes;
 
     internal NavMeshQuery(NavMeshWorld world)
     {
         _world = world;
         _query = new PrewarmableNavMeshQuery(world.RawNavMesh);
     }
+
+    /// <summary>
+    /// Extra horizontal margin around the start/end bounding box that tiled path searches may explore.
+    /// Set to <see cref="float.PositiveInfinity"/> to disable spatial tile clipping.
+    /// </summary>
+    public float DetourMarginMeters
+    {
+        get => _detourMarginMeters;
+        set
+        {
+            if (float.IsNaN(value) || value < 0f)
+                throw new ArgumentOutOfRangeException(nameof(value), value, "Detour margin must be non-negative or positive infinity.");
+            _detourMarginMeters = value;
+        }
+    }
+
+    /// <summary>
+    /// Maximum A* iterations expanded per path search (matching Unreal Engine's default 2048 budget).
+    /// Set to <c>0</c> to run unbounded synchronous <c>FindPath</c>.
+    /// </summary>
+    public int MaxSearchNodes
+    {
+        get => _maxSearchNodes;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            _maxSearchNodes = value;
+        }
+    }
+
+    /// <summary>Nodes the last path search opened in the Detour node pool.</summary>
+    public int LastVisitedNodes { get; private set; }
+
+    /// <summary>Nodes the last path search opened, which is what it cost.</summary>
+    internal int VisitedNodes => LastVisitedNodes;
 
     /// <summary>Finds the nearest walkable surface point within <paramref name="halfExtents"/> of <paramref name="position"/>.</summary>
     public bool TryFindNearestPoint(
@@ -197,27 +237,48 @@ public sealed class NavMeshQuery
         if (_query.FindNearestPoly(ToRcVec(end), extents, _filter, out var endRef, out var endPt, out _).Failed() || endRef == 0)
             return 0;
 
-        var pathStatus = _query.FindPath(startRef, endRef, startPt, endPt, _filter, _corridorBuffer, out var corridorCount, MaxCorridorPolys);
-        _corridorCount = pathStatus.Failed() ? 0 : corridorCount;
-        if (pathStatus.Failed() || corridorCount <= 0)
-            return 0;
+        DtStatus pathStatus;
+        var forcedPartial = false;
+        if (!float.IsPositiveInfinity(_detourMarginMeters))
+        {
+            // A goal behind closed walls has no route, and an unbounded search would visit every loaded tile before saying so.
+            var dx = end.X - start.X;
+            var dz = end.Z - start.Z;
+            var horizontalDistance = MathF.Sqrt(dx * dx + dz * dz);
+            var reach = MathF.Max(_detourMarginMeters, horizontalDistance * 0.5f);
+            _filter.LimitTo(Vector3.Min(start, end) - new Vector3(reach), Vector3.Max(start, end) + new Vector3(reach));
+        }
 
-        var actualEnd = endPt;
-        isPartial = pathStatus.IsPartial() || _corridorBuffer[corridorCount - 1] != endRef;
-        if (isPartial)
-            _ = _query.ClosestPointOnPoly(_corridorBuffer[corridorCount - 1], endPt, out actualEnd, out _);
+        try
+        {
+            pathStatus = _query.FindPathBounded(startRef, endRef, startPt, endPt, _filter, _corridorBuffer,
+                out var corridorCount, MaxCorridorPolys, _maxSearchNodes, out forcedPartial);
+            _corridorCount = pathStatus.Failed() ? 0 : corridorCount;
+            if (pathStatus.Failed() || corridorCount <= 0)
+                return 0;
 
-        var straightStatus = _query.FindStraightPath(
-            startPt,
-            actualEnd,
-            _corridorBuffer,
-            corridorCount,
-            _straightPathBuffer,
-            out var straightCount,
-            maxStraight,
-            options: 0);
+            var actualEnd = endPt;
+            isPartial = forcedPartial || pathStatus.IsPartial() || _corridorBuffer[corridorCount - 1] != endRef;
+            if (isPartial)
+                _ = _query.ClosestPointOnPoly(_corridorBuffer[corridorCount - 1], endPt, out actualEnd, out _);
 
-        return straightStatus.Failed() || straightCount <= 0 ? 0 : straightCount;
+            var straightStatus = _query.FindStraightPath(
+                startPt,
+                actualEnd,
+                _corridorBuffer,
+                corridorCount,
+                _straightPathBuffer,
+                out var straightCount,
+                maxStraight,
+                options: 0);
+
+            return straightStatus.Failed() || straightCount <= 0 ? 0 : straightCount;
+        }
+        finally
+        {
+            _filter.ClearBounds();
+            LastVisitedNodes = _query.VisitedNodes;
+        }
     }
 
     /// <summary>
@@ -363,6 +424,57 @@ public sealed class NavMeshQuery
     {
         private int _reservedOpenList;
 
+        public int VisitedNodes => m_nodePool.GetNodeCount();
+
+        public DtStatus FindPathBounded(
+            long startRef,
+            long endRef,
+            RcVec3f startPos,
+            RcVec3f endPos,
+            IDtQueryFilter filter,
+            Span<long> path,
+            out int pathCount,
+            int maxPath,
+            int maxIterations,
+            out bool truncated)
+        {
+            truncated = false;
+            if (maxIterations <= 0)
+                return FindPath(startRef, endRef, startPos, endPos, filter, path, out pathCount, maxPath);
+
+            var initStatus = InitSlicedFindPath(startRef, endRef, startPos, endPos, filter, options: 0);
+            if (initStatus.Failed())
+            {
+                pathCount = 0;
+                return initStatus;
+            }
+
+            var updateStatus = UpdateSlicedFindPath(maxIterations, out _);
+            if (updateStatus.Failed())
+            {
+                pathCount = 0;
+                return updateStatus;
+            }
+
+            if (updateStatus.InProgress())
+            {
+                truncated = true;
+                var best = m_query.lastBestNode;
+                if (best is null)
+                {
+                    m_query.status = DtStatus.DT_FAILURE;
+                    pathCount = 0;
+                    return DtStatus.DT_FAILURE;
+                }
+
+                var partialStatus = GetPathToNode(best, path, out pathCount, maxPath);
+                m_query.status = DtStatus.DT_SUCCESS;
+                return partialStatus.Failed() ? partialStatus : DtStatus.DT_PARTIAL_RESULT;
+            }
+
+            return FinalizeSlicedFindPath(path, out pathCount, maxPath);
+        }
+
         /// <summary>
         /// Creates a pool node for every polygon and entry state, then clears the pool. Cleared pools keep their
         /// nodes, so later searches reuse them. Returns the node count, the most any single search can hold.
@@ -412,6 +524,9 @@ public sealed class NavMeshQuery
         private readonly float[] _areaCosts = new float[DtDetour.DT_MAX_AREAS];
         private int _includeFlags;
         private int _excludeFlags;
+        private Vector2 _min;
+        private Vector2 _max;
+        private bool _hasBounds;
 
         public MutableQueryFilter()
         {
@@ -419,8 +534,24 @@ public sealed class NavMeshQuery
             Apply(NavMeshFilterConfig.AvoidHazards);
         }
 
+        /// <summary>Keeps the search to tiles that touch the box in plan, until <see cref="ClearBounds"/> or <see cref="Apply"/>.</summary>
+        public void LimitTo(Vector3 min, Vector3 max)
+        {
+            _min = new Vector2(min.X, min.Z);
+            _max = new Vector2(max.X, max.Z);
+            _hasBounds = true;
+        }
+
+        public void ClearBounds()
+        {
+            _min = new Vector2(float.NegativeInfinity);
+            _max = new Vector2(float.PositiveInfinity);
+            _hasBounds = false;
+        }
+
         public void Apply(in NavMeshFilterConfig config)
         {
+            ClearBounds();
             _includeFlags = (int)config.IncludeFlags;
             _excludeFlags = (int)config.ExcludeFlags;
             _areaCosts[(int)NavMeshArea.Walkable] = 1.0f;
@@ -431,8 +562,15 @@ public sealed class NavMeshQuery
             _areaCosts[(int)NavMeshArea.JumpLink] = config.JumpCost;
         }
 
-        public bool PassFilter(long refs, DtMeshTile tile, DtPoly poly) =>
-            (poly.flags & _includeFlags) != 0 && (poly.flags & _excludeFlags) == 0;
+        public bool PassFilter(long refs, DtMeshTile tile, DtPoly poly)
+        {
+            if ((poly.flags & _includeFlags) == 0 || (poly.flags & _excludeFlags) != 0)
+                return false;
+            if (!_hasBounds)
+                return true;
+            return tile.data.header.bmax.X >= _min.X && tile.data.header.bmin.X <= _max.X &&
+                   tile.data.header.bmax.Z >= _min.Y && tile.data.header.bmin.Z <= _max.Y;
+        }
 
         public float GetCost(
             RcVec3f pa, RcVec3f pb,

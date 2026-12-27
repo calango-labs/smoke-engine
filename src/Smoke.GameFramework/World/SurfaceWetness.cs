@@ -15,13 +15,33 @@ public sealed class RainOcclusionGrid
     private const float RayStartAbove = 150f;
     private const float RayLength = 400f;
 
-    private readonly float[] _heights = new float[RainOcclusionLayout.CellCount];
-    private readonly int[] _cellX = new int[RainOcclusionLayout.CellCount];
-    private readonly int[] _cellZ = new int[RainOcclusionLayout.CellCount];
-    private readonly bool[] _measured = new bool[RainOcclusionLayout.CellCount];
+    private readonly float[] _heights;
+    private readonly int[] _cellX;
+    private readonly int[] _cellZ;
+    private readonly bool[] _measured;
     private int _refreshCursor;
+    private (int X, int Z)? _completeOrigin;
+    private float _completeCenterY;
 
-    public RainOcclusionGrid() => Array.Fill(_heights, RainOcclusionLayout.Unknown);
+    public RainOcclusionGrid() : this(RainOcclusionLayout.Resolution) { }
+
+    public RainOcclusionGrid(int resolution)
+    {
+        if (!RainOcclusionLayout.IsValidResolution(resolution))
+            throw new ArgumentOutOfRangeException(nameof(resolution), resolution,
+                $"Rain occlusion resolution must be a power of two between {RainOcclusionLayout.MinResolution} and {RainOcclusionLayout.MaxResolution}.");
+        Resolution = resolution;
+        var cellCount = resolution * resolution;
+        _heights = new float[cellCount];
+        _cellX = new int[cellCount];
+        _cellZ = new int[cellCount];
+        _measured = new bool[cellCount];
+        Array.Fill(_heights, RainOcclusionLayout.Unknown);
+        PendingCells = cellCount;
+    }
+
+    /// <summary>Cells per side of this occlusion window.</summary>
+    public int Resolution { get; }
 
     /// <summary>The map, laid out as <see cref="RainOcclusionLayout"/> describes.</summary>
     public ReadOnlySpan<float> Heights => _heights;
@@ -32,6 +52,45 @@ public sealed class RainOcclusionGrid
     /// <summary>Cells of the current window not measured yet.</summary>
     public int PendingCells { get; private set; }
 
+    /// <summary>Marks every cell unmeasured and clears cached heights so the window fills again from scratch.</summary>
+    public void InvalidateAll()
+    {
+        Array.Clear(_measured);
+        Array.Fill(_heights, RainOcclusionLayout.Unknown);
+        _completeOrigin = null;
+        _refreshCursor = 0;
+        PendingCells = _heights.Length;
+    }
+
+    /// <summary>
+    /// Marks currently measured cells overlapping the horizontal bounds [<paramref name="min"/>, <paramref name="max"/>]
+    /// for re-measurement while keeping their previous heights until replaced (preventing one-frame wet/dry flashes).
+    /// </summary>
+    public void InvalidateBounds(Vector3 min, Vector3 max)
+    {
+        var (minCellX, minCellZ) = RainOcclusionLayout.CellOf(MathF.Min(min.X, max.X), MathF.Min(min.Z, max.Z));
+        var (maxCellX, maxCellZ) = RainOcclusionLayout.CellOf(MathF.Max(min.X, max.X), MathF.Max(min.Z, max.Z));
+        var spanX = Math.Min((long)maxCellX - minCellX + 1, Resolution);
+        var spanZ = Math.Min((long)maxCellZ - minCellZ + 1, Resolution);
+        var invalidated = false;
+        for (var dz = 0L; dz < spanZ; dz++)
+        {
+            var cz = minCellZ + (int)dz;
+            for (var dx = 0L; dx < spanX; dx++)
+            {
+                var cx = minCellX + (int)dx;
+                var index = RainOcclusionLayout.IndexOf(cx, cz, Resolution);
+                if (_measured[index] && _cellX[index] == cx && _cellZ[index] == cz)
+                {
+                    _measured[index] = false;
+                    invalidated = true;
+                }
+            }
+        }
+        if (invalidated)
+            _completeOrigin = null;
+    }
+
     /// <summary>
     /// Measures up to <paramref name="rayBudget"/> cells of the window around <paramref name="center"/> that do not hold their
     /// world cell yet, then spends up to <paramref name="refreshBudget"/> rays measuring cells again, in turn, so the map
@@ -41,12 +100,20 @@ public sealed class RainOcclusionGrid
     {
         ArgumentNullException.ThrowIfNull(physics);
         Center = center;
-        var (originX, originZ) = RainOcclusionLayout.WindowOrigin(center);
+        var resolution = Resolution;
+        var (originX, originZ) = RainOcclusionLayout.WindowOrigin(center, resolution);
         var rays = 0;
         var pending = 0;
-        const int resolution = RainOcclusionLayout.Resolution;
+        if (_completeOrigin.HasValue && MathF.Abs(center.Y - _completeCenterY) > 64f)
+        {
+            // Keep existing heights to avoid a one-frame flash, but re-measure from the new ray origin altitude.
+            Array.Clear(_measured);
+            _completeOrigin = null;
+        }
+        // Skip the concentric ring walk when the same window was already completed at a compatible elevation.
+        var complete = _completeOrigin == (originX, originZ);
         // Nearest first: rings of cells outward from the middle of the window, so the ground around the camera fills first.
-        for (var ring = 0; ring < resolution / 2; ring++)
+        for (var ring = 0; ring < resolution / 2 && !complete; ring++)
         {
             var low = resolution / 2 - 1 - ring;
             var high = resolution / 2 + ring;
@@ -57,7 +124,7 @@ public sealed class RainOcclusionGrid
                 {
                     var cellX = originX + x;
                     var cellZ = originZ + z;
-                    var index = RainOcclusionLayout.IndexOf(cellX, cellZ);
+                    var index = RainOcclusionLayout.IndexOf(cellX, cellZ, resolution);
                     if (_measured[index] && _cellX[index] == cellX && _cellZ[index] == cellZ)
                         continue;
                     if (rays >= rayBudget)
@@ -71,11 +138,22 @@ public sealed class RainOcclusionGrid
             }
         }
         PendingCells = pending;
+        if (pending == 0)
+        {
+            if (_completeOrigin != (originX, originZ))
+                _completeCenterY = center.Y;
+            _completeOrigin = (originX, originZ);
+        }
+        else
+        {
+            _completeOrigin = null;
+        }
 
+        var cellCount = _heights.Length;
         for (var i = 0; i < refreshBudget && pending == 0; i++)
         {
             var index = _refreshCursor;
-            _refreshCursor = (_refreshCursor + 1) % RainOcclusionLayout.CellCount;
+            _refreshCursor = (_refreshCursor + 1) % cellCount;
             Measure(physics, index, _cellX[index], _cellZ[index], center.Y);
             rays++;
         }
@@ -117,9 +195,13 @@ public sealed partial class SurfaceWetnessSubsystem : GameSubsystem, IRenderSubs
     private const int RayBudget = 512;
     private const int RefreshBudget = 16;
 
-    private readonly RainOcclusionGrid _grid = new();
+    private readonly RainOcclusionGrid _grid;
     private (int X, int Z) _sentOrigin = (int.MinValue, int.MinValue);
     private IViewportRenderer? _sentRenderer;
+
+    public SurfaceWetnessSubsystem() : this(RainOcclusionLayout.HighResolution) { }
+
+    public SurfaceWetnessSubsystem(int resolution) => _grid = new RainOcclusionGrid(resolution);
 
     public override int ExecutionOrder => 206;
 
@@ -147,7 +229,7 @@ public sealed partial class SurfaceWetnessSubsystem : GameSubsystem, IRenderSubs
         if ((environmentSource.Physics ?? _queries) is not { } physics)
             return;
         // The renderer reads the window from the centre, so a window that moved onto cells measured before is sent too.
-        var origin = RainOcclusionLayout.WindowOrigin(context.CameraEye);
+        var origin = RainOcclusionLayout.WindowOrigin(context.CameraEye, _grid.Resolution);
         if (_grid.Update(physics, context.CameraEye, RayBudget, RefreshBudget) > 0 || origin != _sentOrigin ||
             !ReferenceEquals(context.Renderer, _sentRenderer))
         {
@@ -161,10 +243,13 @@ public sealed partial class SurfaceWetnessSubsystem : GameSubsystem, IRenderSubs
 /// <summary>Builder extensions for adding <see cref="SurfaceWetnessSubsystem"/>.</summary>
 public static class SurfaceWetnessHostBuilderExtensions
 {
-    public static GameHostBuilder AddSurfaceWetness(this GameHostBuilder builder, IRainEnvironmentSource environmentSource)
+    public static GameHostBuilder AddSurfaceWetness(this GameHostBuilder builder, IRainEnvironmentSource environmentSource) =>
+        AddSurfaceWetness(builder, environmentSource, RainOcclusionLayout.HighResolution);
+
+    public static GameHostBuilder AddSurfaceWetness(this GameHostBuilder builder, IRainEnvironmentSource environmentSource, int resolution)
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentNullException.ThrowIfNull(environmentSource);
-        return builder.TryUseDefaultService(environmentSource).TryAddSubsystem(new SurfaceWetnessSubsystem());
+        return builder.TryUseDefaultService(environmentSource).TryAddSubsystem(new SurfaceWetnessSubsystem(resolution));
     }
 }

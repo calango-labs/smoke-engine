@@ -186,6 +186,7 @@ public sealed class RenderSettingsTests
         Assert.False(renderer.HasWaterRippleAllocation);
         Assert.False(renderer.HasRainOcclusionAllocation);
         Assert.False(renderer.HasDeformationLatticeAllocation);
+        Assert.False(renderer.HasFsrUpscaleAllocation);
 
         renderer.SetWaterRipples([], Vector2.Zero);
         renderer.SetRainOcclusion([], Vector3.Zero);
@@ -193,6 +194,7 @@ public sealed class RenderSettingsTests
         Assert.False(renderer.HasWaterRippleAllocation);
         Assert.False(renderer.HasRainOcclusionAllocation);
         Assert.False(renderer.HasDeformationLatticeAllocation);
+        Assert.False(renderer.HasFsrUpscaleAllocation);
 
         renderer.SetWaterRipples(new uint[WaterRippleLayout.CellCount], Vector2.Zero);
         Assert.True(renderer.HasWaterRippleAllocation);

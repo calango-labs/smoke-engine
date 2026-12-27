@@ -67,6 +67,7 @@ $shaders = @(
     @("$viewport/viewport.vert", "$viewport/viewport.shadow.mask.skinned.vert.spv", @('-DSHADOW_PASS', '-DSHADOW_MASK', '-DGPU_SKINNING')),
     @("$viewport/viewport.shadow.mask.frag", "$viewport/viewport.shadow.mask.frag.spv", @()),
     @("$viewport/fullscreen.vert", "$viewport/fullscreen.vert.spv", @()),
+    @("$viewport/fsr_easu.comp", "$viewport/fsr_easu.comp.spv", @()),
     @("$viewport/post.frag", "$viewport/post.frag.spv", @()),
     @("$viewport/ssao.comp", "$viewport/ssao.comp.spv", @()),
     @("$viewport/clouds_depth.comp", "$viewport/clouds_depth.comp.spv", @()),

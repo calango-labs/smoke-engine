@@ -321,4 +321,137 @@ public sealed class NavMeshWorldTests
         for (var i = 0; i < restoredCount; i++)
             Assert.True(waypoints[i].X < 2.0f, $"Restored loaded path should return to Doorway A, got X={waypoints[i].X}.");
     }
+
+    /// <summary>A strip of floor along X with pillars and a raised goal platform that no route reaches.</summary>
+    private static NavMeshQuery BuildStripWithUnreachableGoal(float length)
+    {
+        var geometry = new NavMeshGeometryBuilder();
+        geometry.AddBox(new Vector3(length * 0.5f, -0.5f, 0f), new Vector3(length, 1f, 24f), Quaternion.Identity);
+        for (var x = 8f; x < length; x += 8f)
+            geometry.AddBox(new Vector3(x, 1.5f, 0f), new Vector3(2f, 3f, 2f), Quaternion.Identity);
+        geometry.AddBox(new Vector3(20f, 9.5f, 0f), new Vector3(6f, 1f, 6f), Quaternion.Identity);
+        return NavMeshWorld.BuildTiled(geometry, NavMeshBuildSettings.HumanoidDefault).CreateQuery();
+    }
+
+    [Fact]
+    public void UnreachableGoalCostDoesNotGrowWithTheLoadedWorld()
+    {
+        Span<Vector3> waypoints = stackalloc Vector3[16];
+        var start = new Vector3(4f, 0f, 6f);
+        var goal = new Vector3(20f, 10f, 0f);
+
+        var near = BuildStripWithUnreachableGoal(120f);
+        Assert.True(near.FindPath(start, goal, waypoints, DefaultHalfExtents, out var nearPartial) > 0);
+        var far = BuildStripWithUnreachableGoal(360f);
+        Assert.True(far.FindPath(start, goal, waypoints, DefaultHalfExtents, out var farPartial) > 0);
+
+        Assert.True(nearPartial && farPartial, "The platform must stay out of reach.");
+        Assert.True(near.LastVisitedNodes > 0);
+        Assert.Equal(near.LastVisitedNodes, far.LastVisitedNodes);
+    }
+
+    [Fact]
+    public void ReachableGoalBehindALongWallKeepsItsFullDetour()
+    {
+        var geometry = new NavMeshGeometryBuilder();
+        geometry.AddBox(new Vector3(0f, -0.5f, 0f), new Vector3(100f, 1f, 24f), Quaternion.Identity);
+        // The only opening is 40 m away from both ends of the route.
+        geometry.AddBox(new Vector3(-6f, 1.4f, 0f), new Vector3(92f, 2.8f, 0.6f), Quaternion.Identity);
+        var query = NavMeshWorld.BuildTiled(geometry, NavMeshBuildSettings.HumanoidDefault).CreateQuery();
+        Span<Vector3> waypoints = stackalloc Vector3[32];
+
+        var count = query.FindPath(new Vector3(0f, 0f, -4f), new Vector3(0f, 0f, 4f), waypoints, DefaultHalfExtents, out var isPartial);
+
+        Assert.False(isPartial, "A detour within the search box must still reach the goal.");
+        Assert.True(count >= 3, $"Expected a route around the wall, got {count} waypoints.");
+        Assert.True(waypoints[1].X > 38f, "The route must go through the far opening.");
+    }
+
+    [Fact]
+    public void SoloNavMeshUnreachableGoalIsBoundedByMaxSearchNodes()
+    {
+        var geometry = new NavMeshGeometryBuilder();
+        geometry.AddBox(new Vector3(0f, -0.5f, 0f), new Vector3(80f, 1f, 80f), Quaternion.Identity);
+        for (var x = -32f; x <= 32f; x += 8f)
+        {
+            for (var z = -32f; z <= 32f; z += 8f)
+                geometry.AddBox(new Vector3(x, 1.5f, z), new Vector3(2f, 3f, 2f), Quaternion.Identity);
+        }
+        geometry.AddBox(new Vector3(12f, 9.5f, 12f), new Vector3(6f, 1f, 6f), Quaternion.Identity);
+
+        var world = NavMeshWorld.BuildSolo(geometry, NavMeshBuildSettings.HumanoidDefault);
+        var query = world.CreateQuery();
+        Span<Vector3> waypoints = stackalloc Vector3[32];
+        var start = new Vector3(-28f, 0f, -28f);
+        var goal = new Vector3(12f, 10f, 12f);
+
+        query.MaxSearchNodes = 512;
+        Assert.True(query.FindPath(start, goal, waypoints, DefaultHalfExtents, out var widePartial) > 0);
+        var wideNodes = query.LastVisitedNodes;
+
+        query.MaxSearchNodes = 32;
+        Assert.True(query.FindPath(start, goal, waypoints, DefaultHalfExtents, out var tightPartial) > 0);
+        var tightNodes = query.LastVisitedNodes;
+
+        Assert.True(widePartial && tightPartial, "The raised goal must remain unreachable.");
+        Assert.True(wideNodes > tightNodes, $"Expected tight iteration budget ({tightNodes}) to visit fewer nodes than wide budget ({wideNodes}).");
+    }
+
+    [Fact]
+    public void CustomDetourMarginUnlocksLongDetourAndClearsBoundsAfterward()
+    {
+        var geometry = new NavMeshGeometryBuilder();
+        geometry.AddBox(new Vector3(0f, -0.5f, 0f), new Vector3(160f, 1f, 24f), Quaternion.Identity);
+        // The only opening is around X = 65 m (outside the default 48 m detour margin).
+        geometry.AddBox(new Vector3(-10f, 1.4f, 0f), new Vector3(140f, 2.8f, 0.6f), Quaternion.Identity);
+        var query = NavMeshWorld.BuildTiled(geometry, NavMeshBuildSettings.HumanoidDefault).CreateQuery();
+        Span<Vector3> waypoints = stackalloc Vector3[32];
+
+        query.FindPath(new Vector3(0f, 0f, -4f), new Vector3(0f, 0f, 4f), waypoints, DefaultHalfExtents, out var defaultPartial);
+        Assert.True(defaultPartial, "Default 48 m margin should stop before the 65 m opening.");
+
+        // Bounds from the previous query must not leak into subsequent queries far outside that box.
+        Assert.True(query.TryFindNearestPoint(new Vector3(70f, 0f, 4f), DefaultHalfExtents, out _));
+        Assert.False(query.TryRaycast(new Vector3(68f, 0f, -4f), new Vector3(68f, 0f, 4f), DefaultHalfExtents, out _, out _));
+
+        query.DetourMarginMeters = 80f;
+        var count = query.FindPath(new Vector3(0f, 0f, -4f), new Vector3(0f, 0f, 4f), waypoints, DefaultHalfExtents, out var widePartial);
+        Assert.False(widePartial, "Expanded 80 m detour margin should reach the goal through the 65 m opening.");
+        Assert.True(count >= 3);
+        Assert.True(waypoints[1].X > 58f);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => query.DetourMarginMeters = -1f);
+        Assert.Throws<ArgumentOutOfRangeException>(() => query.DetourMarginMeters = float.NaN);
+        Assert.Throws<ArgumentOutOfRangeException>(() => query.MaxSearchNodes = -1);
+    }
+
+    [Fact]
+    public void PrewarmedBoundedAndExhaustedSearchesAllocateZeroBytes()
+    {
+        var query = BuildStripWithUnreachableGoal(240f);
+        query.Prewarm();
+        Span<Vector3> waypoints = stackalloc Vector3[16];
+        var start = new Vector3(4f, 0f, 6f);
+        var goal = new Vector3(20f, 10f, 0f);
+
+        // Warm once for both spatial-bounded and iteration-budget-exhausted paths.
+        query.MaxSearchNodes = 2048;
+        query.FindPath(start, goal, waypoints, DefaultHalfExtents, out _);
+        query.MaxSearchNodes = 16;
+        query.FindPath(start, goal, waypoints, DefaultHalfExtents, out _);
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 64; i++)
+        {
+            query.MaxSearchNodes = 2048;
+            query.FindPath(start, goal, waypoints, DefaultHalfExtents, out var spatialPartial);
+            Assert.True(spatialPartial);
+
+            query.MaxSearchNodes = 16;
+            query.FindPath(start, goal, waypoints, DefaultHalfExtents, out var budgetPartial);
+            Assert.True(budgetPartial);
+        }
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.True(allocated == 0, $"Expected 0 allocated bytes across bounded/exhausted searches, measured {allocated}.");
+    }
 }

@@ -712,12 +712,14 @@ void main() {
     vec3 coverPoint = trueWorldPos + geomNormal * 0.35;
 #ifndef SMOKE_LEAN_OPAQUE
     if (shadow.surfaceWetness.x > 0.0 && shaderPreset != 3 && shaderPreset != 5) {
-        float exposure = rainExposure(coverPoint);
+        float exposure = rainExposure(coverPoint, geomNormal.y);
         // Floors catch the most rain, walls less, and the undersides of things almost none.
         float facing = clamp(geomNormal.y * 0.5 + 0.6, 0.0, 1.0);
         float wetness = shadow.surfaceWetness.x * exposure * facing;
-        // Water fills the pores of a surface: it darkens and turns glossy. Metal has no pores and only turns glossy.
-        baseColor *= mix(1.0, 0.55, wetness * (1.0 - metallic));
+        // Lagarde (Water drop 3b) roughness-derived porosity: porous surfaces darken and saturate, smooth/metallic ones keep albedo.
+        float porosity = clamp((roughness - 0.2) / 0.5, 0.0, 1.0) * (1.0 - metallic);
+        vec3 wetAlbedo = mix(baseColor * 0.55, baseColor * baseColor * 0.85, 0.35);
+        baseColor = mix(baseColor, wetAlbedo, wetness * porosity);
         // Wet grass and soil stay matte: a film of water over them made distant fields mirror the horizon.
         roughness = mix(roughness, splat ? max(roughness * 0.75, 0.6) : roughness * 0.45, wetness);
         // Standing water on flat open ground, in patches that spread as the puddles grow: a dark, smooth mirror over the
@@ -734,7 +736,8 @@ void main() {
             baseColor *= mix(1.0, 0.75, rim) * mix(1.0, 0.6, puddle);
             roughness = mix(roughness, 0.06, puddle);
             metallic *= 1.0 - puddle;
-            normal = normalize(mix(normal, geomNormal + vec3(rainRipples(trueWorldPos.xz, elapsedTime), 0.0).xzy, puddle));
+            float rippleFade = 1.0 - smoothstep(14.0, 32.0, splatViewMeters);
+            normal = normalize(mix(normal, geomNormal + vec3(rainRipples(trueWorldPos.xz, elapsedTime) * rippleFade, 0.0).xzy, puddle));
         }
     }
 #endif
@@ -758,7 +761,7 @@ void main() {
             ambientIrradiance += lightColor * (0.045 * sunElevation) * sunSide * sunSide * smoothstep(-0.2, 0.6, normal.y);
         }
         // Under a roof the sky reaches only through the openings: interiors fall dim, and their floors stop mirroring the sky.
-        float sky = skyVisibility(coverPoint);
+        float sky = skyVisibility(coverPoint, geomNormal.y);
         ambientIrradiance *= sky;
         float nDotV = clamp(dot(normal, viewDirection), 1e-4, 1.0);
         if (!specularEnabled) {

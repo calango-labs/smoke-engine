@@ -20,6 +20,9 @@ public readonly record struct ViewportSurfaceWetness(float Wetness, float Puddle
 public static class RainOcclusionLayout
 {
     public const int Resolution = 128;
+    public const int HighResolution = 256;
+    public const int MinResolution = 16;
+    public const int MaxResolution = 1024;
     public const float CellSize = 0.5f;
     public const int CellCount = Resolution * Resolution;
 
@@ -29,18 +32,39 @@ public static class RainOcclusionLayout
     /// <summary>A cell not measured yet: everything in it counts as covered, so nothing wets before it is known.</summary>
     public const float Unknown = 1e30f;
 
+    /// <summary>Returns whether <paramref name="resolution"/> is a supported power-of-two grid size.</summary>
+    public static bool IsValidResolution(int resolution) =>
+        resolution >= MinResolution && resolution <= MaxResolution && BitOperations.IsPow2(resolution);
+
+    /// <summary>Returns the power-of-two resolution corresponding to <paramref name="cellCount"/>, or 0 if invalid.</summary>
+    public static int ResolutionForCellCount(int cellCount)
+    {
+        if (cellCount <= 0)
+            return 0;
+        var resolution = (int)Math.Round(Math.Sqrt(cellCount));
+        return resolution * resolution == cellCount && IsValidResolution(resolution) ? resolution : 0;
+    }
+
     /// <summary>The world cell that contains a horizontal position.</summary>
     public static (int X, int Z) CellOf(float x, float z) =>
         ((int)MathF.Floor(x / CellSize), (int)MathF.Floor(z / CellSize));
 
-    /// <summary>The index in the map of a world cell.</summary>
+    /// <summary>The index in the default-resolution map of a world cell.</summary>
     public static int IndexOf(int cellX, int cellZ) =>
-        (cellZ & (Resolution - 1)) * Resolution + (cellX & (Resolution - 1));
+        IndexOf(cellX, cellZ, Resolution);
 
-    /// <summary>The world cell at the low corner of the window centred on a position.</summary>
-    public static (int X, int Z) WindowOrigin(Vector3 center)
+    /// <summary>The index in a map of <paramref name="resolution"/> cells per side of a world cell.</summary>
+    public static int IndexOf(int cellX, int cellZ, int resolution) =>
+        (cellZ & (resolution - 1)) * resolution + (cellX & (resolution - 1));
+
+    /// <summary>The world cell at the low corner of the default-resolution window centred on a position.</summary>
+    public static (int X, int Z) WindowOrigin(Vector3 center) =>
+        WindowOrigin(center, Resolution);
+
+    /// <summary>The world cell at the low corner of a window of <paramref name="resolution"/> cells per side centred on a position.</summary>
+    public static (int X, int Z) WindowOrigin(Vector3 center, int resolution)
     {
         var (x, z) = CellOf(center.X, center.Z);
-        return (x - Resolution / 2, z - Resolution / 2);
+        return (x - resolution / 2, z - resolution / 2);
     }
 }
