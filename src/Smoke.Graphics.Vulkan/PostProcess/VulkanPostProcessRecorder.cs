@@ -101,7 +101,8 @@ internal static unsafe class VulkanPostProcessRecorder
         bool AutoExposureEnabled,
         bool ColorGradingLut3DEnabled,
         ToneMapper ToneMapper,
-        float MotionBlurShutter);
+        float MotionBlurShutter,
+        Image FsrEasuImage = default);
 
     public static void Record(
         IVulkanPassHost host,
@@ -173,10 +174,16 @@ internal static unsafe class VulkanPostProcessRecorder
             }
         }
 
+        var isUpscaling = extent.Width < outputExtent.Width || extent.Height < outputExtent.Height;
+        var effectiveSharpness = ResolveSharpness(ctx.UpscalerMode, ctx.UpscalerSharpness, isUpscaling || ctx.Taa.Active, postEnabled, extent, outputExtent);
+        var runFsrEasu = postEnabled && isUpscaling && ctx.UpscalerMode == ViewportUpscalerMode.Fsr1 &&
+            effectiveSharpness > 0f && ctx.FsrEasuImage.Handle != 0;
+
         var bloomMipCount = bloomPyramid.MipCount;
         var taaOut = computePost.RecordOffscreenPasses(
             cmd, extent, maxExtent, halfExtent, maxHalfExtent, in ctx,
-            ssaoTargets, bloomPyramid, taaTargets, sceneDepthImage, hdrColorImage);
+            ssaoTargets, bloomPyramid, taaTargets, sceneDepthImage, hdrColorImage,
+            runFsrEasu, ctx.FsrEasuImage, outputExtent, out var fsrEasuActive);
 
         // The composite upsamples the scene to the swapchain; overlays and UI draw at the swapchain size.
         VulkanDynamicRendering.TransitionImageLayout2(
@@ -192,16 +199,17 @@ internal static unsafe class VulkanPostProcessRecorder
         vk.CmdSetViewport(cmd, 0, 1, &fullViewport);
         vk.CmdSetScissor(cmd, 0, 1, &fullScissor);
         vk.CmdBindPipeline(cmd, PipelineBindPoint.Graphics, pipelines.Post);
-        var postSet = taaOut >= 0 ? descriptors.GetPostTaaSet(taaOut) : descriptors.PostSet;
+        var postSet = fsrEasuActive
+            ? descriptors.PostFsrSet
+            : (taaOut >= 0 ? descriptors.GetPostTaaSet(taaOut) : descriptors.PostSet);
         vk.CmdBindDescriptorSets(cmd, PipelineBindPoint.Graphics, layouts.PostPipelineLayout, 0, 1, &postSet, 0, null);
-        var isUpscaling = extent.Width < outputExtent.Width || extent.Height < outputExtent.Height;
-        var effectiveSharpness = ResolveSharpness(ctx.UpscalerMode, ctx.UpscalerSharpness, isUpscaling || taaOut >= 0, postEnabled, extent, outputExtent);
         var upscalerFlags = (int)ctx.UpscalerMode
             | (isUpscaling ? 4 : 0)
             | (ctx.AutoExposureEnabled ? 8 : 0)
             | (ctx.ColorGradingLut3DEnabled ? 16 : 0)
             | (ctx.ToneMapper == ToneMapper.Hable ? 32 : 0)
-            | (ctx.ToneMapper == ToneMapper.Filmic ? 64 : 0);
+            | (ctx.ToneMapper == ToneMapper.Filmic ? 64 : 0)
+            | (fsrEasuActive ? 128 : 0);
         var postConst = new PostConstants
         {
             ExposureTone = new Vector4(exposure, splitTone, vignette, dangerPulse),

@@ -600,8 +600,8 @@ public interface IRenderSettings
     /// <summary>How wet exposed surfaces are; see <see cref="ViewportSurfaceWetness"/>.</summary>
     ViewportSurfaceWetness SurfaceWetness { get => default; set { } }
     /// <summary>
-    /// Sets the rain occlusion map, <see cref="RainOcclusionLayout.CellCount"/> heights laid out as <see cref="RainOcclusionLayout"/>
-    /// describes, around the given centre. An empty span clears it, and every surface then counts as exposed.
+    /// Sets a square height map around the given centre using <see cref="RainOcclusionLayout"/>.
+    /// Each side must satisfy <see cref="RainOcclusionLayout.IsValidResolution"/>. An empty span clears the map.
     /// </summary>
     void SetRainOcclusion(ReadOnlySpan<float> heights, Vector3 center) { }
     /// <summary>

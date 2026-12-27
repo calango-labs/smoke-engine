@@ -7,6 +7,7 @@ namespace Smoke.Graphics.Vulkan;
 public sealed partial class VulkanViewportRenderer
 {
     private float[]? _rainOcclusion;
+    private int _rainOcclusionResolution;
     private readonly int[] _rainOcclusionSlotVersions = new int[MaxFramesInFlight];
     private int _rainOcclusionVersion;
     private bool _hasRainOcclusion;
@@ -37,9 +38,14 @@ public sealed partial class VulkanViewportRenderer
             _hasRainOcclusion = false;
             return;
         }
-        ArgumentOutOfRangeException.ThrowIfNotEqual(heights.Length, RainOcclusionLayout.CellCount, nameof(heights));
-        _rainOcclusion ??= new float[RainOcclusionLayout.CellCount];
+        var resolution = RainOcclusionLayout.ResolutionForCellCount(heights.Length);
+        if (resolution == 0)
+            throw new ArgumentOutOfRangeException(nameof(heights), heights.Length,
+                "Rain occlusion height map length must be the square of a power-of-two resolution between 16 and 1024.");
+        if (_rainOcclusion is null || _rainOcclusion.Length != heights.Length)
+            _rainOcclusion = new float[heights.Length];
         heights.CopyTo(_rainOcclusion);
+        _rainOcclusionResolution = resolution;
         _rainOcclusionCenter = center;
         _hasRainOcclusion = true;
         _rainOcclusionVersion++;
@@ -75,9 +81,11 @@ public sealed partial class VulkanViewportRenderer
         if (!_hasRainOcclusion && !wetness.IsActive)
             return;
         var slot = _frameIndex;
+        var resolution = _rainOcclusionResolution;
         if (_hasRainOcclusion && _rainOcclusion is { } occlusion && _rainOcclusionSlotVersions[slot] != _rainOcclusionVersion)
         {
-            var dst = _rainOcclusionRing.AcquireMappedSpan(slot, RainOcclusionLayout.CellCount, out var grew);
+            var cellCount = resolution * resolution;
+            var dst = _rainOcclusionRing.AcquireMappedSpan(slot, cellCount, out var grew);
             if (grew)
                 _shadowDescriptors.UpdateStorageBuffer(slot, 11, _rainOcclusionRing.GetBuffer(slot).Handle, _rainOcclusionRing.GetByteLength(slot));
             occlusion.AsSpan().CopyTo(dst);
@@ -86,8 +94,15 @@ public sealed partial class VulkanViewportRenderer
         uniforms.SurfaceWetness = new Vector4(wetness.Wetness, wetness.Puddles,
             _hasRainOcclusion ? RainOcclusionLayout.CellSize : 0f, _coveredSkyLight);
         // Outside the window the map holds other cells, so the shader leaves those surfaces exposed.
-        var (originX, originZ) = RainOcclusionLayout.WindowOrigin(_rainOcclusionCenter);
-        uniforms.RainOcclusion = new Vector4(originX * RainOcclusionLayout.CellSize, originZ * RainOcclusionLayout.CellSize,
-            RainOcclusionLayout.Resolution * RainOcclusionLayout.CellSize, Math.Clamp(wetness.Rain, 0f, 1f));
+        if (_hasRainOcclusion && resolution > 0)
+        {
+            var (originX, originZ) = RainOcclusionLayout.WindowOrigin(_rainOcclusionCenter, resolution);
+            uniforms.RainOcclusion = new Vector4(originX * RainOcclusionLayout.CellSize, originZ * RainOcclusionLayout.CellSize,
+                resolution * RainOcclusionLayout.CellSize, Math.Clamp(wetness.Rain, 0f, 1f));
+        }
+        else
+        {
+            uniforms.RainOcclusion = new Vector4(0f, 0f, 0f, Math.Clamp(wetness.Rain, 0f, 1f));
+        }
     }
 }

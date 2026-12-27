@@ -286,7 +286,8 @@ void main() {
     float rotAngle = PI * field.midColor.w;
     float cosA = cos(rotAngle);
     float sinA = sin(rotAngle);
-    vec3 edgeRight = normalize(bladeRight - spineDir * dot(bladeRight, spineDir));
+    vec3 rawEdge = bladeRight - spineDir * dot(bladeRight, spineDir);
+    vec3 edgeRight = dot(rawEdge, rawEdge) > 1e-6 ? normalize(rawEdge) : bladeRight;
     vRotNormalL = normalize(bladeNormal * cosA - edgeRight * sinA);
     vRotNormalR = normalize(bladeNormal * cosA + edgeRight * sinA);
     vGroundNormal = ground;

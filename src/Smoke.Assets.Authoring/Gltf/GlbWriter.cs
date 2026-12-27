@@ -222,6 +222,25 @@ public static class GlbWriter
             writer.WriteString("generator", "Smoke.Engine.GlbWriter");
             writer.WriteEndObject();
 
+            var usesUnlit = false;
+            var usesEmissiveStrength = false;
+            foreach (var material in materials)
+            {
+                if (material.ShaderPreset == MaterialShaderPreset.UnlitEmissive)
+                    usesUnlit = true;
+                if (MathF.Max(material.EmissiveRed, MathF.Max(material.EmissiveGreen, material.EmissiveBlue)) > 1f)
+                    usesEmissiveStrength = true;
+            }
+            if (usesUnlit || usesEmissiveStrength)
+            {
+                writer.WriteStartArray("extensionsUsed");
+                if (usesUnlit)
+                    writer.WriteStringValue("KHR_materials_unlit");
+                if (usesEmissiveStrength)
+                    writer.WriteStringValue("KHR_materials_emissive_strength");
+                writer.WriteEndArray();
+            }
+
             // scene & scenes
             writer.WriteNumber("scene", 0);
             writer.WriteStartArray("scenes");
@@ -361,13 +380,33 @@ public static class GlbWriter
                     writer.WriteEndObject();
                 }
 
+                var maxEmissive = MathF.Max(mat.EmissiveRed, MathF.Max(mat.EmissiveGreen, mat.EmissiveBlue));
+                var hasEmissiveStrength = maxEmissive > 1f;
                 if (mat.EmissiveRed > 0f || mat.EmissiveGreen > 0f || mat.EmissiveBlue > 0f)
                 {
+                    var invMax = hasEmissiveStrength ? 1f / maxEmissive : 1f;
                     writer.WriteStartArray("emissiveFactor");
-                    writer.WriteNumberValue(mat.EmissiveRed);
-                    writer.WriteNumberValue(mat.EmissiveGreen);
-                    writer.WriteNumberValue(mat.EmissiveBlue);
+                    writer.WriteNumberValue(Math.Clamp(mat.EmissiveRed * invMax, 0f, 1f));
+                    writer.WriteNumberValue(Math.Clamp(mat.EmissiveGreen * invMax, 0f, 1f));
+                    writer.WriteNumberValue(Math.Clamp(mat.EmissiveBlue * invMax, 0f, 1f));
                     writer.WriteEndArray();
+                }
+
+                if (mat.ShaderPreset == MaterialShaderPreset.UnlitEmissive || hasEmissiveStrength)
+                {
+                    writer.WriteStartObject("extensions");
+                    if (mat.ShaderPreset == MaterialShaderPreset.UnlitEmissive)
+                    {
+                        writer.WriteStartObject("KHR_materials_unlit");
+                        writer.WriteEndObject();
+                    }
+                    if (hasEmissiveStrength)
+                    {
+                        writer.WriteStartObject("KHR_materials_emissive_strength");
+                        writer.WriteNumber("emissiveStrength", maxEmissive);
+                        writer.WriteEndObject();
+                    }
+                    writer.WriteEndObject();
                 }
 
                 if (mat.AlphaMode == MaterialAlphaMode.Mask)

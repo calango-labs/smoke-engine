@@ -45,8 +45,12 @@ public static partial class GlbMeshImporter
         if (root.TryGetProperty("extensionsRequired", out _))
         {
             var extensions = RequiredArray(root, "extensionsRequired");
-            if (extensions.GetArrayLength() > 0)
-                throw new NotSupportedException($"Required glTF extension '{extensions[0]}' is unsupported in the preview.");
+            foreach (var extension in extensions.EnumerateArray())
+            {
+                var extensionName = extension.ValueKind == JsonValueKind.String ? extension.GetString() : null;
+                if (extensionName is not ("KHR_materials_unlit" or "KHR_materials_emissive_strength"))
+                    throw new NotSupportedException($"Required glTF extension '{extension}' is unsupported in the preview.");
+            }
         }
         var buffer = ReadEmbeddedBuffer(root, binaryChunk);
 
@@ -564,15 +568,37 @@ public static partial class GlbMeshImporter
         if (element.TryGetProperty("emissiveTexture", out var emissiveInfo))
             emissiveTexture = textureReader.ReadTexture(emissiveInfo, TextureColorSpace.Srgb, "Emissive");
         var hasExtras = element.TryGetProperty("extras", out var extras) && extras.ValueKind == JsonValueKind.Object;
-        var shaderPreset = hasExtras && extras.TryGetProperty("smokeShader", out var shader) && shader.ValueKind == JsonValueKind.String
-            ? shader.GetString() switch
+        var hasSmokeShader = false;
+        var shaderPreset = MaterialShaderPreset.StandardPbr;
+        if (hasExtras && extras.TryGetProperty("smokeShader", out var shader) && shader.ValueKind == JsonValueKind.String)
+        {
+            hasSmokeShader = true;
+            shaderPreset = shader.GetString() switch
             {
                 "water" => MaterialShaderPreset.Water,
                 "foliageWind" => MaterialShaderPreset.FoliageWind,
                 "unlit" => MaterialShaderPreset.UnlitEmissive,
                 _ => MaterialShaderPreset.StandardPbr
+            };
+        }
+        if (element.TryGetProperty("extensions", out var matExtensions) && matExtensions.ValueKind == JsonValueKind.Object)
+        {
+            if (!hasSmokeShader && matExtensions.TryGetProperty("KHR_materials_unlit", out var unlitExt) && unlitExt.ValueKind == JsonValueKind.Object)
+                shaderPreset = MaterialShaderPreset.UnlitEmissive;
+            if (matExtensions.TryGetProperty("KHR_materials_emissive_strength", out var emStrExt) && emStrExt.ValueKind == JsonValueKind.Object)
+            {
+                var emissiveStrength = 1f;
+                if (emStrExt.TryGetProperty("emissiveStrength", out var strengthProp))
+                {
+                    emissiveStrength = ReadFiniteFloat(strengthProp);
+                    if (emissiveStrength < 0f)
+                        throw new InvalidDataException("'KHR_materials_emissive_strength.emissiveStrength' must be non-negative.");
+                }
+                emissiveRed *= emissiveStrength;
+                emissiveGreen *= emissiveStrength;
+                emissiveBlue *= emissiveStrength;
             }
-            : MaterialShaderPreset.StandardPbr;
+        }
         var foliageCard = hasExtras && extras.TryGetProperty("smokeFoliageCard", out var foliage) && foliage.ValueKind == JsonValueKind.True;
         FoliagePalette? foliagePalette = null;
         if (hasExtras && extras.TryGetProperty("smokeFoliagePalette", out var palette))

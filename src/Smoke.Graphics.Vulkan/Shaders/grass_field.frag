@@ -69,6 +69,9 @@ layout(std140, set = 1, binding = 1) uniform SceneUniforms {
     vec4 rainWeather;
     vec4 rainCellMeta;
     vec4 rainCells[12];
+    vec4 cloudShadowMap;
+    vec4 surfaceWetness;
+    vec4 rainOcclusion;
 } shadow;
 
 struct GpuPointLight {
@@ -240,6 +243,12 @@ void main() {
     }
     // Subtle light/dark wave shimmer following the rolling macro gust front.
     baseColor *= mix(0.90, 1.16, gust * shadow.wind.w + (1.0 - shadow.wind.w) * 0.35);
+    float wetness = clamp(shadow.surfaceWetness.x, 0.0, 1.0);
+    if (wetness > 0.0) {
+        baseColor *= mix(1.0, 0.72, wetness);
+        specularStrength *= mix(1.0, 1.65, wetness);
+        specularPower *= mix(1.0, 1.45, wetness);
+    }
 
     // 2. Per-pixel spherical normal rounding across blade width, converging to hill normal at distance.
     vec3 roundedNormal = normalize(mix(vRotNormalL, vRotNormalR, widthPercent));

@@ -78,6 +78,8 @@ compile "$viewport_dir/viewport.shadow.mask.frag" -o "$viewport_dir/viewport.sha
 validate "$viewport_dir/viewport.shadow.mask.frag.spv"
 compile "$viewport_dir/fullscreen.vert" -o "$viewport_dir/fullscreen.vert.spv"
 validate "$viewport_dir/fullscreen.vert.spv"
+compile "$viewport_dir/fsr_easu.comp" -o "$viewport_dir/fsr_easu.comp.spv"
+validate "$viewport_dir/fsr_easu.comp.spv"
 compile "$viewport_dir/post.frag" -o "$viewport_dir/post.frag.spv"
 validate "$viewport_dir/post.frag.spv"
 compile "$viewport_dir/ssao.comp" -o "$viewport_dir/ssao.comp.spv"

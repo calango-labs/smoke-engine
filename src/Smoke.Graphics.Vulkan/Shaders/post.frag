@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "fsr-common.glsl"
 
 layout(location = 0) in vec2 uv;
 layout(location = 0) out vec4 outColor;
@@ -26,24 +28,14 @@ layout(push_constant) uniform PostConstants {
     vec4 grade;
     // rgb: shadow tint, w: effective upscaler sharpness.
     vec4 gradeShadow;
-    // rgb: highlight tint, w: flags (mode | (isUpscaling ? 4 : 0) | (autoExposure ? 8 : 0) | (lut3D ? 16 : 0) | (hable ? 32 : 0) | (filmic ? 64 : 0)).
+    // rgb: highlight tint, w: flags (mode | (isUpscaling ? 4 : 0) | (autoExposure ? 8 : 0) | (lut3D ? 16 : 0) | (hable ? 32 : 0) | (filmic ? 64 : 0) | (easuPrecomputed ? 128 : 0)).
     vec4 gradeHighlight;
     // xy: scene UV scale (renderExtent / maxRenderExtent), zw: half-res UV scale (activeHalf / maxHalf).
     vec4 uvScales;
 } pc;
 
 float luma(vec3 c) {
-    return dot(c, vec3(0.2126, 0.7152, 0.0722));
-}
-
-vec3 compressHdr(vec3 c) {
-    vec3 safe = max(c, vec3(0.0));
-    return safe / (1.0 + luma(safe));
-}
-
-vec3 expandHdr(vec3 c) {
-    vec3 clamped = clamp(c, vec3(0.0), vec3(0.9999));
-    return clamped / max(1.0 - luma(clamped), 1e-4);
+    return fsrLuma(c);
 }
 
 vec2 clampSubRect(vec2 viewportUv, vec2 uvScale, vec2 texelSize) {
@@ -136,12 +128,12 @@ vec3 decodeSrgb(vec3 c) {
     return mix(pow((max(c, vec3(0.04045)) + 0.055) / 1.055, vec3(2.4)), c / 12.92, lessThan(c, vec3(0.04045)));
 }
 
-vec3 applyCas(vec3 cLinear, vec2 viewportUv, vec2 sceneScale, vec2 hdrTexelSize, vec2 activeStep, float sharpness) {
-    vec3 e = compressHdr(texture(hdrColor, clampSubRect(viewportUv + vec2(activeStep.x, 0.0), sceneScale, hdrTexelSize)).rgb);
-    vec3 w = compressHdr(texture(hdrColor, clampSubRect(viewportUv - vec2(activeStep.x, 0.0), sceneScale, hdrTexelSize)).rgb);
-    vec3 n = compressHdr(texture(hdrColor, clampSubRect(viewportUv + vec2(0.0, activeStep.y), sceneScale, hdrTexelSize)).rgb);
-    vec3 s = compressHdr(texture(hdrColor, clampSubRect(viewportUv - vec2(0.0, activeStep.y), sceneScale, hdrTexelSize)).rgb);
-    vec3 c = compressHdr(cLinear);
+vec3 applyCas(vec3 cLinear, vec2 viewportUv, vec2 sceneScale, vec2 hdrTexelSize, vec2 stepX, vec2 stepY, float sharpness) {
+    vec3 e = toPerceptual(texture(hdrColor, clampSubRect(viewportUv + stepX, sceneScale, hdrTexelSize)).rgb);
+    vec3 w = toPerceptual(texture(hdrColor, clampSubRect(viewportUv - stepX, sceneScale, hdrTexelSize)).rgb);
+    vec3 n = toPerceptual(texture(hdrColor, clampSubRect(viewportUv + stepY, sceneScale, hdrTexelSize)).rgb);
+    vec3 s = toPerceptual(texture(hdrColor, clampSubRect(viewportUv - stepY, sceneScale, hdrTexelSize)).rgb);
+    vec3 c = toPerceptual(cLinear);
 
     vec3 mn = min(c, min(min(e, w), min(n, s)));
     vec3 mx = max(c, max(max(e, w), max(n, s)));
@@ -153,141 +145,42 @@ vec3 applyCas(vec3 cLinear, vec2 viewportUv, vec2 sceneScale, vec2 hdrTexelSize,
     float peak = -0.20 * clamp(sharpness, 0.0, 1.0);
     vec3 weight = amp * peak;
     vec3 sharpened = (c + (e + w + n + s) * weight) / max(vec3(1.0) + 4.0 * weight, vec3(1e-4));
-    return expandHdr(clamp(sharpened, mn, mx));
+    return fromPerceptual(clamp(sharpened, mn, mx));
 }
 
-void easuAccumulateDirection(
-    vec2 f,
-    float wQuad,
-    vec3 cL, vec3 cC, vec3 cR,
-    vec3 cT, vec3 cB,
-    inout vec2 dir,
-    inout float len)
-{
-    float lL = luma(cL);
-    float lC = luma(cC);
-    float lR = luma(cR);
-    float lT = luma(cT);
-    float lB = luma(cB);
+vec3 applyRcas(vec3 c, vec3 e, vec3 w, vec3 n, vec3 s, float sharpness);
 
-    float dirX = lR - lL;
-    float lenX = max(abs(lR - lC), abs(lC - lL));
-    float normX = clamp(abs(dirX) / max(lenX, 1e-5), 0.0, 1.0);
+// Exact AMD FidelityFX RCAS with FSR_RCAS_DENOISE over the precomputed perceptual EASU output target (5 texel fetches).
+vec3 applyRcasPrecomputed(ivec2 px, ivec2 texSize, float sharpness) {
+    ivec2 maxPx = max(texSize - 1, ivec2(0));
+    vec3 c = texelFetch(hdrColor, clamp(px, ivec2(0), maxPx), 0).rgb;
+    vec3 e = texelFetch(hdrColor, clamp(px + ivec2( 1,  0), ivec2(0), maxPx), 0).rgb;
+    vec3 w = texelFetch(hdrColor, clamp(px + ivec2(-1,  0), ivec2(0), maxPx), 0).rgb;
+    vec3 n = texelFetch(hdrColor, clamp(px + ivec2( 0, -1), ivec2(0), maxPx), 0).rgb;
+    vec3 s = texelFetch(hdrColor, clamp(px + ivec2( 0,  1), ivec2(0), maxPx), 0).rgb;
 
-    float dirY = lB - lT;
-    float lenY = max(abs(lB - lC), abs(lC - lT));
-    float normY = clamp(abs(dirY) / max(lenY, 1e-5), 0.0, 1.0);
-
-    dir += vec2(dirX, dirY) * wQuad;
-    len += (normX * normX + normY * normY) * wQuad;
+    return applyRcas(c, e, w, n, s, sharpness);
 }
 
-void easuTap(
-    inout vec3 accumColor,
-    inout float accumWeight,
-    vec2 offset,
-    vec2 dir,
-    vec2 len2,
-    float lob,
-    float clp,
-    vec3 color)
-{
-    float u = offset.x * dir.x + offset.y * dir.y;
-    float v = -offset.x * dir.y + offset.y * dir.x;
-    float d2 = min(u * u * len2.x + v * v * len2.y, clp);
-    float wB = 0.4 * d2 - 1.0;
-    float wA = lob * d2 - 1.0;
-    wB = 1.5625 * wB * wB - 0.5625;
-    float w = wB * (wA * wA);
-    accumColor += color * w;
-    accumWeight += w;
-}
-
-// EASU and RCAS expect values close to what the eye sees. Filtering linear HDR lets bright texels swamp their neighbours.
-vec3 toPerceptual(vec3 c) {
-    return sqrt(compressHdr(c));
-}
-
-vec3 fromPerceptual(vec3 c) {
-    return expandHdr(c * c);
-}
-
-vec3 easuFetch(ivec2 texel, ivec2 maxTexel) {
-    return toPerceptual(texelFetch(hdrColor, clamp(texel, ivec2(0), maxTexel), 0).rgb);
-}
-
-// Returns the upscaled colour in the perceptual space.
-vec3 fsr1Easu(vec2 viewportUv, ivec2 activeInputSize) {
-    ivec2 maxTexel = max(activeInputSize - 1, ivec2(0));
-    vec2 pp = viewportUv * vec2(activeInputSize) - 0.5;
-    vec2 fp = floor(pp);
-    vec2 f = pp - fp;
-    ivec2 p = ivec2(fp);
-
-    // 12-tap neighborhood:
-    //     b  c
-    //  e  f  g  h
-    //  i  j  k  l
-    //     n  o
-    vec3 b = easuFetch(p + ivec2( 0, -1), maxTexel);
-    vec3 c = easuFetch(p + ivec2( 1, -1), maxTexel);
-    vec3 e = easuFetch(p + ivec2(-1,  0), maxTexel);
-    vec3 f0 = easuFetch(p + ivec2( 0,  0), maxTexel);
-    vec3 g = easuFetch(p + ivec2( 1,  0), maxTexel);
-    vec3 h = easuFetch(p + ivec2( 2,  0), maxTexel);
-    vec3 i = easuFetch(p + ivec2(-1,  1), maxTexel);
-    vec3 j = easuFetch(p + ivec2( 0,  1), maxTexel);
-    vec3 k = easuFetch(p + ivec2( 1,  1), maxTexel);
-    vec3 l = easuFetch(p + ivec2( 2,  1), maxTexel);
-    vec3 n = easuFetch(p + ivec2( 0,  2), maxTexel);
-    vec3 o = easuFetch(p + ivec2( 1,  2), maxTexel);
-
-    vec2 dir = vec2(0.0);
-    float len = 0.0;
-    easuAccumulateDirection(f, (1.0 - f.x) * (1.0 - f.y), e, f0, g, b, j, dir, len);
-    easuAccumulateDirection(f, f.x * (1.0 - f.y), f0, g, h, c, k, dir, len);
-    easuAccumulateDirection(f, (1.0 - f.x) * f.y, i, j, k, f0, n, dir, len);
-    easuAccumulateDirection(f, f.x * f.y, j, k, l, g, o, dir, len);
-
-    float dirLenSq = dot(dir, dir);
-    dir = dirLenSq < 1e-6 ? vec2(1.0, 0.0) : dir * inversesqrt(dirLenSq);
-    // Squaring keeps the kernel round on noisy texture and stretches it only along clear edges. Without it plaster and grass
-    // smear into brush strokes.
-    float aniso = clamp(len * 0.5, 0.0, 1.0);
-    aniso *= aniso;
-    float stretch = 1.0 / max(abs(dir.x), abs(dir.y));
-    vec2 len2 = vec2(1.0 + (stretch - 1.0) * aniso, 1.0 - 0.5 * aniso);
-    float lob = 0.5 + ((0.25 - 0.04) - 0.5) * aniso;
-    float clp = 1.0 / lob;
-
-    vec3 aC = vec3(0.0);
-    float aW = 0.0;
-    easuTap(aC, aW, vec2( 0.0, -1.0) - f, dir, len2, lob, clp, b);
-    easuTap(aC, aW, vec2( 1.0, -1.0) - f, dir, len2, lob, clp, c);
-    easuTap(aC, aW, vec2(-1.0,  0.0) - f, dir, len2, lob, clp, e);
-    easuTap(aC, aW, vec2( 0.0,  0.0) - f, dir, len2, lob, clp, f0);
-    easuTap(aC, aW, vec2( 1.0,  0.0) - f, dir, len2, lob, clp, g);
-    easuTap(aC, aW, vec2( 2.0,  0.0) - f, dir, len2, lob, clp, h);
-    easuTap(aC, aW, vec2(-1.0,  1.0) - f, dir, len2, lob, clp, i);
-    easuTap(aC, aW, vec2( 0.0,  1.0) - f, dir, len2, lob, clp, j);
-    easuTap(aC, aW, vec2( 1.0,  1.0) - f, dir, len2, lob, clp, k);
-    easuTap(aC, aW, vec2( 2.0,  1.0) - f, dir, len2, lob, clp, l);
-    easuTap(aC, aW, vec2( 0.0,  2.0) - f, dir, len2, lob, clp, n);
-    easuTap(aC, aW, vec2( 1.0,  2.0) - f, dir, len2, lob, clp, o);
-
-    vec3 min4 = min(min(f0, g), min(j, k));
-    vec3 max4 = max(max(f0, g), max(j, k));
-    return clamp(aC / max(aW, 1e-5), min4, max4);
-}
-
-// Sharpens a colour against its four neighbours, all in the perceptual space.
 vec3 applyRcas(vec3 c, vec3 e, vec3 w, vec3 n, vec3 s, float sharpness) {
     vec3 mn4 = min(min(e, w), min(n, s));
     vec3 mx4 = max(max(e, w), max(n, s));
-    vec3 hitMin = mn4 / max(4.0 * mx4, vec3(1e-5));
-    vec3 hitMax = (1.0 - mx4) / min(4.0 * mn4 - 4.0, vec3(-1e-5));
+    vec3 hitMin = min(mn4, c) / max(4.0 * mx4, vec3(1e-5));
+    vec3 hitMax = (1.0 - max(mx4, c)) / min(4.0 * mn4 - 4.0, vec3(-1e-5));
     vec3 lobes = max(-hitMin, hitMax);
-    float lobe = clamp(max(lobes.r, max(lobes.g, lobes.b)), -0.1875, 0.0) * clamp(sharpness, 0.0, 1.0);
+
+    float cL = 0.5 * c.b + 0.5 * c.r + c.g;
+    float eL = 0.5 * e.b + 0.5 * e.r + e.g;
+    float wL = 0.5 * w.b + 0.5 * w.r + w.g;
+    float nL = 0.5 * n.b + 0.5 * n.r + n.g;
+    float sL = 0.5 * s.b + 0.5 * s.r + s.g;
+    float maxL = max(cL, max(max(eL, wL), max(nL, sL)));
+    float minL = min(cL, min(min(eL, wL), min(nL, sL)));
+    float nz = 0.25 * (eL + wL + nL + sL) - cL;
+    nz = clamp(abs(nz) / max(maxL - minL, 1e-5), 0.0, 1.0);
+    nz = -0.5 * nz + 1.0;
+
+    float lobe = clamp(max(lobes.r, max(lobes.g, lobes.b)), -0.1875, 0.0) * clamp(sharpness, 0.0, 1.0) * nz;
     return clamp((c + lobe * (e + w + n + s)) / (1.0 + 4.0 * lobe), 0.0, 1.0);
 }
 
@@ -299,6 +192,7 @@ vec3 sceneColor(vec2 sceneScale, ivec2 hdrTexSize) {
     int modeFlags = int(pc.gradeHighlight.w + 0.5);
     int upscalerMode = modeFlags & 3;
     bool isUpscaling = (modeFlags & 4) != 0;
+    bool easuPrecomputed = (modeFlags & 128) != 0;
     float sharpness = pc.gradeShadow.w;
 
     if (upscalerMode == 0) {
@@ -319,7 +213,9 @@ vec3 sceneColor(vec2 sceneScale, ivec2 hdrTexSize) {
         vec3 c = texture(hdrColor, clampSubRect(uv, sceneScale, hdrTexelSize)).rgb;
         if (sharpness <= 0.0)
             return c;
-        return applyCas(c, uv, sceneScale, hdrTexelSize, activeStep, sharpness);
+        vec2 stepX = isUpscaling ? dFdx(uv) : vec2(activeStep.x, 0.0);
+        vec2 stepY = isUpscaling ? dFdy(uv) : vec2(0.0, activeStep.y);
+        return applyCas(c, uv, sceneScale, hdrTexelSize, stepX, stepY, sharpness);
     }
 
     if (!isUpscaling) {
@@ -328,17 +224,12 @@ vec3 sceneColor(vec2 sceneScale, ivec2 hdrTexSize) {
             return texture(hdrColor, clampSubRect(uv, sceneScale, hdrTexelSize)).rgb;
         ivec2 maxTexel = activeInputSize - 1;
         ivec2 p = ivec2(uv * vec2(activeInputSize));
-        return fromPerceptual(applyRcas(easuFetch(p, maxTexel), easuFetch(p + ivec2(1, 0), maxTexel), easuFetch(p - ivec2(1, 0), maxTexel),
-            easuFetch(p + ivec2(0, 1), maxTexel), easuFetch(p - ivec2(0, 1), maxTexel), sharpness));
+        return fromPerceptual(applyRcas(easuFetch(hdrColor, p, maxTexel), easuFetch(hdrColor, p + ivec2(1, 0), maxTexel), easuFetch(hdrColor, p - ivec2(1, 0), maxTexel),
+            easuFetch(hdrColor, p + ivec2(0, 1), maxTexel), easuFetch(hdrColor, p - ivec2(0, 1), maxTexel), sharpness));
     }
-    vec3 center = fsr1Easu(uv, activeInputSize);
-    if (sharpness <= 0.0)
-        return fromPerceptual(center);
-    // The neighbours are one output pixel away. Input texels there would sharpen at twice the scale and draw halos.
-    vec2 dx = dFdx(uv);
-    vec2 dy = dFdy(uv);
-    return fromPerceptual(applyRcas(center, fsr1Easu(uv + dx, activeInputSize), fsr1Easu(uv - dx, activeInputSize),
-        fsr1Easu(uv + dy, activeInputSize), fsr1Easu(uv - dy, activeInputSize), sharpness));
+    if (easuPrecomputed)
+        return fromPerceptual(applyRcasPrecomputed(ivec2(gl_FragCoord.xy), hdrTexSize, sharpness));
+    return fromPerceptual(fsr1EasuSample(hdrColor, uv, activeInputSize));
 }
 
 ivec2 sceneTexel(vec2 sceneScale, ivec2 depthSize) {
@@ -431,10 +322,9 @@ void main() {
         hdr = mix(hdr, vec3(y), 0.45 * backdropBlur);
         hdr *= 1.0 - 0.45 * backdropBlur;
     } else if (activeExposure > 0.0) {
-        // Triangular noise of about one 8-bit step against banding, added to the encoded colour so shadows get no more of it
-        // than highlights. The hash has no structure: an ordered pattern reads as a weave over dark walls.
+        // Triangular PDF noise of one 8-bit sRGB step removes banding uniformly across shadows and highlights without weave patterns.
         float tri = pixelHash(gl_FragCoord.xy) + pixelHash(gl_FragCoord.xy + vec2(113.0, 57.0)) - 1.0;
-        hdr = decodeSrgb(clamp(encodeSrgb(clamp(hdr, 0.0, 1.0)) + vec3(tri * 1.2 / 255.0), 0.0, 1.0));
+        hdr = decodeSrgb(clamp(encodeSrgb(clamp(hdr, 0.0, 1.0)) + vec3(tri / 255.0), 0.0, 1.0));
     }
     outColor = vec4(clamp(hdr, 0.0, 1.0), 1.0);
 }

@@ -289,9 +289,33 @@ void main() {
         tip = mix(tip, field.tipColor.rgb, smoothstep(18.0, 50.0, eyeDistance));
     }
 
-    // Blades in a clump share a dominant lean direction so tufts read cohesively.
-    float facing = fract(valueNoise(p / 1.4, 131u) * 1.6 + (r0.x - 0.5) * 0.75);
-    float lean = mix(0.12, 0.72, r2.x * 0.65 + clump * 0.35);
+    // 2x2 cellular Voronoi tuft lookup (executed only for surviving visible blades): cores stand slightly taller and blades fan outward.
+    vec2 tuftScaled = p / 0.55;
+    ivec2 tuftBase = ivec2(floor(tuftScaled - 0.5));
+    vec2 tuftCenter = p;
+    float nearestDistSq = 1e9;
+    for (int tz = 0; tz <= 1; tz++) {
+        for (int tx = 0; tx <= 1; tx++) {
+            ivec2 cellId = tuftBase + ivec2(tx, tz);
+            vec2 jitter = random3(cellId, 151u).xy * 0.75 + 0.125;
+            vec2 site = (vec2(cellId) + jitter) * 0.55;
+            vec2 delta = p - site;
+            float d2 = dot(delta, delta);
+            if (d2 < nearestDistSq) {
+                nearestDistSq = d2;
+                tuftCenter = site;
+            }
+        }
+    }
+    vec2 toOut = p - tuftCenter;
+    float tuftRadius01 = clamp(sqrt(nearestDistSq) / 0.45, 0.0, 1.0);
+    bladeHeight *= mix(1.08, 0.88, tuftRadius01);
+    float tuftAngle = nearestDistSq > 0.0 ? atan(toOut.y, toOut.x) * 0.15915494 : 0.0;
+    float macroFacing = valueNoise(p / 1.4, 131u) * 1.6 + (r0.x - 0.5) * 0.75;
+    // Interpolate along the shortest arc across the zero-turn boundary.
+    float turn = fract(tuftAngle - macroFacing + 0.5) - 0.5;
+    float facing = fract(macroFacing + turn * 0.35 * tuftRadius01);
+    float lean = mix(0.12, 0.72, r2.x * 0.55 + tuftRadius01 * 0.25 + clump * 0.20);
     float stiffness = mix(0.72, 1.0, r1.z * 0.6 + r2.y * 0.4);
 
     vec2 push = vec2(0.0);

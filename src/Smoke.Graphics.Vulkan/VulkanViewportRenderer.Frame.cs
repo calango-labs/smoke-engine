@@ -502,11 +502,15 @@ public sealed unsafe partial class VulkanViewportRenderer
         }
 
         var needPostAtmo = atmosphere.HasValue && PostProcessingEnabled;
+        var isUpscaling = _renderExtent.Width < _extent.Width || _renderExtent.Height < _extent.Height;
+        var needFsrEasu = needPostAtmo && isUpscaling &&
+            _upscalerMode == ViewportUpscalerMode.Fsr1 && _upscalerSharpness > 0f;
         EnsurePostProcessTargetsForFrame(
             needSsao: needPostAtmo && (AmbientOcclusionEnabled || ContactShadowMeters > 0f),
             needBloom: needPostAtmo && (BloomEnabled || BackdropBlur > 1e-3f),
             needTaa: _taa.Active,
-            needAutoExposure: needPostAtmo && _autoExposure.Enabled);
+            needAutoExposure: needPostAtmo && _autoExposure.Enabled,
+            needFsrEasu: needFsrEasu);
 
         var recordingStart = Stopwatch.GetTimestamp();
         EnsureSuccess(_vk.ResetCommandBuffer(_commandBuffer, 0), "vkResetCommandBuffer");
