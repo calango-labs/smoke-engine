@@ -249,17 +249,21 @@ public sealed unsafe partial class VulkanViewportRenderer
         return VulkanBufferAllocator.CreateStagingBuffer(_vk!, _device, in _memoryProperties, _meshUsage, data, staging, _memoryBlocks);
     }
 
-    private static BoundingBox3 GetMeshBounds(MeshData mesh)
+    internal static BoundingBox3 GetMeshBounds(MeshData mesh)
     {
         var minimum = new Vector3(float.PositiveInfinity);
         var maximum = new Vector3(float.NegativeInfinity);
+        var sways = false;
         foreach (ref readonly var vertex in mesh.Vertices.Span)
         {
             var position = new Vector3(vertex.X, vertex.Y, vertex.Z);
             minimum = Vector3.Min(minimum, position);
             maximum = Vector3.Max(maximum, position);
+            sways |= LimbSway.IsCoded(in vertex);
         }
-        return new BoundingBox3(minimum, maximum);
+        // Without the margin a plant at the edge of the screen would vanish with a swaying limb still in view.
+        var margin = new Vector3(sways ? LimbSway.Reach : 0f);
+        return new BoundingBox3(minimum - margin, maximum + margin);
     }
 
     private void FitBounds(Vector3 minimum, Vector3 maximum) => _previewCamera.FitBounds(minimum, maximum);

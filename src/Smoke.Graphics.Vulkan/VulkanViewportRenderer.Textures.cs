@@ -456,7 +456,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         if (result != OpaqueShader.Full)
         {
             foreach (ref readonly var vertex in vertices)
-                if (vertex.TW < -2.5f || vertex.TW > 1.5f) // viewport.vert impostor encoding
+                if ((vertex.TW < -2.5f || vertex.TW > 1.5f) && !LimbSway.IsCoded(vertex.TW)) // viewport.vert impostor encoding
                     return OpaqueShader.Full;
         }
         return result;
