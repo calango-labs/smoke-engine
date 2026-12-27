@@ -28,7 +28,7 @@ layout(push_constant) uniform PostConstants {
     vec4 grade;
     // rgb: shadow tint, w: effective upscaler sharpness.
     vec4 gradeShadow;
-    // rgb: highlight tint, w: flags (mode | (isUpscaling ? 4 : 0) | (autoExposure ? 8 : 0) | (lut3D ? 16 : 0) | (hable ? 32 : 0) | (easuPrecomputed ? 64 : 0)).
+    // rgb: highlight tint, w: flags (mode | (isUpscaling ? 4 : 0) | (autoExposure ? 8 : 0) | (lut3D ? 16 : 0) | (hable ? 32 : 0) | (filmic ? 64 : 0) | (easuPrecomputed ? 128 : 0)).
     vec4 gradeHighlight;
     // xy: scene UV scale (renderExtent / maxRenderExtent), zw: half-res UV scale (activeHalf / maxHalf).
     vec4 uvScales;
@@ -102,6 +102,18 @@ vec3 hableFilm(vec3 x) {
     return clamp(hableCurve(max(x, vec3(0.0))) / hableCurve(vec3(1.0)), 0.0, 1.0);
 }
 
+// The Hable curve reaches white at 1, so clouds and glints above it burn out. Below the knee this is that curve unchanged; above
+// it the light rolls off over several stops, and the brightest colours lose saturation the way film does.
+vec3 filmicFilm(vec3 x) {
+    const float knee = 0.6;
+    const float reach = 1.0 - knee;
+    x = max(x, vec3(0.0));
+    float peak = max(x.r, max(x.g, x.b));
+    x = mix(x, vec3(peak), 0.55 * smoothstep(1.0, 9.0, peak));
+    vec3 over = max(x - knee, vec3(0.0)) / reach;
+    return hableFilm(min(x, vec3(knee)) + reach * (1.0 - 1.0 / (1.0 + over)));
+}
+
 vec3 encodeSrgb(vec3 c) {
     return mix(1.055 * pow(max(c, vec3(0.0031308)), vec3(1.0 / 2.4)) - 0.055, c * 12.92, lessThan(c, vec3(0.0031308)));
 }
@@ -136,6 +148,8 @@ vec3 applyCas(vec3 cLinear, vec2 viewportUv, vec2 sceneScale, vec2 hdrTexelSize,
     return fromPerceptual(clamp(sharpened, mn, mx));
 }
 
+vec3 applyRcas(vec3 c, vec3 e, vec3 w, vec3 n, vec3 s, float sharpness);
+
 // Exact AMD FidelityFX RCAS with FSR_RCAS_DENOISE over the precomputed perceptual EASU output target (5 texel fetches).
 vec3 applyRcasPrecomputed(ivec2 px, ivec2 texSize, float sharpness) {
     ivec2 maxPx = max(texSize - 1, ivec2(0));
@@ -145,6 +159,10 @@ vec3 applyRcasPrecomputed(ivec2 px, ivec2 texSize, float sharpness) {
     vec3 n = texelFetch(hdrColor, clamp(px + ivec2( 0, -1), ivec2(0), maxPx), 0).rgb;
     vec3 s = texelFetch(hdrColor, clamp(px + ivec2( 0,  1), ivec2(0), maxPx), 0).rgb;
 
+    return applyRcas(c, e, w, n, s, sharpness);
+}
+
+vec3 applyRcas(vec3 c, vec3 e, vec3 w, vec3 n, vec3 s, float sharpness) {
     vec3 mn4 = min(min(e, w), min(n, s));
     vec3 mx4 = max(max(e, w), max(n, s));
     vec3 hitMin = min(mn4, c) / max(4.0 * mx4, vec3(1e-5));
@@ -174,7 +192,7 @@ vec3 sceneColor(vec2 sceneScale, ivec2 hdrTexSize) {
     int modeFlags = int(pc.gradeHighlight.w + 0.5);
     int upscalerMode = modeFlags & 3;
     bool isUpscaling = (modeFlags & 4) != 0;
-    bool easuPrecomputed = (modeFlags & 64) != 0;
+    bool easuPrecomputed = (modeFlags & 128) != 0;
     float sharpness = pc.gradeShadow.w;
 
     if (upscalerMode == 0) {
@@ -200,8 +218,15 @@ vec3 sceneColor(vec2 sceneScale, ivec2 hdrTexSize) {
         return applyCas(c, uv, sceneScale, hdrTexelSize, stepX, stepY, sharpness);
     }
 
-    if (!isUpscaling)
-        return texture(hdrColor, clampSubRect(uv, sceneScale, hdrTexelSize)).rgb;
+    if (!isUpscaling) {
+        // At native resolution the sharpening restores what the temporal resolve averages away.
+        if (sharpness <= 0.0)
+            return texture(hdrColor, clampSubRect(uv, sceneScale, hdrTexelSize)).rgb;
+        ivec2 maxTexel = activeInputSize - 1;
+        ivec2 p = ivec2(uv * vec2(activeInputSize));
+        return fromPerceptual(applyRcas(easuFetch(hdrColor, p, maxTexel), easuFetch(hdrColor, p + ivec2(1, 0), maxTexel), easuFetch(hdrColor, p - ivec2(1, 0), maxTexel),
+            easuFetch(hdrColor, p + ivec2(0, 1), maxTexel), easuFetch(hdrColor, p - ivec2(0, 1), maxTexel), sharpness));
+    }
     if (easuPrecomputed)
         return fromPerceptual(applyRcasPrecomputed(ivec2(gl_FragCoord.xy), hdrTexSize, sharpness));
     return fromPerceptual(fsr1EasuSample(hdrColor, uv, activeInputSize));
@@ -232,8 +257,8 @@ void main() {
             float y = luma(hdr);
             float aoProtect = 1.0 - smoothstep(0.9, 2.6, y) * 0.5;
             hdr *= mix(1.0, occlusion.r, pc.aoBloom.x * aoProtect);
-            float sunlit = smoothstep(0.15, 0.9, y);
-            hdr *= mix(1.0, occlusion.g, 0.4 * sunlit * pc.shaftColor.w);
+            float sunlit = smoothstep(0.08, 0.40, y);
+            hdr *= mix(1.0, occlusion.g, 0.7 * sunlit * pc.shaftColor.w);
             // Screen-space indirect bounce (SSIL): grounds walls, characters and foliage shadows with real bounced colour.
             if (pc.aoBloom.x > 0.0) {
                 vec3 surfaceAlbedoApprox = clamp(hdr / max(y + 0.14, 0.14), vec3(0.22), vec3(1.12));
@@ -263,12 +288,15 @@ void main() {
     int postFlags = int(pc.gradeHighlight.w + 0.5);
     bool autoExposureOn = (postFlags & 8) != 0;
     bool lut3DOn = (postFlags & 16) != 0;
-    bool hableOn = (postFlags & 32) != 0;
+    bool filmicOn = (postFlags & 64) != 0;
+    // Both curves grade the encoded colour and have no split tone.
+    bool hableOn = (postFlags & 32) != 0 || filmicOn;
     float activeExposure = pc.exposureTone.x;
     if (activeExposure > 0.0) {
         if (autoExposureOn)
             activeExposure *= max(autoExposure.exposureData.x, 1e-4);
-        hdr = hableOn ? hableFilm(hdr * activeExposure) : acesFilm(hdr * activeExposure);
+        hdr *= activeExposure;
+        hdr = filmicOn ? filmicFilm(hdr) : hableOn ? hableFilm(hdr) : acesFilm(hdr);
         if (!hableOn && pc.exposureTone.y > 0.5) {
             float y = luma(hdr);
             hdr = mix(vec3(y), hdr, 1.10);

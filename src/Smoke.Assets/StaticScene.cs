@@ -282,7 +282,7 @@ public sealed class StaticScene
                 else
                 {
                     tangent = Vector3.Zero;
-                    tangentSign = 1f;
+                    tangentSign = LimbSway.IsCoded(vertex.TW) ? MathF.Abs(vertex.TW) : 1f;
                 }
             }
             output[index] = new MeshVertex(position.X, position.Y, position.Z, vertex.R, vertex.G, vertex.B,

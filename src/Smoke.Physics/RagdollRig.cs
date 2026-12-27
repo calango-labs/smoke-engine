@@ -27,6 +27,10 @@ public sealed class RagdollRig : IDisposable
 {
     public const int BoneCount = RagdollMotorProfile.BoneCount;
     private const int JointCount = 10;
+    private const float NeckBaseDamping = 16f;
+    private const float NeckBaseMaxTorque = 12f;
+    private const float NeckLimpDamping = 48f;
+    private const float NeckLimpMaxTorque = 42f;
 
     /// <summary>Reserves the world bookkeeping needed when activating pooled rigs.</summary>
     public static void Reserve(PhysicsWorld world, int rigCount) =>
@@ -109,6 +113,7 @@ public sealed class RagdollRig : IDisposable
     private float _deathStrengthMultiplier = 1f;
     private float _settledTimer;
     private bool _instantFallCut;
+    private bool _neckDampingHigh;
     private Vector3 _comVelocity;
     private Vector3 _supportCenter;
     private bool _disposed;
@@ -197,7 +202,7 @@ public sealed class RagdollRig : IDisposable
                 _joints[j].AngularServo = world.AddAngularServoConstraint(bodyA, bodyB, relative, spring, servo);
                 // The neck still needs passive resistance after the pose servo fades to zero.
                 if (joint.Child == RagdollBone.Head)
-                    _joints[j].AngularDamping = world.AddAngularDampingConstraint(bodyA, bodyB, damping: 16f, maximumTorque: 12f);
+                    _joints[j].AngularDamping = world.AddAngularDampingConstraint(bodyA, bodyB, damping: NeckBaseDamping, maximumTorque: NeckBaseMaxTorque);
                 UpdateDirectionalSwing(j);
             }
 
@@ -579,6 +584,7 @@ public sealed class RagdollRig : IDisposable
     {
         for (var j = 0; j < JointCount; j++)
             RemoveJoint(j);
+        _neckDampingHigh = false;
 
         for (var i = 0; i < BoneCount; i++)
         {
@@ -653,6 +659,18 @@ public sealed class RagdollRig : IDisposable
                 targetRelative,
                 new JointSpringSettings(springFreq, profile.DampingRatio),
                 new JointServoSettings(profile.MaximumSpeed, 0f, maxTorque));
+            if (spec.Child == RagdollBone.Head && _joints[j].AngularDamping.IsValid)
+            {
+                var shouldBoost = _isDying && _deathStrengthMultiplier <= 0.1f;
+                if (shouldBoost != _neckDampingHigh)
+                {
+                    _neckDampingHigh = shouldBoost;
+                    _world.UpdateAngularDampingConstraint(
+                        _joints[j].AngularDamping,
+                        shouldBoost ? NeckLimpDamping : NeckBaseDamping,
+                        shouldBoost ? NeckLimpMaxTorque : NeckBaseMaxTorque);
+                }
+            }
         }
     }
 

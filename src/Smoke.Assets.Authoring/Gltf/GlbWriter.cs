@@ -151,6 +151,8 @@ public static class GlbWriter
                 var o = tanOffset + i * 16;
                 var tangent = new Vector3(v.TX, v.TY, v.TZ);
                 var handedness = v.TW;
+                if (!hasFoliageData && LimbSway.IsCoded(handedness))
+                    throw new NotSupportedException("GLB output does not support solid meshes with _SMOKE_SWAY data.");
                 if (!hasFoliageData && tangent == Vector3.Zero)
                 {
                     // glTF requires a nonzero tangent at every vertex of a primitive with TANGENT.

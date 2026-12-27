@@ -6,17 +6,17 @@ using System.Runtime.InteropServices;
 namespace Smoke.Graphics.Vulkan;
 
 /// <summary>
-/// Volumetric clouds ported from SunshineClouds2: a compute ray march below the scene resolution with temporal
-/// accumulation, blended over the opaque scene by a fullscreen draw. GPU resources exist only once clouds are first drawn.
+/// Volumetric clouds rendered by a compute ray march below the scene resolution with temporal accumulation, blended over the opaque
+/// scene by a fullscreen draw. GPU resources exist only once clouds are first drawn.
 /// </summary>
 internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int maxFramesInFlight)
 {
-    private const int BindingCount = 20;
+    private const int BindingCount = 18;
     public const int ShadowSize = 512;
     private const int NoiseCount = VolumetricCloudNoise.TextureCount;
-    private const int TargetCount = 6;
-    // Targets: ray depth, colour history x2, data history x2, composite data.
-    private const int RayDepth = 0, Color = 1, Data = 3, CompositeData = 5;
+    private const int TargetCount = 5;
+    // Targets: scene depth reused for TAA distance, colour history x2, geometry history x2.
+    private const int RayDepth = 0, Color = 1, Data = 3;
 
     /// <summary>Camera of a frame in world metres. The focal scales ride in the w of <see cref="Right"/> and <see cref="Up"/>.</summary>
     internal readonly record struct Camera(Vector3 Eye, Vector4 Right, Vector4 Up, Vector3 Forward);
@@ -29,7 +29,7 @@ internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int
         public Vector4 DepthParams, Raster, Scene;
         public Vector4 ExtraLargeNoise, LargeNoise, MediumNoise, SmallNoise;
         public Vector4 AmbientColor, OcclusionColor, AtmosphereColor;
-        public Vector4 Shape, Lighting, Layer, Steps, Atmosphere, Resolve, Wind, Counts, ShadowMap;
+        public Vector4 Shape, Lighting, Layer, Steps, Atmosphere, Resolve, Wind, Counts, ShadowMap, Motion, HighClouds, MapMotion;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -57,7 +57,7 @@ internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int
     private int _effectorCount;
     private VolumetricCloudNoise? _pendingNoise;
     private GpuBuffer _staging;
-    private int _stagingFrames;
+    private int _uploadSlot = -1;
     private bool _noiseReady;
 
     private bool _buffersCreated;
@@ -73,9 +73,42 @@ internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int
     private Extent2D _allocatedRaster;
     private int _divisor;
     private bool _targetsInitialized;
-    private bool _historyValid;
+    // A discontinuity must update all four interleave phases together, including lightning flashes.
+    internal readonly record struct HistoryState(bool Covered, bool Dense, int Effectors, int Lights, float Floor, float Ceiling, float Radius, float HighAltitude)
+    {
+        internal HistoryState(in VolumetricCloudSettings settings, int effectors, int lights)
+            : this(settings.Coverage > 0, settings.Density > 0, effectors, lights, settings.Floor,
+                settings.Ceiling, settings.PlanetRadius,
+                settings.HighClouds is { Coverage: > 0, OpticalDepth: > 0 } high ? high.Altitude : 0) { }
+    }
+
+    // A cut in the light must refresh every interleaved ray. Small solar motion keeps the accumulated detail.
+    internal static bool CompatibleSun(Vector3 previousDirection, Vector3 previousRadiance, in DirectionalLight current)
+    {
+        if (Vector3.Dot(previousDirection, current.DirectionToLight) < 0.999f)
+            return false;
+        var radiance = current.Color * current.Intensity;
+        var scale = MathF.Max(0.01f, MathF.Max(radiance.LengthSquared(), previousRadiance.LengthSquared()));
+        return Vector3.DistanceSquared(previousRadiance, radiance) <= 0.01f * scale;
+    }
+
+    private HistoryState? _history;
     private Extent2D _raster;
     private Camera _previousCamera;
+    private Vector3 _previousMass;
+    private float _previousPeriod;
+    private Vector2 _previousWeather;
+    private Vector3 _previousMap;
+    private float _previousMapPeriod;
+
+    // Use the shortest displacement on the repeating volume, including when the wind crosses a seam.
+    internal static Vector3 MassMotion(Vector3 current, Vector3 previous, float period)
+    {
+        var delta = current - previous;
+        return new(MathF.IEEERemainder(delta.X, period), MathF.IEEERemainder(delta.Y, period),
+            MathF.IEEERemainder(delta.Z, period));
+    }
+
     private int _parity;
     private int _slot;
     private float _ditherOffset;
@@ -120,9 +153,25 @@ internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int
         _effectorCount = effectors.Length;
     }
 
-    public void ResetHistory() => _historyValid = false;
+    public void ResetHistory() => _history = null;
 
     public bool HasNoise => _noiseReady || _pendingNoise is not null;
+
+    // Query only on demand from diagnostics. Include driver padding, shadow and uploaded noise images.
+    internal ulong ImageBytes()
+    {
+        ulong total = RequiredBytes(_shadow.Image);
+        foreach (var target in _targets) total += RequiredBytes(target.Image);
+        foreach (var noise in _noise) total += RequiredBytes(noise.Image);
+        return total;
+
+        ulong RequiredBytes(Image image)
+        {
+            if (image.Handle == 0) return 0;
+            host.Vk.GetImageMemoryRequirements(host.Device, image, out var requirements);
+            return requirements.Size;
+        }
+    }
 
     public ImageView ShadowView => _shadow.View;
     public Sampler ShadowSampler => _shadowSampler;
@@ -141,54 +190,16 @@ internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int
         return new Vector4(entry, 1f / settings.ShadowExtent, 0f);
     }
 
-    /// <summary>Creates the ground shadow map, starting as a 1×1 placeholder until volumetric clouds are enabled.</summary>
-    public void CreateShadowTarget(uint size = 1)
+    public void CreateShadowTarget()
     {
-        if (_shadow.View.Handle != 0 && ShadowResolution >= size)
-            return;
-        if (_shadow.View.Handle != 0)
-        {
-            VulkanResult.EnsureSuccess(host.Vk.DeviceWaitIdle(host.Device), "vkDeviceWaitIdle(cloud shadow resize)");
-            DestroyTexture(ref _shadow);
-        }
-        VulkanPostProcessHelpers.CreateImage2D(host, new Extent2D(size, size), Format.R32Sfloat, 1,
+        VulkanPostProcessHelpers.CreateImage2D(host, new Extent2D(ShadowSize, ShadowSize), Format.R32Sfloat, 1,
             ImageUsageFlags.StorageBit | ImageUsageFlags.SampledBit, ImageAspectFlags.ColorBit,
             out _shadow.Image, out _shadow.Memory, out _shadow.View, "cloud shadow");
-        if (_shadowSampler.Handle == 0)
-            _shadowSampler = CreateSampler(Filter.Linear, SamplerAddressMode.ClampToEdge);
-        ShadowResolution = size;
-        _shadowInitialized = false;
+        _shadowSampler = CreateSampler(Filter.Linear, SamplerAddressMode.ClampToEdge);
+        ShadowResolution = ShadowSize;
     }
 
-    public void EnsureFullShadowTarget()
-    {
-        if (ShadowResolution >= ShadowSize)
-            return;
-        CreateShadowTarget(ShadowSize);
-        if (_sets[0].Handle == 0)
-            return;
-        var image = new DescriptorImageInfo(default, _shadow.View, ImageLayout.General);
-        var writes = stackalloc WriteDescriptorSet[_sets.Length];
-        for (var i = 0; i < _sets.Length; i++)
-        {
-            writes[i] = new WriteDescriptorSet
-            {
-                SType = StructureType.WriteDescriptorSet,
-                DstSet = _sets[i],
-                DstBinding = 19,
-                DescriptorCount = 1,
-                DescriptorType = DescriptorType.StorageImage,
-                PImageInfo = &image
-            };
-        }
-        host.Vk.UpdateDescriptorSets(host.Device, (uint)_sets.Length, writes, 0, null);
-    }
-
-    /// <summary>
-    /// Uploads pending noise and draws the ground shadow map, before anything that samples it. With <paramref name="draw"/> false
-    /// it only puts the map in the layout the scene descriptors declare.
-    /// </summary>
-    public void RecordShadow(CommandBuffer cmd, bool draw)
+    public void RecordShadow(CommandBuffer cmd)
     {
         var vk = host.Vk;
         if (!_shadowInitialized)
@@ -198,22 +209,20 @@ internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int
                 AccessFlags2.None, AccessFlags2.ShaderStorageWriteBit);
             _shadowInitialized = true;
         }
-        if (!draw)
-            return;
         RecordNoiseUpload(cmd);
         // The previous frame's scene may still read the map.
-        VulkanDynamicRendering.MemoryBarrier2(vk, cmd, PipelineStageFlags2.FragmentShaderBit, AccessFlags2.ShaderSampledReadBit,
+        VulkanDynamicRendering.MemoryBarrier2(vk, cmd, PipelineStageFlags2.FragmentShaderBit | PipelineStageFlags2.ComputeShaderBit, AccessFlags2.ShaderSampledReadBit,
             PipelineStageFlags2.ComputeShaderBit, AccessFlags2.ShaderStorageWriteBit);
         var set = _sets[_slot * 2 + _parity];
         vk.CmdBindDescriptorSets(cmd, PipelineBindPoint.Compute, _pipelineLayout, 0, 1, &set, 0, null);
         vk.CmdBindPipeline(cmd, PipelineBindPoint.Compute, _shadowPipeline);
         vk.CmdDispatch(cmd, ShadowSize / 8, ShadowSize / 8, 1);
         VulkanDynamicRendering.MemoryBarrier2(vk, cmd, PipelineStageFlags2.ComputeShaderBit, AccessFlags2.ShaderStorageWriteBit,
-            PipelineStageFlags2.FragmentShaderBit, AccessFlags2.ShaderSampledReadBit);
+            PipelineStageFlags2.FragmentShaderBit | PipelineStageFlags2.ComputeShaderBit, AccessFlags2.ShaderSampledReadBit);
     }
 
     /// <summary>Red is the distance to the first cloud along each ray in metres, 0 where there is none. Replaced, after a wait for the GPU, when the targets change.</summary>
-    public ImageView DistanceView => _targets[CompositeData].View;
+    public ImageView DistanceView => _targets[RayDepth].View;
 
     /// <summary>Creates what is missing and writes this frame's uniforms. Returns false when there is no noise to draw with.</summary>
     public bool Prepare(int slot, in VolumetricCloudSettings settings, in VolumetricCloudDrift drift, in DirectionalLight sun,
@@ -235,15 +244,27 @@ internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int
         // noise as fixed blotches.
         if (!settings.InterleavedRays || _interleave == 0)
             _ditherOffset = (_ditherOffset + 0.618034f) % 1f;
-        // A new raster size or no history leaves nothing to reuse, and resampled history would blur: every pixel is marched.
-        _interleaved = settings.InterleavedRays && _historyValid && raster.Width == _raster.Width && raster.Height == _raster.Height;
+        var upper = settings.HighClouds.GetValueOrDefault();
+        var curvature = settings.PlanetRadius > 0 ? 0.5f / settings.PlanetRadius : 0f;
+        var state = new HistoryState(in settings, _effectorCount, _pointLightCount);
+        var motion = MassMotion(drift.Large, _previousMass, settings.LargeNoiseScale);
+        var weather = new Vector2(settings.Coverage, upper.Coverage);
+        var mapMotion = MassMotion(drift.ExtraLarge, _previousMap, settings.ExtraLargeNoiseScale);
+        mapMotion.Y = 0;
+        var historyValid = _history == state && Vector2.DistanceSquared(weather, _previousWeather) < 0.01f
+            && CompatibleSun(_lightData.SunDirection.AsVector3(), _lightData.SunColor.AsVector3() * _lightData.SunColor.W, in sun)
+            && _previousPeriod == settings.LargeNoiseScale && _previousMapPeriod == settings.ExtraLargeNoiseScale
+            && mapMotion.LengthSquared() <= settings.MinStepDistance * settings.MinStepDistance
+            && motion.LengthSquared() <= settings.MinStepDistance * settings.MinStepDistance
+            && raster.Width == _raster.Width && raster.Height == _raster.Height;
+        _interleaved = settings.InterleavedRays && historyValid;
         var phase = _interleaved ? _interleave switch { 0 => 1, 1 => 4, 2 => 2, _ => 3 } : 0;
 
         // Read only when Eye.W is 1. The history keeps its own size because dynamic render scale changes the raster on the move.
         ref readonly var previous = ref _previousCamera;
         _uniforms.Write(slot, new CloudUniforms
         {
-            Eye = new Vector4(camera.Eye, _historyValid ? 1f : 0f),
+            Eye = new Vector4(camera.Eye, historyValid ? 1f : 0f),
             Right = camera.Right,
             Up = camera.Up,
             Forward = new Vector4(camera.Forward, 0f),
@@ -270,14 +291,22 @@ internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int
             Resolve = new Vector4(settings.BlurPower, settings.BlurQuality, settings.CurlStrength, settings.AccumulationDecay),
             Wind = new Vector4(drift.WindDirection, settings.WindSweptRange, settings.WindSweptStrength),
             Counts = new Vector4(_pointLightCount, _effectorCount, _ditherOffset, phase),
-            ShadowMap = ShadowMapRegion(camera.Eye, sun.DirectionToLight, in settings)
+            ShadowMap = ShadowMapRegion(camera.Eye, sun.DirectionToLight, in settings),
+            Motion = new Vector4(motion, curvature),
+            HighClouds = new Vector4(upper.Altitude, upper.Coverage, upper.OpticalDepth, 0),
+            MapMotion = new Vector4(mapMotion, 0)
         });
         _lightData.SunDirection = new Vector4(sun.DirectionToLight, 0f);
         _lightData.SunColor = new Vector4(sun.Color, sun.Intensity);
         _lights.Write(slot, in _lightData);
         _previousCamera = camera;
+        _previousMap = drift.ExtraLarge;
+        _previousMapPeriod = settings.ExtraLargeNoiseScale;
+        _previousWeather = weather;
+        _previousMass = drift.Large;
+        _previousPeriod = settings.LargeNoiseScale;
         _raster = raster;
-        _historyValid = true;
+        _history = state;
         return true;
     }
 
@@ -308,7 +337,7 @@ internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int
         vk.CmdBindPipeline(cmd, PipelineBindPoint.Compute, _depthPipeline);
         vk.CmdDispatch(cmd, groupsX, groupsY, 1);
         VulkanDynamicRendering.MemoryBarrier2(vk, cmd, PipelineStageFlags2.ComputeShaderBit, AccessFlags2.ShaderStorageWriteBit,
-            PipelineStageFlags2.ComputeShaderBit, AccessFlags2.ShaderSampledReadBit);
+            PipelineStageFlags2.ComputeShaderBit, AccessFlags2.ShaderStorageReadBit | AccessFlags2.ShaderStorageWriteBit);
         vk.CmdBindPipeline(cmd, PipelineBindPoint.Compute, _marchPipeline);
         if (_interleaved)
             vk.CmdDispatch(cmd, (_raster.Width + 15) / 16, (_raster.Height + 15) / 16, 1);
@@ -338,7 +367,7 @@ internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int
         _compositePipeline = default;
         _allocatedRaster = default;
         _targetsInitialized = false;
-        _historyValid = false;
+        ResetHistory();
     }
 
     /// <summary>Releases every pipeline so the next frame loads the shaders again. The device must be idle.</summary>
@@ -367,6 +396,7 @@ internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int
         _shadowInitialized = false;
         host.DestroyBuffer(in _staging);
         _staging = default;
+        _uploadSlot = -1;
         _noiseReady = false;
         if (!_buffersCreated)
             return;
@@ -454,7 +484,7 @@ internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int
     private static DescriptorType TypeOf(uint binding) => binding switch
     {
         < 2 => DescriptorType.UniformBuffer,
-        < 15 => DescriptorType.CombinedImageSampler,
+        < 14 => DescriptorType.CombinedImageSampler,
         _ => DescriptorType.StorageImage
     };
 
@@ -467,7 +497,7 @@ internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int
             var stages = i switch
             {
                 <= 2 => ShaderStageFlags.ComputeBit | ShaderStageFlags.FragmentBit,
-                13 or 14 => ShaderStageFlags.FragmentBit,
+                12 or 13 => ShaderStageFlags.FragmentBit,
                 _ => ShaderStageFlags.ComputeBit
             };
             bindings[i] = new DescriptorSetLayoutBinding
@@ -498,8 +528,8 @@ internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int
         var sizes = stackalloc DescriptorPoolSize[3]
         {
             new DescriptorPoolSize(DescriptorType.UniformBuffer, 2 * setCount),
-            new DescriptorPoolSize(DescriptorType.CombinedImageSampler, 13 * setCount),
-            new DescriptorPoolSize(DescriptorType.StorageImage, 5 * setCount)
+            new DescriptorPoolSize(DescriptorType.CombinedImageSampler, 12 * setCount),
+            new DescriptorPoolSize(DescriptorType.StorageImage, 4 * setCount)
         };
         var poolInfo = new DescriptorPoolCreateInfo
         {
@@ -538,16 +568,14 @@ internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int
                     images[3 + i] = new DescriptorImageInfo(sampler, _noise[i].View, ImageLayout.ShaderReadOnlyOptimal);
                 }
                 // This frame writes the images of its parity and reads the other ones as history.
-                images[10] = Target(RayDepth, _nearestClamp);
-                images[11] = Target(Color + (parity ^ 1), _linearClamp);
-                images[12] = Target(Data + (parity ^ 1), _nearestClamp);
-                images[13] = Target(Color + parity, _linearClamp);
-                images[14] = Target(CompositeData, _nearestClamp);
-                images[15] = Target(RayDepth, default);
-                images[16] = Target(Color + parity, default);
-                images[17] = Target(Data + parity, default);
-                images[18] = Target(CompositeData, default);
-                images[19] = new DescriptorImageInfo(default, _shadow.View, ImageLayout.General);
+                images[10] = Target(Color + (parity ^ 1), _nearestClamp);
+                images[11] = Target(Data + (parity ^ 1), _nearestClamp);
+                images[12] = Target(Color + parity, _linearClamp);
+                images[13] = Target(Data + parity, _nearestClamp);
+                images[14] = Target(RayDepth, default);
+                images[15] = Target(Color + parity, default);
+                images[16] = Target(Data + parity, default);
+                images[17] = new DescriptorImageInfo(default, _shadow.View, ImageLayout.General);
                 for (uint i = 0; i < BindingCount; i++)
                 {
                     writes[i] = new WriteDescriptorSet
@@ -568,46 +596,59 @@ internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int
         DescriptorImageInfo Target(int target, Sampler sampler) => new(sampler, _targets[target].View, ImageLayout.General);
     }
 
+    // A preceding R8 volume may have an odd byte count. RGBA copies need four-byte alignment.
+    private static int UploadSize(CloudNoiseTexture texture) => checked(texture.Texels.Length + 3) & ~3;
+
     private void CreateNoise(VolumetricCloudNoise noise)
     {
         var vk = host.Vk;
         var device = host.Device;
         var bytes = 0;
         for (var i = 0; i < NoiseCount; i++)
-            bytes += noise[i].Texels.Length;
+            bytes = checked(bytes + UploadSize(noise[i]));
         _staging = new GpuBuffer { ExcludeFromMeshUsage = true };
         host.CreateBuffer((ulong)bytes, BufferUsageFlags.TransferSrcBit,
             MemoryPropertyFlags.HostVisibleBit | MemoryPropertyFlags.HostCoherentBit, ref _staging);
         void* mapped = null;
         VulkanResult.EnsureSuccess(vk.MapMemory(device, _staging.Memory, 0, (ulong)bytes, 0, &mapped), "vkMapMemory(cloud noise)");
-        var staging = new Span<byte>(mapped, bytes);
+        try
+        {
+            var staging = new Span<byte>(mapped, bytes);
+            for (var i = 0; i < NoiseCount; i++)
+            {
+                var source = noise[i];
+                source.Texels.Span.CopyTo(staging);
+                staging = staging[UploadSize(source)..];
+            }
+        }
+        finally
+        {
+            vk.UnmapMemory(device, _staging.Memory);
+        }
+
         for (var i = 0; i < NoiseCount; i++)
         {
             var source = noise[i];
-            source.Texels.Span.CopyTo(staging);
-            staging = staging[source.Texels.Length..];
-
             ref var texture = ref _noise[i];
             VulkanPostProcessHelpers.CreateImage(host, source.Depth == 1 ? ImageType.Type2D : ImageType.Type3D,
                 new Extent3D((uint)source.Width, (uint)source.Height, (uint)source.Depth),
                 source.Channels == 1 ? Format.R8Unorm : Format.R8G8B8A8Unorm, 1, ImageUsageFlags.SampledBit | ImageUsageFlags.TransferDstBit,
                 ImageAspectFlags.ColorBit, out texture.Image, out texture.Memory, out texture.View, "cloud noise");
         }
-        vk.UnmapMemory(device, _staging.Memory);
+    }
+
+    // Prepare runs after the fence for this slot, even if clouds were switched off after upload.
+    public void ReleaseUpload(int slot)
+    {
+        if (slot != _uploadSlot) return;
+        host.DestroyBuffer(in _staging);
+        _staging = default;
+        _uploadSlot = -1;
     }
 
     private void RecordNoiseUpload(CommandBuffer cmd)
     {
-        if (_pendingNoise is not { } noise)
-        {
-            // The copy has left the GPU once every frame slot came around again.
-            if (_staging.Handle.Handle != 0 && ++_stagingFrames > maxFramesInFlight)
-            {
-                host.DestroyBuffer(in _staging);
-                _staging = default;
-            }
-            return;
-        }
+        if (_pendingNoise is not { } noise) return;
         ulong offset = 0;
         for (var i = 0; i < NoiseCount; i++)
         {
@@ -625,11 +666,11 @@ internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int
             VulkanDynamicRendering.TransitionImageLayout2(host.Vk, cmd, _noise[i].Image, ImageAspectFlags.ColorBit,
                 ImageLayout.TransferDstOptimal, ImageLayout.ShaderReadOnlyOptimal, PipelineStageFlags2.TransferBit,
                 PipelineStageFlags2.ComputeShaderBit, AccessFlags2.TransferWriteBit, AccessFlags2.ShaderSampledReadBit);
-            offset += (ulong)source.Texels.Length;
+            offset += (ulong)UploadSize(source);
         }
         _pendingNoise = null;
         _noiseReady = true;
-        _stagingFrames = 0;
+        _uploadSlot = _slot;
     }
 
     private void DestroyTexture(ref Texture texture)

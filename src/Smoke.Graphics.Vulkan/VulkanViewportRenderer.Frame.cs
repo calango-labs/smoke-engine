@@ -320,12 +320,14 @@ public sealed unsafe partial class VulkanViewportRenderer
             refract ? _hdrSceneTarget.OpaqueColorView : _defaultTextures.BlackView,
             refract ? _hdrSceneTarget.OpaqueDepthView : _defaultTextures.BlackView);
         uniforms.WaveTime = new Vector4(Swell.Seconds, refract ? 2f : Swell != default ? 1f : 0f, _renderExtent.Width, _renderExtent.Height);
+        uniforms.RainWeather.W = TerrainReliefMeters;
         uniforms.PreviousWind = _taa.Active && _computePost.SingleSample ? _previousWind : new Vector4(0, 0, 0, -1);
         uniforms.Jitter = new Vector4(_taa.Jitter, SkyIrradianceEnabled ? 1f : 0f, SimplifyDistantTerrain ? 1f : 0f);
         if (atmosphere is { } atmo)
         {
             uniforms.FogColor = new Vector4(atmo.HorizonColor, atmo.SunGlowIntensity);
-            uniforms.FogDistances = new Vector4(atmo.FogStart, atmo.FogEnd, 1f / sceneConstants.ModelScale, 1f);
+            // w: 0 without an atmosphere, otherwise 1 plus the aerial haze.
+            uniforms.FogDistances = new Vector4(atmo.FogStart, atmo.FogEnd, 1f / sceneConstants.ModelScale, 1f + AerialHaze);
             uniforms.LightColor.W = atmo.ToneMappingEnabled ? atmo.Exposure : 0f;
             var heightFogBaseScene = (atmo.HeightFogBase - sceneConstants.ModelCenter.Y) * sceneConstants.ModelScale;
             uniforms.SkyAmbient = new Vector4(atmo.SkyAmbientColor, atmo.HasHemisphereAmbient ? 1f : 0f);
@@ -341,7 +343,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             if (rainCloud is { IsActive: true } rain)
             {
                 uniforms.RainRegion = new Vector4(rain.Center.X, rain.Center.Y, rain.Radii.X, rain.Radii.Y);
-                uniforms.RainWeather = new Vector4(rain.Intensity, rain.BaseAltitude, rain.HazeLuminance, 0f);
+                uniforms.RainWeather = new Vector4(rain.Intensity, rain.BaseAltitude, rain.HazeLuminance, TerrainReliefMeters);
             }
             if (_rainCellCount > 0)
             {
@@ -516,9 +518,9 @@ public sealed unsafe partial class VulkanViewportRenderer
         EnsureSuccess(_vk.BeginCommandBuffer(_commandBuffer, &beginInfo), "vkBeginCommandBuffer");
         _iblResources.RecordPendingSkyCopy(_commandBuffer);
         _bindlessTable.FlushMaterialUploads(_commandBuffer);
-        RecordCloudShadow(clouds);
         if (recordGpuTiming)
             _gpuTimer.BeginFrame(_vk, _commandBuffer, frameSlot);
+        RecordCloudShadow(clouds);
         var hasGrass = IsGrassActive && !_loadingFrame;
         if (hasGrass)
             PrepareAndRecordGrassPlacement(frameSlot, in worldToClip, worldEye);

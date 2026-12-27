@@ -4,6 +4,15 @@ namespace Smoke.Graphics.Vulkan;
 
 public sealed unsafe partial class VulkanViewportRenderer : IViewportRendererDiagnostics
 {
+    partial void QueryCloudImageBytes(ref ulong bytes);
+
+    internal ulong CloudImageBytes()
+    {
+        ulong bytes = 0;
+        QueryCloudImageBytes(ref bytes);
+        return bytes;
+    }
+
 #if SMOKE_UPLOAD_DIAGNOSTICS
     MeshMemoryRecord[] IViewportRendererDiagnostics.CaptureMeshMemory()
     {

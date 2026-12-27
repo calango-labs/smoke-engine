@@ -203,6 +203,51 @@ public sealed class NavMeshWorldTests
         return NavMeshWorld.BuildTiled(geometry, NavMeshBuildSettings.HumanoidDefault);
     }
 
+    /// <summary>A strip of floor along X with pillars and a raised goal platform that no route reaches.</summary>
+    private static NavMeshQuery BuildStripWithUnreachableGoal(float length)
+    {
+        var geometry = new NavMeshGeometryBuilder();
+        geometry.AddBox(new Vector3(length * 0.5f, -0.5f, 0f), new Vector3(length, 1f, 24f), Quaternion.Identity);
+        for (var x = 8f; x < length; x += 8f)
+            geometry.AddBox(new Vector3(x, 1.5f, 0f), new Vector3(2f, 3f, 2f), Quaternion.Identity);
+        geometry.AddBox(new Vector3(20f, 9.5f, 0f), new Vector3(6f, 1f, 6f), Quaternion.Identity);
+        return NavMeshWorld.BuildTiled(geometry, NavMeshBuildSettings.HumanoidDefault).CreateQuery();
+    }
+
+    [Fact]
+    public void UnreachableGoalCostDoesNotGrowWithTheLoadedWorld()
+    {
+        Span<Vector3> waypoints = stackalloc Vector3[16];
+        var start = new Vector3(4f, 0f, 6f);
+        var goal = new Vector3(20f, 10f, 0f);
+
+        var near = BuildStripWithUnreachableGoal(120f);
+        Assert.True(near.FindPath(start, goal, waypoints, DefaultHalfExtents, out var nearPartial) > 0);
+        var far = BuildStripWithUnreachableGoal(360f);
+        Assert.True(far.FindPath(start, goal, waypoints, DefaultHalfExtents, out var farPartial) > 0);
+
+        Assert.True(nearPartial && farPartial, "The platform must stay out of reach.");
+        Assert.True(near.LastVisitedNodes > 0);
+        Assert.Equal(near.LastVisitedNodes, far.LastVisitedNodes);
+    }
+
+    [Fact]
+    public void ReachableGoalBehindALongWallKeepsItsFullDetour()
+    {
+        var geometry = new NavMeshGeometryBuilder();
+        geometry.AddBox(new Vector3(0f, -0.5f, 0f), new Vector3(100f, 1f, 24f), Quaternion.Identity);
+        // The only opening is 40 m away from both ends of the route.
+        geometry.AddBox(new Vector3(-6f, 1.4f, 0f), new Vector3(92f, 2.8f, 0.6f), Quaternion.Identity);
+        var query = NavMeshWorld.BuildTiled(geometry, NavMeshBuildSettings.HumanoidDefault).CreateQuery();
+        Span<Vector3> waypoints = stackalloc Vector3[32];
+
+        var count = query.FindPath(new Vector3(0f, 0f, -4f), new Vector3(0f, 0f, 4f), waypoints, DefaultHalfExtents, out var isPartial);
+
+        Assert.False(isPartial, "A detour within the search box must still reach the goal.");
+        Assert.True(count >= 3, $"Expected a route around the wall, got {count} waypoints.");
+        Assert.True(waypoints[1].X > 38f, "The route must go through the far opening.");
+    }
+
     private static long MeasureRecordSearch(NavMeshQuery query)
     {
         Span<Vector3> waypoints = stackalloc Vector3[16];
@@ -322,49 +367,17 @@ public sealed class NavMeshWorldTests
             Assert.True(waypoints[i].X < 2.0f, $"Restored loaded path should return to Doorway A, got X={waypoints[i].X}.");
     }
 
-    /// <summary>A strip of floor along X with pillars and a raised goal platform that no route reaches.</summary>
-    private static NavMeshQuery BuildStripWithUnreachableGoal(float length)
-    {
-        var geometry = new NavMeshGeometryBuilder();
-        geometry.AddBox(new Vector3(length * 0.5f, -0.5f, 0f), new Vector3(length, 1f, 24f), Quaternion.Identity);
-        for (var x = 8f; x < length; x += 8f)
-            geometry.AddBox(new Vector3(x, 1.5f, 0f), new Vector3(2f, 3f, 2f), Quaternion.Identity);
-        geometry.AddBox(new Vector3(20f, 9.5f, 0f), new Vector3(6f, 1f, 6f), Quaternion.Identity);
-        return NavMeshWorld.BuildTiled(geometry, NavMeshBuildSettings.HumanoidDefault).CreateQuery();
-    }
-
     [Fact]
-    public void UnreachableGoalCostDoesNotGrowWithTheLoadedWorld()
+    public void FailedProjectionClearsLastVisitedNodes()
     {
+        var query = BuildStripWithUnreachableGoal(120f);
         Span<Vector3> waypoints = stackalloc Vector3[16];
         var start = new Vector3(4f, 0f, 6f);
-        var goal = new Vector3(20f, 10f, 0f);
+        query.FindPath(start, new Vector3(20f, 10f, 0f), waypoints, DefaultHalfExtents);
+        Assert.True(query.LastVisitedNodes > 0);
 
-        var near = BuildStripWithUnreachableGoal(120f);
-        Assert.True(near.FindPath(start, goal, waypoints, DefaultHalfExtents, out var nearPartial) > 0);
-        var far = BuildStripWithUnreachableGoal(360f);
-        Assert.True(far.FindPath(start, goal, waypoints, DefaultHalfExtents, out var farPartial) > 0);
-
-        Assert.True(nearPartial && farPartial, "The platform must stay out of reach.");
-        Assert.True(near.LastVisitedNodes > 0);
-        Assert.Equal(near.LastVisitedNodes, far.LastVisitedNodes);
-    }
-
-    [Fact]
-    public void ReachableGoalBehindALongWallKeepsItsFullDetour()
-    {
-        var geometry = new NavMeshGeometryBuilder();
-        geometry.AddBox(new Vector3(0f, -0.5f, 0f), new Vector3(100f, 1f, 24f), Quaternion.Identity);
-        // The only opening is 40 m away from both ends of the route.
-        geometry.AddBox(new Vector3(-6f, 1.4f, 0f), new Vector3(92f, 2.8f, 0.6f), Quaternion.Identity);
-        var query = NavMeshWorld.BuildTiled(geometry, NavMeshBuildSettings.HumanoidDefault).CreateQuery();
-        Span<Vector3> waypoints = stackalloc Vector3[32];
-
-        var count = query.FindPath(new Vector3(0f, 0f, -4f), new Vector3(0f, 0f, 4f), waypoints, DefaultHalfExtents, out var isPartial);
-
-        Assert.False(isPartial, "A detour within the search box must still reach the goal.");
-        Assert.True(count >= 3, $"Expected a route around the wall, got {count} waypoints.");
-        Assert.True(waypoints[1].X > 38f, "The route must go through the far opening.");
+        Assert.Equal(0, query.FindPath(start, new Vector3(500f, 0f, 0f), waypoints, DefaultHalfExtents));
+        Assert.Equal(0, query.LastVisitedNodes);
     }
 
     [Fact]

@@ -5,33 +5,46 @@ using System.Numerics;
 
 namespace Smoke.World;
 
-/// <summary>Speed of each cloud noise octave in metres per second at a wind of length 1. Defaults are the ones of SunshineClouds2.</summary>
+/// <summary>Speed of each cloud noise octave in metres per second at a wind of length 1.</summary>
 public readonly record struct CloudWindSpeeds(float ExtraLarge, float Large, float Medium, float Small)
 {
-    public static CloudWindSpeeds Default { get; } = new(140f, 100f, 40f, 12f);
+    public static CloudWindSpeeds Default { get; } = new(10f, 12f, 15f, 18f);
 }
 
-/// <summary>
-/// Carries the noise octaves of the volumetric clouds with the wind. Each octave moves at its own speed, so the clouds change
-/// shape as they travel, and the smallest one also rises. Offsets wrap at the noise period, which keeps their precision.
-/// </summary>
+/// <summary>Accumulates wind displacement in metres modulo the period of each field.</summary>
 public sealed class CloudWindController
 {
-    private Vector3 _extraLarge, _large, _medium, _small;
+    private VolumetricCloudDrift _offset;
 
-    /// <summary>Advances the drift. The length of <paramref name="wind"/> scales both the speed and how far billows lean.</summary>
+    /// <summary>Converts a horizontal wind into velocities, including convection in the fine detail.</summary>
     public VolumetricCloudDrift Advance(in VolumetricCloudSettings settings, Vector2 wind, in CloudWindSpeeds speeds, float deltaSeconds)
     {
-        ArgumentOutOfRangeException.ThrowIfNotFinite(wind);
-        ArgumentOutOfRangeException.ThrowIfNotFiniteNonNegative(deltaSeconds);
-        var step = new Vector3(wind.X, 0f, wind.Y) * deltaSeconds;
-        _extraLarge = Wrap(_extraLarge + step * speeds.ExtraLarge, settings.ExtraLargeNoiseScale);
-        _large = Wrap(_large + step * speeds.Large, settings.LargeNoiseScale);
-        _medium = Wrap(_medium + step * speeds.Medium, settings.MediumNoiseScale);
-        _small = Wrap(_small + step * speeds.Small + new Vector3(0f, MathF.Abs(speeds.Small) * deltaSeconds, 0f), settings.SmallNoiseScale);
-        return new VolumetricCloudDrift(_extraLarge, _large, _medium, _small, wind);
+        var direction = new Vector3(wind.X, 0, wind.Y);
+        var velocity = new VolumetricCloudDrift(direction * speeds.ExtraLarge, direction * speeds.Large,
+            direction * speeds.Medium, direction * speeds.Small + Vector3.UnitY * MathF.Abs(speeds.Small), wind);
+        return Advance(in settings, in velocity, deltaSeconds);
     }
 
-    private static Vector3 Wrap(Vector3 offset, float period) => new(
-        MathF.IEEERemainder(offset.X, period), MathF.IEEERemainder(offset.Y, period), MathF.IEEERemainder(offset.Z, period));
+    /// <summary>Advects each field independently. XYZ values are metres per second. WindDirection controls shear.</summary>
+    public VolumetricCloudDrift Advance(in VolumetricCloudSettings settings, in VolumetricCloudDrift velocity, float deltaSeconds)
+    {
+        ArgumentOutOfRangeException.ThrowIfNotFiniteNonNegative(deltaSeconds);
+        ArgumentOutOfRangeException.ThrowIfNotFinite(velocity.WindDirection);
+        _offset = new(
+            Move(_offset.ExtraLarge, velocity.ExtraLarge, settings.ExtraLargeNoiseScale, deltaSeconds),
+            Move(_offset.Large, velocity.Large, settings.LargeNoiseScale, deltaSeconds),
+            Move(_offset.Medium, velocity.Medium, settings.MediumNoiseScale, deltaSeconds),
+            Move(_offset.Small, velocity.Small, settings.SmallNoiseScale, deltaSeconds),
+            velocity.WindDirection);
+        return _offset;
+    }
+
+    private static Vector3 Move(Vector3 origin, Vector3 velocity, float period, float seconds)
+    {
+        ArgumentOutOfRangeException.ThrowIfNotFinite(velocity);
+        ArgumentOutOfRangeException.ThrowIfNotFinitePositive(period);
+        return new((float)Math.IEEERemainder(origin.X + (double)velocity.X * seconds, period),
+            (float)Math.IEEERemainder(origin.Y + (double)velocity.Y * seconds, period),
+            (float)Math.IEEERemainder(origin.Z + (double)velocity.Z * seconds, period));
+    }
 }

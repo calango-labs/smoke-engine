@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "rain-density.glsl"
+#include "public/smoke_atmosphere.glsl"
 // Dedicated GPU grass fragment shader inspired by Mithzzx/grass-flow (MIT) and Ghost of Tsushima:
 // per-pixel tri-tone gradient, spherical normal rounding, wrapped diffuse + shadow softness,
 // view-dependent backlit translucency (SSS), silky tip specular, and full Smoke scene lighting/fog/TAA.
@@ -378,7 +379,7 @@ void main() {
     // 6. Distance fog, height mist, sun inscattering and rain veils (matching viewport.frag).
     if (shadow.fogDistances.w > 0.5) {
         float distanceToEye = length(inViewDirection) * shadow.fogDistances.z;
-        float fog = smoothstep(shadow.fogDistances.x, shadow.fogDistances.y, distanceToEye);
+        float fog = smokeFogAmount(shadow.fogDistances, distanceToEye);
         if (shadow.atmosphereParams.x > 0.0) {
             float surfaceDepth = shadow.groundAmbient.w - vWorldPosition.y;
             float eyeDepth = surfaceDepth - inViewDirection.y;
@@ -389,12 +390,7 @@ void main() {
             float heightMist = (1.0 - exp(-opticalDepth)) * smoothstep(2.0, max(shadow.fogDistances.y, 2.001), distanceToEye);
             fog = clamp(max(fog, heightMist * 0.75), 0.0, 1.0);
         }
-        vec3 fogTint = shadow.fogColor.rgb;
-        if (shadow.fogColor.w > 0.0) {
-            float sunInscatter = pow(max(dot(-viewDirection, lightDirection), 0.0), 8.0);
-            fogTint += lightColor * (sunInscatter * shadow.fogColor.w * 0.35);
-        }
-        shaded = mix(shaded, fogTint, fog);
+        shaded = mix(shaded, smokeAirColor(shadow.fogColor, -viewDirection, lightDirection, lightColor), smokeAirShare(fog));
         if (shadow.rainWeather.x > 0.0) {
             vec2 target = (trueWorldPos.xz - shadow.rainRegion.xy) / shadow.rainRegion.zw;
             float metres = rainOpticalLength(target, viewDirection.xz / shadow.rainRegion.zw, distanceToEye);

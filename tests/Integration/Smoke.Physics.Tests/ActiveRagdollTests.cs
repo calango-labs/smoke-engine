@@ -25,6 +25,10 @@ public sealed class ActiveRagdollTests
         ActiveRagdollCases.ValidateLimpRagdollDampsHeadTwist();
 
     [Fact]
+    public void ResetToPoseRestoresBaseNeckDampingAfterDeath() =>
+        ActiveRagdollCases.ValidateResetToPoseRestoresBaseNeckDampingAfterDeath();
+
+    [Fact]
     public void FallingRagdollTriggersBraceForImpactReflex() =>
         ActiveRagdollCases.ValidateBraceForImpactWhenFalling();
 

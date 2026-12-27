@@ -21,7 +21,7 @@ public sealed class RainOcclusionGrid
     private readonly bool[] _measured;
     private int _refreshCursor;
     private (int X, int Z)? _completeOrigin;
-    private float _completeCenterY;
+    private float? _measurementCenterY;
 
     public RainOcclusionGrid() : this(RainOcclusionLayout.Resolution) { }
 
@@ -58,6 +58,7 @@ public sealed class RainOcclusionGrid
         Array.Clear(_measured);
         Array.Fill(_heights, RainOcclusionLayout.Unknown);
         _completeOrigin = null;
+        _measurementCenterY = null;
         _refreshCursor = 0;
         PendingCells = _heights.Length;
     }
@@ -104,9 +105,11 @@ public sealed class RainOcclusionGrid
         var (originX, originZ) = RainOcclusionLayout.WindowOrigin(center, resolution);
         var rays = 0;
         var pending = 0;
-        if (_completeOrigin.HasValue && MathF.Abs(center.Y - _completeCenterY) > 64f)
+        _measurementCenterY ??= center.Y;
+        if (MathF.Abs(center.Y - _measurementCenterY.Value) > 64f)
         {
             // Keep existing heights to avoid a one-frame flash, but re-measure from the new ray origin altitude.
+            _measurementCenterY = center.Y;
             Array.Clear(_measured);
             _completeOrigin = null;
         }
@@ -138,16 +141,7 @@ public sealed class RainOcclusionGrid
             }
         }
         PendingCells = pending;
-        if (pending == 0)
-        {
-            if (_completeOrigin != (originX, originZ))
-                _completeCenterY = center.Y;
-            _completeOrigin = (originX, originZ);
-        }
-        else
-        {
-            _completeOrigin = null;
-        }
+        _completeOrigin = pending == 0 ? (originX, originZ) : null;
 
         var cellCount = _heights.Length;
         for (var i = 0; i < refreshBudget && pending == 0; i++)

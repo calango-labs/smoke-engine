@@ -101,6 +101,7 @@ internal static unsafe class VulkanPostProcessRecorder
         bool AutoExposureEnabled,
         bool ColorGradingLut3DEnabled,
         ToneMapper ToneMapper,
+        float MotionBlurShutter,
         Image FsrEasuImage = default);
 
     public static void Record(
@@ -174,7 +175,7 @@ internal static unsafe class VulkanPostProcessRecorder
         }
 
         var isUpscaling = extent.Width < outputExtent.Width || extent.Height < outputExtent.Height;
-        var effectiveSharpness = ResolveSharpness(ctx.UpscalerMode, ctx.UpscalerSharpness, isUpscaling, postEnabled, extent, outputExtent);
+        var effectiveSharpness = ResolveSharpness(ctx.UpscalerMode, ctx.UpscalerSharpness, isUpscaling || ctx.Taa.Active, postEnabled, extent, outputExtent);
         var runFsrEasu = postEnabled && isUpscaling && ctx.UpscalerMode == ViewportUpscalerMode.Fsr1 &&
             effectiveSharpness > 0f && ctx.FsrEasuImage.Handle != 0;
 
@@ -207,7 +208,8 @@ internal static unsafe class VulkanPostProcessRecorder
             | (ctx.AutoExposureEnabled ? 8 : 0)
             | (ctx.ColorGradingLut3DEnabled ? 16 : 0)
             | (ctx.ToneMapper == ToneMapper.Hable ? 32 : 0)
-            | (fsrEasuActive ? 64 : 0);
+            | (ctx.ToneMapper == ToneMapper.Filmic ? 64 : 0)
+            | (fsrEasuActive ? 128 : 0);
         var postConst = new PostConstants
         {
             ExposureTone = new Vector4(exposure, splitTone, vignette, dangerPulse),
@@ -245,15 +247,16 @@ internal static unsafe class VulkanPostProcessRecorder
             AccessFlags2.None);
     }
 
+    // Upscaling and the temporal resolve both average detail away. An image that went through neither is already sharp.
     private static float ResolveSharpness(
         ViewportUpscalerMode mode,
         float sharpness,
-        bool isUpscaling,
+        bool isSoftened,
         bool postEnabled,
         Extent2D renderExtent,
         Extent2D outputExtent)
     {
-        if (!isUpscaling || !postEnabled)
+        if (!isSoftened || !postEnabled)
             return 0f;
         var clamped = Math.Clamp(sharpness, 0f, 1f);
         if (mode == ViewportUpscalerMode.Bilinear)

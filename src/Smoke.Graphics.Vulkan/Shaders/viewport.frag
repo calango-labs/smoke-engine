@@ -126,7 +126,8 @@ layout(std140, set = 1, binding = 1) uniform SceneUniforms {
     vec4 skySh[9];
     // x: cloud shadow strength (0 off), yz: cloud field drift in metres (XZ), w: cloud coverage 0-1.
     vec4 cloudShadow;
-    // Rain cell center and radii in world XZ metres. Rain weather holds intensity, base altitude and haze luminance.
+    // Rain cell center and radii in world XZ metres. Rain weather holds intensity, base altitude and haze luminance; its w is the
+    // terrain relief in metres (0: flat).
     vec4 rainRegion;
     vec4 rainWeather;
     vec4 rainCellMeta;
@@ -229,11 +230,13 @@ layout(push_constant) uniform SceneConstants {
 
 #include "viewport/shadows.glsl"
 #include "viewport/material-sampling.glsl"
+#include "viewport/stochastic-fade.glsl"
 #include "viewport/terrain-splat.glsl"
 #include "viewport/normal-mapping.glsl"
 #include "viewport/pbr.glsl"
 #include "viewport/cloud-noise.glsl"
-#include "viewport/reflections.glsl"
+#include "public/smoke_atmosphere.glsl"
+#include "public/smoke_reflections.glsl"
 #include "viewport/rain-exposure.glsl"
 #include "viewport/cloud-shadow.glsl"
 // Sky irradiance / pi for a unit world-space normal: the colour a uniform sky of that colour would give.
@@ -347,6 +350,7 @@ void main() {
     }
     bool splat = matSurfaceFlags.z > 0.5;
     float splatHeight = 0.5;
+    float reliefSunlit = 1.0;
     float shoreHeight = 1.0;
     float splatViewMeters = length(inViewDirection) / max(scene.modelScale, 1e-4);
     vec4 baseTex;
@@ -375,12 +379,21 @@ void main() {
         float arrayRoughness = 1.0;
         normal = geomNormal;
         if (distantWeight < 1.0) {
-            // No parallax offset here: hex tiling shifts every tile at random, so a height read at the plain coordinate belongs to
-            // another part of the scan and the offset tore pebbles and leaves into shreds.
+            // Relief fades out before the hex tiling ends, and on slopes, which other projections texture.
+            float reliefNear = shadow.rainWeather.w > 0.0
+                ? (1.0 - smoothstep(10.0, 24.0, splatViewMeters)) * smoothstep(0.78, 0.92, geomNormal.y) : 0.0;
+            vec2 reliefOffset = vec2(0.0);
+            if (reliefNear > 0.0) {
+                vec3 relief = traceSplatRelief(groundUv, dx, dy, weights, geomNormal, normalize(inViewDirection),
+                    normalize(shadow.lightDirection.xyz), shadow.rainWeather.w * reliefNear, smokeReflectionNoise(gl_FragCoord.xy));
+                reliefOffset = relief.xy;
+                reliefSunlit = mix(1.0, relief.z, reliefNear);
+            }
             vec3 tNormal;
             float sideRock;
             vec3 sideRockNormal;
-            sampleSplatArrays(groundUv, dx, dy, scenePos, sceneDx, sceneDy, geomNormal, weights,
+            float broad = shadow.rainWeather.w > 0.0 ? 1.0 - smoothstep(30.0, 80.0, splatViewMeters) : 0.0;
+            sampleSplatArrays(groundUv, dx, dy, reliefOffset, broad, scenePos, sceneDx, sceneDy, geomNormal, weights,
                               matPbrParams.z, splatViewMeters, albedo, arrayRoughness, tNormal, sideRock, sideRockNormal, splatHeight);
             // Add tactile close-up micro-grain normal relief on earth, paths and rock.
             float microFade = 1.0 - smoothstep(5.0, 19.0, splatViewMeters);
@@ -481,14 +494,7 @@ void main() {
     const bool isAlphaBlend = false;
 #endif
     if (!isAlphaBlend && color.a < 0.999) {
-        const float bayer4[16] = float[16](
-             0.5 / 16.0,  8.5 / 16.0,  2.5 / 16.0, 10.5 / 16.0,
-            12.5 / 16.0,  4.5 / 16.0, 14.5 / 16.0,  6.5 / 16.0,
-             3.5 / 16.0, 11.5 / 16.0,  1.5 / 16.0,  9.5 / 16.0,
-            15.5 / 16.0,  7.5 / 16.0, 13.5 / 16.0,  5.5 / 16.0
-        );
-        ivec2 cell = ivec2(gl_FragCoord.xy) & 3;
-        if (color.a <= bayer4[cell.y * 4 + cell.x])
+        if (color.a <= stochasticFadeThreshold(ivec2(gl_FragCoord.xy), shadow.jitter.x, shadow.waveTime.z))
             discard;
     }
 
@@ -720,15 +726,22 @@ void main() {
         float porosity = clamp((roughness - 0.2) / 0.5, 0.0, 1.0) * (1.0 - metallic);
         vec3 wetAlbedo = mix(baseColor * 0.55, baseColor * baseColor * 0.85, 0.35);
         baseColor = mix(baseColor, wetAlbedo, wetness * porosity);
-        // Wet grass and soil stay matte: a film of water over them made distant fields mirror the horizon.
-        roughness = mix(roughness, splat ? max(roughness * 0.75, 0.6) : roughness * 0.45, wetness);
+        // Wet grass and soil stay matte far away: a film of water over them made distant fields mirror the horizon. Near the
+        // camera the hollows between the stones of a level soil hold that film, and shine between matte grains.
+        float level = smoothstep(0.93, 0.985, geomNormal.y);
+        float near = splat ? 1.0 - smoothstep(14.0, 45.0, splatViewMeters) : 0.0;
+        float film = near * level * smoothstep(0.62, 0.30, splatHeight) * smoothstep(0.35, 0.9, wetness);
+        roughness = mix(roughness, splat ? mix(max(roughness * 0.75, 0.6), 0.26, film) : roughness * 0.45, wetness);
+        normal = normalize(mix(normal, geomNormal, film * 0.65));
         // Standing water on flat open ground, in patches that spread as the puddles grow: a dark, smooth mirror over the
         // surface, flat whatever the surface's normal map says.
-        float level = smoothstep(0.93, 0.985, geomNormal.y);
         if (shadow.surfaceWetness.y > 0.0 && level > 0.0) {
             float patches = splatValueNoise(trueWorldPos.xz / 3.7 + 17.0) * 0.7 + splatValueNoise(trueWorldPos.xz / 1.1 + 5.0) * 0.3;
-            // At their widest about a sixth of the ground: more turned open fields into lakes of mirrored sky.
-            float edge = 1.0 - 0.3 * shadow.surfaceWetness.y;
+            // The relief of the soil breaks the outline: water fills the hollows first and stones stand out of it.
+            patches += (0.5 - splatHeight) * 0.22 * near;
+            // At their widest about a sixth of the ground: more turned open fields into lakes of mirrored sky. Up close, where
+            // they mirror the scene instead, about a quarter.
+            float edge = 1.0 - (0.3 + 0.08 * near) * shadow.surfaceWetness.y;
             float puddle = smoothstep(edge, edge + 0.05, patches) * level * exposure;
             puddleMask = puddle;
             // A darker band of soaked ground rings each puddle.
@@ -741,8 +754,17 @@ void main() {
         }
     }
 #endif
+    // Specular anti-aliasing: normals that turn within a pixel widen the highlight instead of making it flicker (Tokuyoshi and
+    // Kaplanyan 2019). The water filters its own waves.
+    vec3 normalDx = dFdx(normal);
+    vec3 normalDy = dFdy(normal);
+    if (shaderPreset != 3 && puddleMask <= 0.0) {
+        float alpha = roughness * roughness;
+        float spread = min(0.5 * (dot(normalDx, normalDx) + dot(normalDy, normalDy)), 0.18);
+        roughness = sqrt(sqrt(min(alpha * alpha + spread, 1.0)));
+    }
     vec3 f0 = mix(vec3(shaderPreset == 3 ? 0.02 : 0.04), baseColor, metallic);
-    float lit = sampleShadow(surfacePosition, geomNormal, dot(geomNormal, lightDirection)) * cloudShadowFactor(worldPosition);
+    float lit = sampleShadow(surfacePosition, geomNormal, dot(geomNormal, lightDirection)) * cloudShadowFactor(worldPosition) * reliefSunlit;
     vec3 directTerm;
     vec3 ambient;
     bool specularEnabled = shadow.localLightCount.w > 0.5;
@@ -779,8 +801,9 @@ void main() {
             // What the mirror ray meets on screen replaces the environment map, and is not dimmed by the surface's own shadow.
             float traced = 0.0;
 #ifndef SMOKE_LEAN_OPAQUE
-            if (roughness < 0.35 && shadow.reflectionCenter.w >= 0.0) {
-                vec4 reflection = traceScreenReflection(trueWorldPos + geomNormal * 0.05, reflDir, roughness);
+            if (roughness < 0.5 && shadow.reflectionCenter.w >= 0.0) {
+                vec4 reflection = smokeTraceReflection(trueWorldPos + geomNormal * 0.05, reflDir, roughness,
+                    shaderPreset == 3 ? 600.0 : 60.0);
                 envColor = mix(envColor, reflection.rgb, reflection.a);
                 traced = reflection.a;
             }
@@ -789,6 +812,8 @@ void main() {
             // Sample pre-integrated 2D FP16 BRDF LUT (scale, bias) for energy-conserving split-sum IBL.
             vec2 brdfSample = texture(brdfLut, vec2(nDotV, clamp(roughness, 0.0, 1.0))).rg;
             vec3 envBrdf = f0 * brdfSample.x + vec3(brdfSample.y);
+            // Light that bounces more than once between microfacets, which the lookup leaves out: rough metals keep their energy.
+            envBrdf *= 1.0 + f0 * (1.0 / max(brdfSample.x + brdfSample.y, 0.1) - 1.0);
             // Specular occlusion: reflections are suppressed in shadow and when the mirror ray dips into the surface.
             float specOcc = mix(clamp(0.35 + 0.65 * lit, 0.0, 1.0), 1.0, traced) * (shaderPreset == 3 ? 1.0 : smoothstep(-0.25, 0.15, dot(reflDir, geomNormal)));
             vec3 envSpec = envColor * envBrdf * specOcc;
@@ -1053,7 +1078,7 @@ void main() {
     }
     if (shadow.fogDistances.w > 0.5) {
         float distanceToEye = length(inViewDirection) * shadow.fogDistances.z;
-        float fog = smoothstep(shadow.fogDistances.x, shadow.fogDistances.y, distanceToEye);
+        float fog = smokeFogAmount(shadow.fogDistances, distanceToEye);
         if (shadow.atmosphereParams.x > 0.0) {
             // Integrate a linear density ramp below the fog plane along the entire view ray.
             // When it crosses the plane only the submerged triangular segment contributes.
@@ -1066,12 +1091,7 @@ void main() {
             float heightMist = (1.0 - exp(-opticalDepth)) * smoothstep(2.0, max(shadow.fogDistances.y, 2.001), distanceToEye);
             fog = clamp(max(fog, heightMist * 0.75), 0.0, 1.0);
         }
-        vec3 fogTint = shadow.fogColor.rgb;
-        if (shadow.fogColor.w > 0.0) {
-            float sunInscatter = pow(max(dot(-viewDirection, lightDirection), 0.0), 8.0);
-            fogTint += lightColor * (sunInscatter * shadow.fogColor.w * 0.35);
-        }
-        shaded = mix(shaded, fogTint, fog);
+        shaded = mix(shaded, smokeAirColor(shadow.fogColor, -viewDirection, lightDirection, lightColor), smokeAirShare(fog));
 #ifndef SMOKE_LEAN_OPAQUE
         if (shadow.rainWeather.x > 0.0) {
             // Distance through the footprint between the camera and this fragment. This also veils hills behind a cell.

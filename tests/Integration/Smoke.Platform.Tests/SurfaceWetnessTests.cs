@@ -38,6 +38,16 @@ public sealed class SurfaceWetnessTests
         Assert.Equal((-128, -128), origin256);
     }
 
+    [Fact]
+    public void VerticalTeleportRestartsPartiallyMeasuredWindow()
+    {
+        using var world = new PhysicsWorld(Vector3.Zero);
+        var grid = new RainOcclusionGrid(16);
+        grid.Update(world, Vector3.Zero, rayBudget: 64);
+        grid.Update(world, new Vector3(0f, 80f, 0f), rayBudget: 16);
+        Assert.Equal(16 * 16 - 16, grid.PendingCells);
+    }
+
     [Theory]
     [InlineData(128)]
     [InlineData(256)]

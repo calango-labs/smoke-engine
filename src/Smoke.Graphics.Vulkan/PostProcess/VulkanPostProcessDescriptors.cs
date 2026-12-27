@@ -11,8 +11,8 @@ internal sealed unsafe class VulkanPostProcessDescriptors(IVulkanPassHost host)
     private DescriptorPool _pool;
     private DescriptorSet _postSet;
     private DescriptorSet _postFsrSet;
-    // The TAA-resolved post sets read the resolved history image k.
-    private readonly DescriptorSet[] _postTaaSets = new DescriptorSet[2];
+    // The TAA-resolved post sets read the resolved history image k, or its motion-blurred copy.
+    private readonly DescriptorSet[] _postTaaSets = new DescriptorSet[VulkanTaaTargets.Count];
 
     public DescriptorSet PostSet => _postSet;
     public DescriptorSet PostFsrSet => _postFsrSet;
@@ -34,7 +34,7 @@ internal sealed unsafe class VulkanPostProcessDescriptors(IVulkanPassHost host)
         var vk = host.Vk;
         var device = host.Device;
         var hasFsr = fsrEasuView.Handle != 0;
-        var setCount = hasFsr ? 4u : 3u;
+        var setCount = 1u + VulkanTaaTargets.Count + (hasFsr ? 1u : 0u);
         var samplerCount = setCount * 6u;
         var poolSizes = stackalloc DescriptorPoolSize[2]
         {
@@ -59,7 +59,7 @@ internal sealed unsafe class VulkanPostProcessDescriptors(IVulkanPassHost host)
             [linear, linear, linear, nearest, colorLut3DSampler],
             exposureBuffer, exposureBufferBytes, ssaoTargets.ViewB, linear);
 
-        for (var k = 0; k < 2; k++)
+        for (var k = 0; k < VulkanTaaTargets.Count; k++)
         {
             _postTaaSets[k] = AllocateSet(layouts.PostSetLayout);
             WritePostSet(_postTaaSets[k],

@@ -17,6 +17,7 @@ public sealed class NavMeshQuery
 
     private const int MaxCorridorPolys = 256;
     private const int MaxStraightPathPoints = 256;
+    // How far a route may stray outside the box around its two ends. A goal that needs a longer detour gets a partial path.
 
     private readonly NavMeshWorld _world;
     private readonly PrewarmableNavMeshQuery _query;
@@ -64,9 +65,6 @@ public sealed class NavMeshQuery
 
     /// <summary>Nodes the last path search opened in the Detour node pool.</summary>
     public int LastVisitedNodes { get; private set; }
-
-    /// <summary>Nodes the last path search opened, which is what it cost.</summary>
-    internal int VisitedNodes => LastVisitedNodes;
 
     /// <summary>Finds the nearest walkable surface point within <paramref name="halfExtents"/> of <paramref name="position"/>.</summary>
     public bool TryFindNearestPoint(
@@ -122,7 +120,10 @@ public sealed class NavMeshQuery
     {
         isPartial = false;
         if (outWaypoints.IsEmpty)
+        {
+            LastVisitedNodes = 0;
             return 0;
+        }
 
         var straightCount = PlanStraightPath(start, end, halfExtents, Math.Min(outWaypoints.Length, MaxStraightPathPoints),
             out isPartial, in filter);
@@ -227,6 +228,7 @@ public sealed class NavMeshQuery
         in NavMeshFilterConfig? filter)
     {
         isPartial = false;
+        LastVisitedNodes = 0;
         if (_world.IsEmpty)
             return 0;
 

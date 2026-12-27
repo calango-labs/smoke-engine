@@ -61,16 +61,18 @@ internal sealed unsafe class VulkanComputePostProcess(IVulkanPassHost host, int 
     private Pipeline _fsrEasuPipeline;
     private PipelineCache _pipelineCache;
     private string? _shaderOverrideDirectory;
+    private Pipeline _motionBlurPipeline;
 
     private DescriptorPool _pool;
     private DescriptorSet _ssaoSet;
     private DescriptorSet _bloomDownHdrSet;
-    private readonly DescriptorSet[] _bloomDownTaaSets = new DescriptorSet[2];
+    private readonly DescriptorSet[] _bloomDownTaaSets = new DescriptorSet[VulkanTaaTargets.Count];
     private readonly DescriptorSet[] _bloomDownMipSets = new DescriptorSet[maxBloomMips];
     private readonly DescriptorSet[] _bloomUpMipSets = new DescriptorSet[maxBloomMips];
-    private readonly DescriptorSet[] _taaSets = new DescriptorSet[2];
+    // 0 and 1 resolve against history image k; 2 and 3 blur resolved image k - 2 into the motion blur image.
+    private readonly DescriptorSet[] _taaSets = new DescriptorSet[4];
     private DescriptorSet _fsrEasuHdrSet;
-    private readonly DescriptorSet[] _fsrEasuTaaSets = new DescriptorSet[2];
+    private readonly DescriptorSet[] _fsrEasuTaaSets = new DescriptorSet[VulkanTaaTargets.Count];
     private DescriptorImageInfo _cloudDistance;
 
     /// <summary>Whether the cloud distance given to <see cref="SetCloudDistance"/> belongs to this frame.</summary>
@@ -166,6 +168,7 @@ internal sealed unsafe class VulkanComputePostProcess(IVulkanPassHost host, int 
         _bloomDownsamplePipeline = CreateComputePipeline(vk, device, pipelineCache, _bloomLayout, "Smoke.Graphics.Vulkan.Shaders.bloom_downsample.comp.spv", "compute bloom down", overrideDirectory: shaderOverrideDirectory);
         _bloomUpsamplePipeline = CreateComputePipeline(vk, device, pipelineCache, _bloomLayout, "Smoke.Graphics.Vulkan.Shaders.bloom_upsample.comp.spv", "compute bloom up", overrideDirectory: shaderOverrideDirectory);
         _taaPipeline = CreateComputePipeline(vk, device, pipelineCache, _taaLayout, "Smoke.Graphics.Vulkan.Shaders.taa.comp.spv", "compute taa", overrideDirectory: shaderOverrideDirectory);
+        _motionBlurPipeline = CreateComputePipeline(vk, device, pipelineCache, _taaLayout, "Smoke.Graphics.Vulkan.Shaders.motion_blur.comp.spv", "compute motion blur", overrideDirectory: shaderOverrideDirectory);
     }
 
     public void EnsureFsrEasuPipeline(PipelineCache pipelineCache, string? shaderOverrideDirectory = null)
@@ -196,11 +199,11 @@ internal sealed unsafe class VulkanComputePostProcess(IVulkanPassHost host, int 
         var device = host.Device;
         var mipCount = bloomPyramid.MipCount;
         var hasFsr = fsrEasuView.Handle != 0;
-        var singleSets = 1 + 1 + 2 + Math.Max(0, mipCount - 1) + Math.Max(0, mipCount - 1) + (hasFsr ? 3 : 0);
-        var totalSets = (uint)(singleSets + 2);
-        // Two TAA sets with four samplers each, and the second sampler and image of the ambient occlusion set.
-        var samplerCount = (uint)(singleSets + 9);
-        var storageCount = (uint)(singleSets + 3);
+        var singleSets = 1 + 1 + VulkanTaaTargets.Count + Math.Max(0, mipCount - 1) + Math.Max(0, mipCount - 1) + (hasFsr ? 1 + VulkanTaaTargets.Count : 0);
+        var totalSets = (uint)(singleSets + _taaSets.Length);
+        // The TAA and motion blur sets have four samplers each; the ambient occlusion set has a second sampler and image.
+        var samplerCount = (uint)(singleSets + 4 * _taaSets.Length + 1);
+        var storageCount = (uint)(singleSets + _taaSets.Length + 1);
 
         _motionBuffer.ExcludeFromMeshUsage = true;
         host.CreateBuffer((ulong)(RigidMotionTracker.Capacity * sizeof(Matrix4x4)),
@@ -209,7 +212,7 @@ internal sealed unsafe class VulkanComputePostProcess(IVulkanPassHost host, int 
         {
             new DescriptorPoolSize { Type = DescriptorType.CombinedImageSampler, DescriptorCount = samplerCount },
             new DescriptorPoolSize { Type = DescriptorType.StorageImage, DescriptorCount = storageCount },
-            new DescriptorPoolSize { Type = DescriptorType.StorageBuffer, DescriptorCount = 2 }
+            new DescriptorPoolSize { Type = DescriptorType.StorageBuffer, DescriptorCount = (uint)_taaSets.Length }
         };
         var poolInfo = new DescriptorPoolCreateInfo
         {
@@ -229,14 +232,18 @@ internal sealed unsafe class VulkanComputePostProcess(IVulkanPassHost host, int 
         _bloomDownHdrSet = Allocate(_singleSamplerSingleStorageLayout);
         WriteSamplerAndStorage(_bloomDownHdrSet, linear, hdrColorView, bloomPyramid.GetMipView(0));
 
-        for (var k = 0; k < 2; k++)
+        for (var k = 0; k < VulkanTaaTargets.Count; k++)
         {
             _bloomDownTaaSets[k] = Allocate(_singleSamplerSingleStorageLayout);
             WriteSamplerAndStorage(_bloomDownTaaSets[k], linear, taaTargets.GetView(k), bloomPyramid.GetMipView(0));
+        }
 
+        for (var k = 0; k < _taaSets.Length; k++)
+        {
+            var source = k % 2;
+            var target = k < 2 ? 1 - source : VulkanTaaTargets.MotionBlurIndex;
             _taaSets[k] = Allocate(_taaComputeLayout);
-            var target = 1 - k;
-            WriteTaaSet(_taaSets[k], nearest, linear, hdrColorView, taaTargets.GetView(k), sceneDepthSampledView, taaTargets.GetView(target));
+            WriteTaaSet(_taaSets[k], nearest, linear, hdrColorView, taaTargets.GetView(source), sceneDepthSampledView, taaTargets.GetView(target));
             WriteCloudDistance(_taaSets[k]);
         }
 
@@ -256,7 +263,7 @@ internal sealed unsafe class VulkanComputePostProcess(IVulkanPassHost host, int 
         {
             _fsrEasuHdrSet = Allocate(_singleSamplerSingleStorageLayout);
             WriteSamplerAndStorage(_fsrEasuHdrSet, nearest, hdrColorView, fsrEasuView);
-            for (var k = 0; k < 2; k++)
+            for (var k = 0; k < VulkanTaaTargets.Count; k++)
             {
                 _fsrEasuTaaSets[k] = Allocate(_singleSamplerSingleStorageLayout);
                 WriteSamplerAndStorage(_fsrEasuTaaSets[k], nearest, taaTargets.GetView(k), fsrEasuView);
@@ -353,6 +360,21 @@ internal sealed unsafe class VulkanComputePostProcess(IVulkanPassHost host, int 
 
             TransitionGeneralToShaderRead(vk, cmd, dstImg, 0, 1, PipelineStageFlags2.ComputeShaderBit | PipelineStageFlags2.FragmentShaderBit);
             taaOut = target;
+
+            // The history stays sharp: the blur writes a copy that only bloom and the composite read. Menus blur the scene themselves.
+            if (ctx.MotionBlurShutter > 0f && !blurActive && SingleSample && taaConst.Center.W > 0f && _readbackPipeline.Handle == 0)
+            {
+                var blurred = taaTargets.GetImage(VulkanTaaTargets.MotionBlurIndex);
+                TransitionColorToGeneral(vk, cmd, blurred, 0, 1, readModifyWrite: false);
+                vk.CmdBindPipeline(cmd, PipelineBindPoint.Compute, _motionBlurPipeline);
+                var blurSet = _taaSets[2 + target];
+                vk.CmdBindDescriptorSets(cmd, PipelineBindPoint.Compute, _taaLayout, 0, 1, &blurSet, 0, null);
+                taaConst.PrevCenter.W = ctx.MotionBlurShutter;
+                vk.CmdPushConstants(cmd, _taaLayout, ShaderStageFlags.ComputeBit, 0, (uint)sizeof(TaaComputeConstants), &taaConst);
+                vk.CmdDispatch(cmd, (renderExtent.Width + 7u) / 8u, (renderExtent.Height + 7u) / 8u, 1);
+                TransitionGeneralToShaderRead(vk, cmd, blurred, 0, 1, PipelineStageFlags2.ComputeShaderBit | PipelineStageFlags2.FragmentShaderBit);
+                taaOut = VulkanTaaTargets.MotionBlurIndex;
+            }
         }
 
         if (aoActive || contactActive)
@@ -495,6 +517,8 @@ internal sealed unsafe class VulkanComputePostProcess(IVulkanPassHost host, int 
         _readbackPipeline = default;
         if (_taaPipeline.Handle != 0) vk.DestroyPipeline(device, _taaPipeline, null);
         if (_fsrEasuPipeline.Handle != 0) vk.DestroyPipeline(device, _fsrEasuPipeline, null);
+        if (_motionBlurPipeline.Handle != 0) vk.DestroyPipeline(device, _motionBlurPipeline, null);
+        _motionBlurPipeline = default;
         if (_ssaoLayout.Handle != 0) vk.DestroyPipelineLayout(device, _ssaoLayout, null);
         if (_bloomLayout.Handle != 0) vk.DestroyPipelineLayout(device, _bloomLayout, null);
         if (_taaLayout.Handle != 0) vk.DestroyPipelineLayout(device, _taaLayout, null);

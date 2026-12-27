@@ -151,7 +151,15 @@ public sealed class MotionMatchingDatabase
 
         var restModel = new Matrix4x4[skeleton.JointCount];
         SkeletonPose.ComputeModelTransforms(skeleton, skeleton.RestPose, restModel);
-        var restHipsForward = ExtractForwardXZ(restModel[hips]);
+        var restForward = ResolveRestCharacterForwardXZ(restModel, leftFoot, leftToe, rightFoot, rightToe);
+        var hipsLocalForward = -Vector3.UnitZ;
+        if (Matrix4x4.Invert(restModel[hips], out var invRestHips))
+        {
+            var transformed = Vector3.TransformNormal(restForward, invRestHips);
+            var lenSq = transformed.LengthSquared();
+            if (lenSq > 1e-8f)
+                hipsLocalForward = transformed / MathF.Sqrt(lenSq);
+        }
 
         var leftTracker = leftToe >= 0 ? new FootContactTracker(leftFoot, leftToe, restModel) : null;
         var rightTracker = rightToe >= 0 ? new FootContactTracker(rightFoot, rightToe, restModel) : null;
@@ -175,7 +183,10 @@ public sealed class MotionMatchingDatabase
             leftTracker?.Reset();
             rightTracker?.Reset();
 
-            var avgVel = clip.Metadata is { IsValidated: true } meta ? meta.AverageVelocity : Vector3.Zero;
+            var avgVel = clip.Metadata is { IsValidated: true } meta
+                ? meta.AverageVelocity
+                : EstimateInPlaceVelocity(skeleton, clip, hips, leftFoot, rightFoot,
+                    restModel[leftFoot].Translation.Y, restModel[rightFoot].Translation.Y, pose, model);
 
             for (var s = 0; s <= steps; s++)
             {
@@ -184,7 +195,7 @@ public sealed class MotionMatchingDatabase
 
                 SampleModel(skeleton, clip, t, pose, model);
                 var hipsPos0 = model[hips].Translation;
-                var forward0 = ExtractForwardXZ(model[hips], restHipsForward);
+                var forward0 = ExtractForwardXZ(model[hips], hipsLocalForward, restForward);
                 var yaw0 = MathF.Atan2(-forward0.X, -forward0.Z);
                 var invYaw0 = Quaternion.CreateFromAxisAngle(Vector3.UnitY, -yaw0);
                 var lFoot0 = model[leftFoot].Translation;
@@ -208,11 +219,11 @@ public sealed class MotionMatchingDatabase
 
                 // Previous sample for velocities.
                 var tPrev = loops ? clip.WrapTime(t - dt) : MathF.Max(0f, t - dt);
-                var actualDt = MathF.Abs(t - tPrev);
+                var actualDt = loops ? dt : MathF.Abs(t - tPrev);
                 if (actualDt < 1e-5f) actualDt = dt;
                 SampleModel(skeleton, clip, tPrev, pose, model);
-                var hipsPrev = model[hips].Translation - avgVel * dt;
-                var forwardPrev = ExtractForwardXZ(model[hips], restHipsForward);
+                var hipsPrev = model[hips].Translation - avgVel * actualDt;
+                var forwardPrev = ExtractForwardXZ(model[hips], hipsLocalForward, restForward);
                 var yawPrev = MathF.Atan2(-forwardPrev.X, -forwardPrev.Z);
                 var lFootPrev = model[leftFoot].Translation;
                 var rFootPrev = model[rightFoot].Translation;
@@ -227,7 +238,7 @@ public sealed class MotionMatchingDatabase
                     SampleModel(skeleton, clip, tFut, pose, model);
                     var worldDelta = (model[hips].Translation + avgVel * horizon) - hipsPos0;
                     var localDelta = Vector3.Transform(worldDelta, invYaw0);
-                    var futForward = Vector3.Transform(ExtractForwardXZ(model[hips], restHipsForward), invYaw0);
+                    var futForward = Vector3.Transform(ExtractForwardXZ(model[hips], hipsLocalForward, restForward), invYaw0);
                     vec[h * 4 + 0] = localDelta.X;
                     vec[h * 4 + 1] = localDelta.Z;
                     vec[h * 4 + 2] = futForward.X;
@@ -318,9 +329,112 @@ public sealed class MotionMatchingDatabase
         SkeletonPose.ComputeModelTransforms(skeleton, pose, model);
     }
 
-    private static Vector3 ExtractForwardXZ(in Matrix4x4 m, Vector3 fallback = default)
+    private static Vector3 ResolveRestCharacterForwardXZ(
+        ReadOnlySpan<Matrix4x4> restModel,
+        int leftFoot,
+        int leftToe,
+        int rightFoot,
+        int rightToe)
     {
-        var raw = Vector3.TransformNormal(-Vector3.UnitZ, m);
+        var sum = Vector3.Zero;
+        if (leftToe >= 0)
+        {
+            var d = restModel[leftToe].Translation - restModel[leftFoot].Translation;
+            d.Y = 0f;
+            if (d.LengthSquared() > 1e-6f)
+                sum += Vector3.Normalize(d);
+        }
+        if (rightToe >= 0)
+        {
+            var d = restModel[rightToe].Translation - restModel[rightFoot].Translation;
+            d.Y = 0f;
+            if (d.LengthSquared() > 1e-6f)
+                sum += Vector3.Normalize(d);
+        }
+        if (sum.LengthSquared() > 1e-6f)
+            return Vector3.Normalize(sum);
+
+        var right = restModel[rightFoot].Translation - restModel[leftFoot].Translation;
+        right.Y = 0f;
+        if (right.LengthSquared() > 1e-6f)
+        {
+            var fwd = Vector3.Cross(Vector3.UnitY, Vector3.Normalize(right));
+            if (fwd.LengthSquared() > 1e-6f)
+                return Vector3.Normalize(fwd);
+        }
+        return -Vector3.UnitZ;
+    }
+
+    private static Vector3 EstimateInPlaceVelocity(
+        Skeleton skeleton,
+        AnimationClip clip,
+        int hips,
+        int leftFoot,
+        int rightFoot,
+        float restLeftY,
+        float restRightY,
+        JointTransform[] pose,
+        Matrix4x4[] model)
+    {
+        if (clip.Duration <= 1e-4f)
+            return Vector3.Zero;
+
+        var frames = Math.Max(2, (int)MathF.Round(clip.Duration * 30f));
+        var step = clip.Duration / frames;
+
+        SampleModel(skeleton, clip, 0f, pose, model);
+        var hipsStart = model[hips].Translation;
+        SampleModel(skeleton, clip, clip.Duration, pose, model);
+        var hipsEnd = model[hips].Translation;
+        var rootDisp = hipsEnd - hipsStart;
+        rootDisp.Y = 0f;
+        // Root-motion clips already carry their horizontal progression on the hips track.
+        if (rootDisp.Length() / clip.Duration > 0.15f)
+            return Vector3.Zero;
+
+        var prevLeft = Vector3.Zero;
+        var prevRight = Vector3.Zero;
+        var stanceVelSum = Vector3.Zero;
+        var stanceSamples = 0;
+        var allVelSum = Vector3.Zero;
+        var allSamples = 0;
+        const float maxStanceHeightMeters = 0.045f;
+
+        for (var f = 0; f <= frames; f++)
+        {
+            var t = clip.Duration * f / frames;
+            SampleModel(skeleton, clip, t, pose, model);
+            var curLeft = model[leftFoot].Translation;
+            var curRight = model[rightFoot].Translation;
+            if (f > 0)
+            {
+                var leftAbove = 0.5f * (prevLeft.Y + curLeft.Y) - restLeftY;
+                var rightAbove = 0.5f * (prevRight.Y + curRight.Y) - restRightY;
+                var leftLower = leftAbove <= rightAbove;
+                var delta = leftLower ? (curLeft - prevLeft) : (curRight - prevRight);
+                delta.Y = 0f;
+                // Opposite of the stance foot's backward slide gives the character's progression velocity.
+                var vel = -delta / step;
+                allVelSum += vel;
+                allSamples++;
+                if (MathF.Min(leftAbove, rightAbove) <= maxStanceHeightMeters)
+                {
+                    stanceVelSum += vel;
+                    stanceSamples++;
+                }
+            }
+            prevLeft = curLeft;
+            prevRight = curRight;
+        }
+
+        if (stanceSamples > 0)
+            return stanceVelSum / stanceSamples;
+        return allSamples > 0 ? allVelSum / allSamples : Vector3.Zero;
+    }
+
+    private static Vector3 ExtractForwardXZ(in Matrix4x4 m, Vector3 localForward, Vector3 fallback = default)
+    {
+        var raw = Vector3.TransformNormal(localForward, m);
         raw.Y = 0f;
         var lenSq = raw.LengthSquared();
         if (lenSq > 1e-8f)

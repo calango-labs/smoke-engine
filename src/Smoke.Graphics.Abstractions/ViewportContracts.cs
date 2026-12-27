@@ -563,6 +563,7 @@ public interface IRenderSettings
     float RenderScale { get => 1f; set { } }
     DynamicRenderScaleSettings DynamicRenderScale { get => default; set { } }
     ViewportUpscalerMode UpscalerMode { get => ViewportUpscalerMode.Fsr1; set { } }
+    /// <summary>Sharpening, 0 to 1, after upscaling and after temporal anti-aliasing. <see cref="ViewportUpscalerMode.Bilinear"/> sharpens only what it upscales.</summary>
     float UpscalerSharpness { get => 0.5f; set { } }
     bool BloomEnabled { get; set; }
     /// <summary>Enables 16-bit float HDR scene rendering. False selects linear RGBA8, clips highlights and disables temporal AA because motion codes require floating-point alpha.</summary>
@@ -599,8 +600,8 @@ public interface IRenderSettings
     /// <summary>How wet exposed surfaces are; see <see cref="ViewportSurfaceWetness"/>.</summary>
     ViewportSurfaceWetness SurfaceWetness { get => default; set { } }
     /// <summary>
-    /// Sets the rain occlusion map, <see cref="RainOcclusionLayout.CellCount"/> heights laid out as <see cref="RainOcclusionLayout"/>
-    /// describes, around the given centre. An empty span clears it, and every surface then counts as exposed.
+    /// Sets a square height map around the given centre using <see cref="RainOcclusionLayout"/>.
+    /// Each side must satisfy <see cref="RainOcclusionLayout.IsValidResolution"/>. An empty span clears the map.
     /// </summary>
     void SetRainOcclusion(ReadOnlySpan<float> heights, Vector3 center) { }
     /// <summary>
@@ -618,6 +619,23 @@ public interface IRenderSettings
     /// resolved colour and depth. Needs temporal anti-aliasing; elsewhere the environment map alone is reflected.
     /// </summary>
     bool ScreenSpaceReflectionsEnabled { get => false; set { } }
+    /// <summary>
+    /// How long the shutter stays open for motion blur, in seconds; 0 turns it off. The blur follows the camera and moving objects
+    /// and is the same length at any frame rate. Needs temporal anti-aliasing and <see cref="ActiveMsaaSampleCount"/> 1, because
+    /// the motion of each object does not survive a multisample resolve.
+    /// </summary>
+    float MotionBlurSeconds { get => 0f; set { } }
+    /// <summary>
+    /// Thin haze between the camera and <see cref="ViewportAtmosphere.FogStart"/>, as optical depth at
+    /// <see cref="ViewportAtmosphere.FogEnd"/>. It separates near, middle and far ground; 0, the default, leaves the air clear
+    /// until the fog starts.
+    /// </summary>
+    float AerialHaze { get => 0f; set { } }
+    /// <summary>
+    /// Height in metres between the deepest and the highest point of the terrain splat layers, read from the alpha of their albedo
+    /// array. Near the camera the ground gets parallax and shades itself; 0, the default, draws it flat.
+    /// </summary>
+    float TerrainReliefMeters { get => 0f; set { } }
 }
 
 /// <summary>Camera and 3D static/skinned mesh batch submission contract.</summary>

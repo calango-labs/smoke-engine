@@ -1,6 +1,7 @@
 using Smoke.Graphics.Abstractions;
 using System.Buffers.Binary;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 
 namespace Smoke.Assets.Gltf;
@@ -379,12 +380,35 @@ public static partial class GlbMeshImporter
             }
             if (!hasTangents && !hasFoliageData && hasNormals && hasCoordinates && mat.NormalTextureIndex.HasValue)
                 GenerateLengyelTangents(vertices, indices, (int)baseVertex, positions.Count, (int)firstIndex, indices.Count);
+            if (attributes.TryGetProperty("_SMOKE_SWAY", out var swayIndexElement))
+            {
+                if (mat.FoliageCard)
+                    throw new InvalidDataException("Foliage cards store the limb sway code in _SMOKE_FOLIAGE.z, not in _SMOKE_SWAY.");
+                var sway = GetAccessor(accessors, views, swayIndexElement.GetInt32(), "SCALAR", 5126, buffer);
+                if (sway.Count != positions.Count)
+                    throw new InvalidDataException("_SMOKE_SWAY must have the same vertex count as POSITION.");
+                ApplyLimbSway(CollectionsMarshal.AsSpan(vertices).Slice((int)baseVertex, positions.Count), buffer, sway);
+            }
             primitives.Add(new MeshPrimitive(firstIndex, checked((uint)indices.Count - firstIndex), materialIndex, hasNormals));
         }
 
         if (primitives.Count == 0)
             throw new InvalidDataException($"Mesh '{name}' contains no triangle geometry.");
         return new ImportedMesh(name, vertices.ToArray(), indices.ToArray(), primitives.ToArray(), skinWeights.ToArray(), maximumJoint);
+    }
+
+    /// <summary>Multiplies the tangent handedness by the <see cref="LimbSway"/> code.</summary>
+    private static void ApplyLimbSway(Span<MeshVertex> vertices, ReadOnlySpan<byte> buffer, AccessorData sway)
+    {
+        for (var index = 0; index < vertices.Length; index++)
+        {
+            var code = ReadFloat(buffer, sway.Offset + index * sway.Stride);
+            if (!LimbSway.IsValidCode(code))
+                throw new InvalidDataException($"_SMOKE_SWAY must hold whole numbers from {LimbSway.MinimumCode} to {LimbSway.MaximumCode}.");
+            var v = vertices[index];
+            vertices[index] = new MeshVertex(v.X, v.Y, v.Z, v.R, v.G, v.B, v.NX, v.NY, v.NZ, v.U, v.V,
+                v.TX, v.TY, v.TZ, v.TW < 0f ? -code : code);
+        }
     }
 
     private static void GenerateLengyelTangents(List<MeshVertex> vertices, List<uint> indices,
