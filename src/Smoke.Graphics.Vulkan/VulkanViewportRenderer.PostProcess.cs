@@ -1,4 +1,5 @@
 using Silk.NET.Vulkan;
+using Smoke.Extensions;
 using Smoke.Graphics.Abstractions;
 using System.Numerics;
 
@@ -19,6 +20,35 @@ public sealed unsafe partial class VulkanViewportRenderer
 
     /// <summary>Screen-space contact shadows from the sun: the length of the ray in metres; 0 turns them off.</summary>
     public float ContactShadowMeters { get; set; } = 0.6f;
+
+    private float _motionBlurSeconds;
+
+    /// <inheritdoc />
+    public float MotionBlurSeconds
+    {
+        get => _motionBlurSeconds;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNotFiniteNonNegative(value);
+            _motionBlurSeconds = value;
+        }
+    }
+
+    private float _aerialHaze;
+
+    /// <inheritdoc />
+    public float AerialHaze
+    {
+        get => _aerialHaze;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNotFiniteNonNegative(value);
+            _aerialHaze = value;
+        }
+    }
+
+    // The resolved MSAA image has lost the motion of each object.
+    private bool MotionBlurRequested => MotionBlurSeconds > 0f && _msaaSamples == SampleCountFlags.Count1Bit;
 
     private readonly VulkanTaaPass _taa = new();
 
@@ -117,7 +147,7 @@ public sealed unsafe partial class VulkanViewportRenderer
 
         _ssaoTargets.Create(needSsao ? _postHalfExtent : placeholder);
         _bloomPyramid.Create(needBloom ? _postHalfExtent : placeholder, _hdrFormat);
-        _taaTargets.Create(needTaa ? _maxRenderExtent : placeholder);
+        _taaTargets.Create(needTaa ? _maxRenderExtent : placeholder, needTaa && MotionBlurRequested ? _maxRenderExtent : placeholder);
         _shadowDescriptors.UpdateReflectionHistory(_taaTargets.GetView(0), _taaTargets.GetView(1));
         _taa.Reset();
 
@@ -150,7 +180,8 @@ public sealed unsafe partial class VulkanViewportRenderer
         var upgradeBloom = needBloom &&
             (_bloomPyramid.CurrentExtent.Width < _postHalfExtent.Width || _bloomPyramid.CurrentExtent.Height < _postHalfExtent.Height);
         var upgradeTaa = needTaa &&
-            (_taaTargets.CurrentExtent.Width < _maxRenderExtent.Width || _taaTargets.CurrentExtent.Height < _maxRenderExtent.Height);
+            (_taaTargets.CurrentExtent.Width < _maxRenderExtent.Width || _taaTargets.CurrentExtent.Height < _maxRenderExtent.Height
+             || (MotionBlurRequested && (_taaTargets.MotionBlurExtent.Width < _maxRenderExtent.Width || _taaTargets.MotionBlurExtent.Height < _maxRenderExtent.Height)));
         if (!upgradeSsao && !upgradeBloom && !upgradeTaa)
             return;
 
@@ -169,7 +200,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         if (upgradeTaa)
         {
             _taaTargets.Destroy();
-            _taaTargets.Create(_maxRenderExtent);
+            _taaTargets.Create(_maxRenderExtent, MotionBlurRequested ? _maxRenderExtent : new Extent2D(1u, 1u));
             _shadowDescriptors.UpdateReflectionHistory(_taaTargets.GetView(0), _taaTargets.GetView(1));
             _taa.Reset();
         }
@@ -199,7 +230,7 @@ public sealed unsafe partial class VulkanViewportRenderer
                 Flags = CommandBufferUsageFlags.OneTimeSubmitBit
             };
             EnsureSuccess(_vk.BeginCommandBuffer(command, &beginInfo), "vkBeginCommandBuffer(post layout)");
-            var barriers = stackalloc ImageMemoryBarrier2[5];
+            var barriers = stackalloc ImageMemoryBarrier2[3 + VulkanTaaTargets.Count];
             var count = 0;
             var barrier = new ImageMemoryBarrier2
             {
@@ -230,8 +261,8 @@ public sealed unsafe partial class VulkanViewportRenderer
             // Transitioning from Undefined discards history, so only transition new TAA images.
             if (taa)
             {
-                barriers[count++] = barrier with { Image = _taaTargets.GetImage(0) };
-                barriers[count++] = barrier with { Image = _taaTargets.GetImage(1) };
+                for (var k = 0; k < VulkanTaaTargets.Count; k++)
+                    barriers[count++] = barrier with { Image = _taaTargets.GetImage(k) };
             }
             var dep = new DependencyInfo
             {
@@ -272,7 +303,8 @@ public sealed unsafe partial class VulkanViewportRenderer
             overlayRectangleCount, uiQuadCount, _deviceName, MeshName, yaw, pitch, distance, ApiVersion, elapsed, drawCount,
             _taa.Resolve(eye, modelScale, projection, _renderExtent, _maxRenderExtent), ContactShadowConstant(eye, modelScale),
             ColorGrade, _upscalerMode, _upscalerSharpness,
-            autoExposureActive, ColorGradingLut3DEnabled, ToneMapper);
+            autoExposureActive, ColorGradingLut3DEnabled, ToneMapper,
+            MotionBlurRequested ? MathF.Min(MotionBlurSeconds / MathF.Max((float)elapsed.TotalSeconds, 1e-4f), 4f) : 0f);
 
         var sampledDepthImage = _msaaSamples != SampleCountFlags.Count1Bit ? _hdrSceneTarget.ResolvedDepthImage : _depthImage;
         VulkanPostProcessRecorder.Record(

@@ -26,7 +26,7 @@ layout(push_constant) uniform PostConstants {
     vec4 grade;
     // rgb: shadow tint, w: effective upscaler sharpness.
     vec4 gradeShadow;
-    // rgb: highlight tint, w: flags (mode | (isUpscaling ? 4 : 0) | (autoExposure ? 8 : 0) | (lut3D ? 16 : 0) | (hable ? 32 : 0)).
+    // rgb: highlight tint, w: flags (mode | (isUpscaling ? 4 : 0) | (autoExposure ? 8 : 0) | (lut3D ? 16 : 0) | (hable ? 32 : 0) | (filmic ? 64 : 0)).
     vec4 gradeHighlight;
     // xy: scene UV scale (renderExtent / maxRenderExtent), zw: half-res UV scale (activeHalf / maxHalf).
     vec4 uvScales;
@@ -108,6 +108,18 @@ vec3 hableCurve(vec3 x) {
 
 vec3 hableFilm(vec3 x) {
     return clamp(hableCurve(max(x, vec3(0.0))) / hableCurve(vec3(1.0)), 0.0, 1.0);
+}
+
+// The Hable curve reaches white at 1, so clouds and glints above it burn out. Below the knee this is that curve unchanged; above
+// it the light rolls off over several stops, and the brightest colours lose saturation the way film does.
+vec3 filmicFilm(vec3 x) {
+    const float knee = 0.6;
+    const float reach = 1.0 - knee;
+    x = max(x, vec3(0.0));
+    float peak = max(x.r, max(x.g, x.b));
+    x = mix(x, vec3(peak), 0.55 * smoothstep(1.0, 9.0, peak));
+    vec3 over = max(x - knee, vec3(0.0)) / reach;
+    return hableFilm(min(x, vec3(knee)) + reach * (1.0 - 1.0 / (1.0 + over)));
 }
 
 vec3 encodeSrgb(vec3 c) {
@@ -334,8 +346,8 @@ void main() {
             float y = luma(hdr);
             float aoProtect = 1.0 - smoothstep(0.9, 2.6, y) * 0.5;
             hdr *= mix(1.0, occlusion.r, pc.aoBloom.x * aoProtect);
-            float sunlit = smoothstep(0.15, 0.9, y);
-            hdr *= mix(1.0, occlusion.g, 0.4 * sunlit * pc.shaftColor.w);
+            float sunlit = smoothstep(0.08, 0.40, y);
+            hdr *= mix(1.0, occlusion.g, 0.7 * sunlit * pc.shaftColor.w);
             // Screen-space indirect bounce (SSIL): grounds walls, characters and foliage shadows with real bounced colour.
             if (pc.aoBloom.x > 0.0) {
                 vec3 surfaceAlbedoApprox = clamp(hdr / max(y + 0.14, 0.14), vec3(0.22), vec3(1.12));
@@ -365,12 +377,15 @@ void main() {
     int postFlags = int(pc.gradeHighlight.w + 0.5);
     bool autoExposureOn = (postFlags & 8) != 0;
     bool lut3DOn = (postFlags & 16) != 0;
-    bool hableOn = (postFlags & 32) != 0;
+    bool filmicOn = (postFlags & 64) != 0;
+    // Both curves grade the encoded colour and have no split tone.
+    bool hableOn = (postFlags & 32) != 0 || filmicOn;
     float activeExposure = pc.exposureTone.x;
     if (activeExposure > 0.0) {
         if (autoExposureOn)
             activeExposure *= max(autoExposure.exposureData.x, 1e-4);
-        hdr = hableOn ? hableFilm(hdr * activeExposure) : acesFilm(hdr * activeExposure);
+        hdr *= activeExposure;
+        hdr = filmicOn ? filmicFilm(hdr) : hableOn ? hableFilm(hdr) : acesFilm(hdr);
         if (!hableOn && pc.exposureTone.y > 0.5) {
             float y = luma(hdr);
             hdr = mix(vec3(y), hdr, 1.10);

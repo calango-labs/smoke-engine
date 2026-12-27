@@ -80,6 +80,7 @@ $shaders = @(
     @("$viewport/bloom_upsample.comp", "$viewport/bloom_upsample.comp.spv", @()),
     @("$viewport/taa.comp", "$viewport/taa.comp.spv", @()),
     @("$viewport/taa.comp", "tools/Smoke.Graphics.Aot/taa.motion.comp.spv", @('-DMOTION_READBACK')),
+    @("$viewport/motion_blur.comp", "$viewport/motion_blur.comp.spv", @()),
     @("$viewport/hiz_downsample.comp", "$viewport/hiz_downsample.comp.spv", @()),
     @("$viewport/gpu_cull.comp", "$viewport/gpu_cull.comp.spv", @()),
     @("$viewport/grass_field.comp", "$viewport/grass_field.comp.spv", @()),

@@ -325,7 +325,8 @@ public sealed unsafe partial class VulkanViewportRenderer
         if (atmosphere is { } atmo)
         {
             uniforms.FogColor = new Vector4(atmo.HorizonColor, atmo.SunGlowIntensity);
-            uniforms.FogDistances = new Vector4(atmo.FogStart, atmo.FogEnd, 1f / sceneConstants.ModelScale, 1f);
+            // w: 0 without an atmosphere, otherwise 1 plus the aerial haze.
+            uniforms.FogDistances = new Vector4(atmo.FogStart, atmo.FogEnd, 1f / sceneConstants.ModelScale, 1f + AerialHaze);
             uniforms.LightColor.W = atmo.ToneMappingEnabled ? atmo.Exposure : 0f;
             var heightFogBaseScene = (atmo.HeightFogBase - sceneConstants.ModelCenter.Y) * sceneConstants.ModelScale;
             uniforms.SkyAmbient = new Vector4(atmo.SkyAmbientColor, atmo.HasHemisphereAmbient ? 1f : 0f);

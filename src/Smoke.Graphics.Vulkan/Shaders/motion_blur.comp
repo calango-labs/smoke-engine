@@ -1,0 +1,87 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Motion blur along the per-pixel motion of the camera and of moving objects, after McGuire et al. 2012, "A Reconstruction
+// Filter for Plausible Motion Blur". It reads the resolved image and writes a copy for bloom and the composite, so the temporal
+// history and the reflections traced against it stay sharp. The fastest motion around a pixel sets the direction of its taps,
+// and each tap counts only as far as its own surface moved: a blurred object spreads over what is behind it, and a still one,
+// such as the player the camera follows, keeps its edges against a moving background.
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+#include "reprojection.glsl"
+
+// Longest blur, as a share of the image height.
+const float LONGEST = 0.045;
+
+vec4 resolvedAt(vec2 pixel) {
+    vec2 size = vec2(textureSize(historyTex, 0));
+    return textureLod(historyTex, clamp(pixel, vec2(0.5), pc.dstBounds.xy - 0.5) / size, 0.0);
+}
+
+// Pixels a surface crosses while the shutter is open, and its view depth.
+vec3 shutterMotion(ivec2 pixel) {
+    float depth = viewDepthAt(pixel);
+    vec2 uv = (vec2(pixel) + 0.5) / pc.dstBounds.xy;
+    vec4 before = previousPosition(uv, depth, texelFetch(currentTex, pixel, 0).a);
+    if (before.w == 0.0)
+        return vec3(0.0, 0.0, depth);
+    vec2 motion = (uv - before.xy) * pc.dstBounds.xy;
+    // Nothing crosses half the screen in a frame: that is a camera cut.
+    if (length(motion) > 0.5 * pc.dstBounds.y)
+        return vec3(0.0, 0.0, depth);
+    motion *= pc.prevCenter.w;
+    float limit = LONGEST * pc.dstBounds.y;
+    return vec3(motion * min(1.0, limit / max(length(motion), 1e-4)), depth);
+}
+
+float cone(float distancePixels, float reach) {
+    return clamp(1.0 - distancePixels / max(reach, 0.5), 0.0, 1.0);
+}
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = ivec2(pc.dstBounds.xy);
+    if (any(greaterThanEqual(pixel, size)))
+        return;
+    vec2 at = vec2(pixel) + 0.5;
+    vec3 color = texelFetch(historyTex, pixel, 0).rgb;
+    vec3 own = shutterMotion(pixel);
+    float noise = fract(52.9829189 * fract(dot(at, vec2(0.06711056, 0.00583715))));
+
+    vec2 fastest = own.xy;
+    float limit = LONGEST * pc.dstBounds.y;
+    for (int i = 0; i < 8; i++) {
+        float angle = (float(i) + noise) * 0.78539816;
+        float radius = limit * 0.5 * ((i & 1) == 0 ? 0.35 : 0.85);
+        ivec2 near = clamp(ivec2(at + vec2(cos(angle), sin(angle)) * radius), ivec2(0), size - 1);
+        vec2 motion = shutterMotion(near).xy;
+        if (dot(motion, motion) > dot(fastest, fastest))
+            fastest = motion;
+    }
+    if (dot(fastest, fastest) < 1.0) {
+        imageStore(dstHistory, pixel, vec4(color, 1.0));
+        return;
+    }
+
+    float ownReach = length(own.xy) * 0.5;
+    const int TAPS = 10;
+    float total = 1.0;
+    vec3 sum = color;
+    for (int i = 0; i < TAPS; i++) {
+        // The shutter opens half before and half after the frame, so moving things stay where the game put them.
+        vec2 offset = fastest * ((float(i) + noise) / float(TAPS) - 0.5);
+        ivec2 tapPixel = clamp(ivec2(at + offset), ivec2(0), size - 1);
+        vec3 tap = shutterMotion(tapPixel);
+        float away = length(offset);
+        float tapReach = length(tap.xy) * 0.5;
+        float softness = 0.04 * min(tap.z, own.z);
+        float inFront = clamp(1.0 + (own.z - tap.z) / softness, 0.0, 1.0);
+        float behind = clamp(1.0 + (tap.z - own.z) / softness, 0.0, 1.0);
+        float weight = inFront * cone(away, tapReach) + behind * cone(away, ownReach)
+            + 2.0 * (1.0 - smoothstep(0.95 * tapReach, 1.05 * tapReach + 0.01, away))
+                  * (1.0 - smoothstep(0.95 * ownReach, 1.05 * ownReach + 0.01, away));
+        sum += resolvedAt(vec2(tapPixel) + 0.5).rgb * weight;
+        total += weight;
+    }
+    imageStore(dstHistory, pixel, vec4(sum / total, 1.0));
+}
