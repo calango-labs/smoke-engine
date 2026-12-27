@@ -47,10 +47,35 @@ public readonly record struct HumanoidLocomotionInput(
     float DeltaSeconds,
     float GroundSpeed = -1f,
     bool LandedFromTraversal = false,
-    float StrafeWalkInputThreshold = 0.6f,
-    float BlendedStrideMeters = -1f,
-    float FreeWalkToRunSpeed = -1f,
-    float FreeRunToWalkSpeed = -1f);
+    float StrafeWalkInputThreshold = 0.6f)
+{
+    public float BlendedStrideMeters { get; init; } = -1f;
+    public float FreeWalkToRunSpeed { get; init; } = -1f;
+    public float FreeRunToWalkSpeed { get; init; } = -1f;
+
+    public HumanoidLocomotionInput(
+        bool IsGrounded,
+        float FeetY,
+        float VerticalSpeed,
+        bool IsMoving,
+        bool IsSprinting,
+        bool IsStrafing,
+        Vector2 MoveInput,
+        float CameraYaw,
+        float DeltaSeconds,
+        float GroundSpeed,
+        bool LandedFromTraversal,
+        float StrafeWalkInputThreshold,
+        float BlendedStrideMeters,
+        float FreeWalkToRunSpeed = -1f,
+        float FreeRunToWalkSpeed = -1f)
+        : this(IsGrounded, FeetY, VerticalSpeed, IsMoving, IsSprinting, IsStrafing, MoveInput, CameraYaw, DeltaSeconds, GroundSpeed, LandedFromTraversal, StrafeWalkInputThreshold)
+    {
+        this.BlendedStrideMeters = BlendedStrideMeters;
+        this.FreeWalkToRunSpeed = FreeWalkToRunSpeed;
+        this.FreeRunToWalkSpeed = FreeRunToWalkSpeed;
+    }
+}
 
 /// <summary>Zero-allocation output of one <see cref="HumanoidLocomotionStateMachine.Step"/> call.</summary>
 public readonly record struct HumanoidLocomotionSample(
