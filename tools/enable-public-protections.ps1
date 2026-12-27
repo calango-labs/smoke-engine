@@ -5,7 +5,12 @@ $ErrorActionPreference = 'Stop'
 $repo = 'repos/calango-labs/smoke-engine'
 $rulesFile = Join-Path $PSScriptRoot '../.github/main-ruleset.json'
 $policy = Get-Content $rulesFile -Raw | ConvertFrom-Json
-$required = $policy.rules.Where({ $_.type -eq 'required_status_checks' }).parameters.required_status_checks
+# Verify the workflows during initial setup only. These checks do not gate PR merges.
+$required = @(
+    @{ context = 'Platform tests passed'; integration_id = 15368 }
+    @{ context = 'Trimming, allocations and physics'; integration_id = 15368 }
+    @{ context = 'Validate workflow definitions'; integration_id = 15368 }
+)
 
 function Invoke-EngineApi {
     param([string]$Endpoint, [string[]]$Options = @())
@@ -19,7 +24,7 @@ if ($repository.full_name -ne 'calango-labs/smoke-engine' -or $repository.defaul
     throw 'Unexpected repository or default branch.'
 }
 Write-Host "Repository $($repository.full_name) ($($repository.visibility))"
-Write-Host "Required checks $($required.context -join ', ')"
+Write-Host "Setup checks $($required.context -join ', ')"
 if (-not $Apply) { return }
 if ($repository.visibility -ne 'public' -or -not $repository.permissions.admin) {
     throw 'Application requires the public engine and repository administrator permissions.'
