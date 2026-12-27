@@ -94,6 +94,9 @@ void main() {
         }
     }
     float opacity = clamp(cloud.a, 0.0, 1.0) * visible;
+    // Seen from below, a layer near the horizon is tens of kilometres away: it dissolves into the air instead of ending in a line.
+    if (clouds.eye.y < clouds.layer.x)
+        opacity *= smoothstep(0.0, 0.14, ray.y);
 
     float facing = clamp(dot(lights.sunDirection.xyz, ray), 0.0, 1.0);
     float unblocked = min(1.0 - facing * opacity, 1.0 - facing * clamp(furthest - sceneDistance, 0.0, 1.0));

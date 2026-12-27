@@ -10,8 +10,8 @@ internal sealed unsafe class VulkanPostProcessDescriptors(IVulkanPassHost host)
 {
     private DescriptorPool _pool;
     private DescriptorSet _postSet;
-    // The TAA-resolved post sets read the resolved history image k.
-    private readonly DescriptorSet[] _postTaaSets = new DescriptorSet[2];
+    // The TAA-resolved post sets read the resolved history image k, or its motion-blurred copy.
+    private readonly DescriptorSet[] _postTaaSets = new DescriptorSet[VulkanTaaTargets.Count];
 
     public DescriptorSet PostSet => _postSet;
     public DescriptorSet GetPostTaaSet(int resolved) => _postTaaSets[resolved];
@@ -30,12 +30,12 @@ internal sealed unsafe class VulkanPostProcessDescriptors(IVulkanPassHost host)
     {
         var vk = host.Vk;
         var device = host.Device;
-        const uint setCount = 3u;
-        const uint samplerCount = 18u;
+        const uint setCount = 1u + VulkanTaaTargets.Count;
+        const uint samplerCount = 6u * setCount;
         var poolSizes = stackalloc DescriptorPoolSize[2]
         {
             new DescriptorPoolSize { Type = DescriptorType.CombinedImageSampler, DescriptorCount = samplerCount },
-            new DescriptorPoolSize { Type = DescriptorType.StorageBuffer, DescriptorCount = 3u }
+            new DescriptorPoolSize { Type = DescriptorType.StorageBuffer, DescriptorCount = setCount }
         };
         var poolInfo = new DescriptorPoolCreateInfo
         {
@@ -55,7 +55,7 @@ internal sealed unsafe class VulkanPostProcessDescriptors(IVulkanPassHost host)
             [linear, linear, linear, nearest, colorLut3DSampler],
             exposureBuffer, exposureBufferBytes, ssaoTargets.ViewB, linear);
 
-        for (var k = 0; k < 2; k++)
+        for (var k = 0; k < VulkanTaaTargets.Count; k++)
         {
             _postTaaSets[k] = AllocateSet(layouts.PostSetLayout);
             WritePostSet(_postTaaSets[k],

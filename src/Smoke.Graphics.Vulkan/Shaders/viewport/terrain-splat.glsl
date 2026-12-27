@@ -133,7 +133,117 @@ vec3 sampleDistantSplat(vec2 uv, vec2 dx, vec2 dy, float w[SPLAT_ARRAY_LAYERS]) 
     return albedo;
 }
 
-void sampleSplatArrays(vec2 uv, vec2 dx, vec2 dy, vec3 scenePos, vec3 sceneDx, vec3 sceneDy, vec3 geomN,
+// Relief: the layer heights carve the ground below the camera, so stones cover what is behind them and shade what is beside them.
+// The surface sits at SPLAT_RELIEF_LEVEL of the height range, which leaves feet neither floating nor buried.
+const float SPLAT_RELIEF_LEVEL = 0.6;
+const float SPLAT_RELIEF_GRAIN = 0.012;
+const float SPLAT_BROAD_SCALE = 0.13;
+
+// Up to two layers of up to three hex tiles, all shifted by the same offset. The tiles are only translated, never turned, so a
+// ray that keeps the weights of its own pixel stays on the scan it started on.
+struct SplatRelief {
+    vec3 tile[6]; // uv, layer
+    vec2 weight[6]; // weight, 1 / metres
+    float lod[6];
+    int count;
+};
+
+void addSplatRelief(inout SplatRelief relief, int k, vec2 uv, vec2 dx, vec2 dy, float weight) {
+    float meters = splatLayerMeters(k);
+    vec2 uvs[3];
+    vec3 w;
+    splatHexBasis(uv, meters, uvs[0], uvs[1], uvs[2], w);
+    // Drop the faint tiles, continuously, to spend about one fetch per step.
+    w = max(w - 0.12, 0.0);
+    w /= w.x + w.y + w.z;
+    // Grains under a centimetre are texture, not relief: raised, they turn into needles.
+    float grain = max(1.5 * sqrt(length(dx) * length(dy)), SPLAT_RELIEF_GRAIN);
+    float lod = log2(max(grain / meters * float(textureSize(splatAlbedoArray, 0).x), 1.0));
+    for (int i = 0; i < 3; i++) {
+        if (w[i] <= 0.0)
+            continue;
+        relief.tile[relief.count] = vec3(uvs[i], float(k));
+        relief.weight[relief.count] = vec2(w[i] * weight, 1.0 / meters);
+        relief.lod[relief.count] = lod;
+        relief.count++;
+    }
+}
+
+float splatReliefHeight(in SplatRelief relief, vec2 offset) {
+    float height = 0.0;
+    for (int i = 0; i < relief.count; i++)
+        height += textureLod(splatAlbedoArray, vec3(relief.tile[i].xy + offset * relief.weight[i].y, relief.tile[i].z), relief.lod[i]).a
+                * relief.weight[i].x;
+    return height;
+}
+
+// Offset in metres (xy) of the ground seen through this pixel, and how much of the sun reaches it past the neighbouring relief (z).
+vec3 traceSplatRelief(vec2 uv, vec2 dx, vec2 dy, float w[SPLAT_ARRAY_LAYERS], vec3 geomN, vec3 toEye, vec3 toSun, float depth, float noise) {
+    int first = 0;
+    int second = 0;
+    float firstWeight = -1.0;
+    float secondWeight = -1.0;
+    for (int k = 0; k < SPLAT_ARRAY_LAYERS; k++) {
+        if (w[k] > firstWeight) {
+            second = first;
+            secondWeight = firstWeight;
+            first = k;
+            firstWeight = w[k];
+        } else if (w[k] > secondWeight) {
+            second = k;
+            secondWeight = w[k];
+        }
+    }
+    SplatRelief relief;
+    relief.count = 0;
+    secondWeight = max(secondWeight - 0.15, 0.0);
+    addSplatRelief(relief, first, uv, dx, dy, firstWeight / (firstWeight + secondWeight));
+    if (secondWeight > 0.0)
+        addSplatRelief(relief, second, uv, dx, dy, secondWeight / (firstWeight + secondWeight));
+
+    // Horizontal travel for each metre the ray sinks. Capped, or the last metres before the horizon would smear.
+    float eyeCosine = max(dot(toEye, geomN), 0.05);
+    vec2 slide = -(toEye - geomN * eyeCosine).xz / max(eyeCosine, 0.18) * depth;
+    float steps = mix(14.0, 6.0, eyeCosine);
+    float stepSize = 1.0 / steps;
+    float level = 1.0;
+    float previousLevel = 1.0;
+    float previousGap = 1.0 - SPLAT_RELIEF_LEVEL;
+    level -= stepSize * noise;
+    float height = 1.0;
+    for (int i = 0; i < 16; i++) {
+        height = splatReliefHeight(relief, slide * (SPLAT_RELIEF_LEVEL - level));
+        float gap = level - height;
+        if (gap <= 0.0) {
+            level = mix(level, previousLevel, -gap / max(previousGap - gap, 1e-4));
+            break;
+        }
+        previousGap = gap;
+        previousLevel = level;
+        if (level <= 0.0)
+            break;
+        level = max(level - stepSize, 0.0);
+    }
+    vec2 offset = slide * (SPLAT_RELIEF_LEVEL - level);
+
+    float sunCosine = dot(toSun, geomN);
+    float sunlit = 1.0;
+    if (sunCosine > 0.02) {
+        vec2 climb = (toSun - geomN * sunCosine).xz / max(sunCosine, 0.2) * depth;
+        float blocked = 0.0;
+        for (int i = 0; i < 6; i++) {
+            float rise = (float(i) + noise + 0.15) / 6.0;
+            rise *= rise * (1.0 - level);
+            float over = splatReliefHeight(relief, offset + climb * rise) - (level + rise);
+            // Farther blockers leave a softer edge.
+            blocked = max(blocked, over / (0.05 + 0.35 * rise));
+        }
+        sunlit = 1.0 - clamp(blocked, 0.0, 1.0);
+    }
+    return vec3(offset, sunlit);
+}
+
+void sampleSplatArrays(vec2 uv, vec2 dx, vec2 dy, vec2 reliefOffset, float broad, vec3 scenePos, vec3 sceneDx, vec3 sceneDy, vec3 geomN,
                        float w[SPLAT_ARRAY_LAYERS], float normalScale, float viewDistance,
                        out vec3 albedo, out float roughness, out vec3 tNormal, out float sideRock, out vec3 sideRockNormal,
                        out float splatHeight) {
@@ -166,6 +276,10 @@ void sampleSplatArrays(vec2 uv, vec2 dx, vec2 dy, vec3 scenePos, vec3 sceneDx, v
         vec4 s;
         if (useHexTiling) {
             splatHexBasis(uv, meters, hexUv1[k], hexUv2[k], hexUv3[k], hexW[k]);
+            vec2 shift = reliefOffset / meters;
+            hexUv1[k] += shift;
+            hexUv2[k] += shift;
+            hexUv3[k] += shift;
             s = splatSampleHex(splatAlbedoArray, k, hexUv1[k], hexUv2[k], hexUv3[k], hexW[k], dx / meters, dy / meters);
         } else {
             s = splatArrayTile(splatAlbedoArray, k, uv, dx, dy);
@@ -208,6 +322,15 @@ void sampleSplatArrays(vec2 uv, vec2 dx, vec2 dy, vec3 scenePos, vec3 sceneDx, v
         albedo += samples[k].rgb * wk;
         splatHeight += samples[k].a * wk;
         float meters = splatLayerMeters(k);
+        if (broad > 0.0) {
+            // Trodden ground: the same scan, several times larger, as shallow bumps with dusty tops and darker hollows.
+            vec2 broadUv = uv * SPLAT_BROAD_SCALE + vec2(0.71, 0.19);
+            vec2 broadDx = dx * SPLAT_BROAD_SCALE * 4.0;
+            vec2 broadDy = dy * SPLAT_BROAD_SCALE * 4.0;
+            float swell = splatArrayTile(splatAlbedoArray, k, broadUv, broadDx, broadDy).a - 0.5;
+            albedo *= 1.0 + clamp(swell * 1.1, -0.30, 0.22) * wk * broad;
+            tNormal.xy += (splatArrayTile(splatNormalArray, k, broadUv, broadDx, broadDy).ag * 2.0 - 1.0) * (0.55 * wk * broad);
+        }
         vec4 nr = useHexNormals
             ? splatSampleHex(splatNormalArray, k, hexUv1[k], hexUv2[k], hexUv3[k], hexW[k], dx / meters, dy / meters)
             : splatArrayTile(splatNormalArray, k, uv, dx, dy);

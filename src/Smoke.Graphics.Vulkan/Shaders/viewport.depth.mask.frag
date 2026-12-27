@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 
 layout(location = 0) in vec4 color;
 layout(location = 4) in vec2 texCoord;
@@ -26,6 +27,16 @@ layout(std140, set = 0, binding = 5) uniform MaterialUniforms {
     vec4 pbrFlags;
     vec4 surfaceFlags;
 } material;
+// The start of viewport.frag's SceneUniforms.
+layout(std140, set = 1, binding = 1) uniform SceneUniforms {
+    mat4 sceneToShadow[4];
+    vec4 wind;
+    vec4 jitter;
+    vec4 previousWind;
+    vec4 wave[4];
+    vec4 waveTime;
+} shadow;
+#include "viewport/stochastic-fade.glsl"
 float interleavedGradientNoise(vec2 screenPos) {
     vec3 magic = vec3(0.06711056, 0.00583715, 52.9829189);
     return fract(magic.z * fract(dot(screenPos, magic.xy)));
@@ -70,14 +81,7 @@ void main() {
         }
     }
     if (color.a < 0.999) {
-        const float bayer4[16] = float[16](
-             0.5 / 16.0,  8.5 / 16.0,  2.5 / 16.0, 10.5 / 16.0,
-            12.5 / 16.0,  4.5 / 16.0, 14.5 / 16.0,  6.5 / 16.0,
-             3.5 / 16.0, 11.5 / 16.0,  1.5 / 16.0,  9.5 / 16.0,
-            15.5 / 16.0,  7.5 / 16.0, 13.5 / 16.0,  5.5 / 16.0
-        );
-        ivec2 cell = ivec2(gl_FragCoord.xy) & 3;
-        if (color.a <= bayer4[cell.y * 4 + cell.x])
+        if (color.a <= stochasticFadeThreshold(ivec2(gl_FragCoord.xy), shadow.jitter.x, shadow.waveTime.z))
             discard;
     }
 }

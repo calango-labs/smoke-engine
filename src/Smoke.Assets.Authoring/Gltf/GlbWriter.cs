@@ -299,13 +299,15 @@ public static class GlbWriter
                 }
                 writer.WriteEndObject();
 
-                if (mat.ShaderPreset is MaterialShaderPreset.Water or MaterialShaderPreset.FoliageWind || mat.BreaksUpTiling || mat.FoliageCard || mat.FoliageColors.HasValue)
+                if (mat.ShaderPreset is MaterialShaderPreset.Water or MaterialShaderPreset.FoliageWind or MaterialShaderPreset.UnlitEmissive || mat.BreaksUpTiling || mat.FoliageCard || mat.FoliageColors.HasValue)
                 {
                     writer.WriteStartObject("extras");
                     if (mat.ShaderPreset == MaterialShaderPreset.Water)
                         writer.WriteString("smokeShader", "water");
                     if (mat.ShaderPreset == MaterialShaderPreset.FoliageWind)
                         writer.WriteString("smokeShader", "foliageWind");
+                    if (mat.ShaderPreset == MaterialShaderPreset.UnlitEmissive)
+                        writer.WriteString("smokeShader", "unlit");
                     if (mat.FoliageCard)
                         writer.WriteBoolean("smokeFoliageCard", true);
                     if (mat.FoliageColors is { } palette)

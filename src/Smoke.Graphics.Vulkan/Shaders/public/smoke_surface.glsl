@@ -81,8 +81,12 @@ layout(std140, set = 1, binding = 1) uniform SceneUniforms {
     vec4 reflectionFocal;
 } shadow;
 
+layout(set = 1, binding = 6) uniform samplerCube prefilteredSkyCube;
 layout(set = 1, binding = 12) uniform sampler2D reflectionHistory[2];
 layout(set = 1, binding = 13) uniform sampler2D opaqueScene[2];
+
+#include "smoke_atmosphere.glsl"
+#include "smoke_reflections.glsl"
 
 layout(push_constant) uniform SceneConstants {
     vec4 baseColor;
@@ -158,13 +162,29 @@ vec3 smokeSimpleLitColor(vec3 baseColor, vec3 normal, vec3 viewDir, float roughn
     return baseColor * (ambient + shadow.lightColor.rgb * ndl) + shadow.lightColor.rgb * spec * 0.5;
 }
 
+// The distance fog of the scene. distanceFromCamera is in scene units, as in length(smokeCameraPosition() - worldPosition).
 vec3 smokeSceneFog(vec3 shadedColor, float distanceFromCamera) {
     if (shadow.fogDistances.w < 0.5)
         return shadedColor;
-    float fogFactor = clamp(
-        (distanceFromCamera - shadow.fogDistances.x) / max(shadow.fogDistances.y - shadow.fogDistances.x, 1e-4),
-        0.0, 1.0);
-    return mix(shadedColor, shadow.fogColor.rgb, fogFactor);
+    float fog = smokeFogAmount(shadow.fogDistances, distanceFromCamera * shadow.fogDistances.z);
+    vec3 air = smokeAirColor(shadow.fogColor, -smokeViewDirection(), normalize(shadow.lightDirection.xyz), shadow.lightColor.rgb);
+    return mix(shadedColor, air, smokeAirShare(fog));
+}
+
+// What a mirror ray leaving this surface sees: the prefiltered sky, replaced by the scene and its clouds wherever last frame's
+// image holds what the ray meets. maxDistance is in metres; 60 suits floors and props, several hundred a lake.
+vec3 smokeReflection(vec3 direction, float roughness, float maxDistance) {
+    vec3 sky = textureLod(prefilteredSkyCube, direction, clamp(roughness, 0.0, 1.0) * 4.0).rgb;
+    vec4 traced = smokeTraceReflection(smokeWorldPosition() + vec3(0.0, 0.05, 0.0), direction, roughness, maxDistance);
+    return mix(sky, traced.rgb, traced.a);
+}
+
+// Depth of the opaque hit behind this fragment, in metres along the camera axis.
+// Requires MaterialShaderDescription.ReadsOpaqueScene = true.
+float smokeOpaqueThickness(vec2 screenUv) {
+    float z = smokeSampleOpaqueDepth(screenUv);
+    float viewZ = scene.projection.w / min(z - scene.projection.z, -1e-6);
+    return max(0.0, (viewZ - 1.0 / gl_FragCoord.w) * shadow.fogDistances.z);
 }
 
 // Encodes the temporal alpha expected by Smoke's TAA resolve pass.
