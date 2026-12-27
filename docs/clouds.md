@@ -34,9 +34,9 @@ The generator builds periodic gradient noise using wrapped lattice indices, then
 
 The wind controller wraps each displacement independently. Its vector overload accepts velocities in metres per second. Only the horizontal components affect the weather map. The three volumes can move vertically too.
 
-The compute pass clips the ray to the layer and the opaque scene. Empty intervals increase the next step size. When a long step finds cloud, the renderer samples again at shorter spacing to avoid treating the entire interval as dense. Each occupied segment integrates Beer–Lambert attenuation with extinction in inverse kilometres. The lighting estimate uses a Henyey–Greenstein phase function and two weaker scattering terms. The first sunlight sample resolves nearby folds for self-shadowing. More distant samples use a filtered approximation of the density. Ground shadows integrate the same approximation from the layer floor.
+The compute pass clips the ray to the layer and the opaque scene. Empty intervals increase the next step size. When a long step finds cloud, the renderer samples again at shorter spacing to avoid treating the entire interval as dense. Each occupied segment integrates Beer–Lambert attenuation with extinction in inverse kilometres. The lighting estimate uses a Henyey–Greenstein phase function and two weaker scattering terms. The first sunlight sample resolves nearby folds for self-shadowing. The final interval grows continuously as the light sampling budget increases, so the other samples move smoothly across budget boundaries. Wider view steps soften the finest erosion detail to limit aliasing. More distant samples use a filtered approximation of the density. Ground shadows integrate the same approximation from the layer floor.
 
-The renderer tracks the shortest wrapped displacement of both the bulk volume and weather map. Reprojection subtracts that displacement before locating a sample in the previous frame. Changes in layer geometry, abrupt coverage changes, large wind steps and changes in light or effector counts invalidate history. Smaller changes can take several frames to settle. The default sky filter uses bilinear sampling. Over opaque geometry the filter rejects taps behind the surface.
+The renderer tracks the shortest wrapped displacement of both the bulk volume and weather map. Reprojection subtracts that displacement before locating a sample in the previous frame. Changes in layer geometry, abrupt coverage changes, large wind steps and changes in light or effector counts invalidate history. A sudden change in sun direction, intensity or colour also refreshes all interleaved rays together. Smaller changes can take several frames to settle. The default sky filter uses bilinear sampling. Over opaque geometry the filter rejects taps behind the surface.
 
 ### High clouds and curvature
 
@@ -50,7 +50,7 @@ var sky = new VolumetricCloudSettings().WithQuality(VolumetricCloudQuality.Mediu
 };
 ```
 
-The upper deck is an optical sheet with its own coverage and vertical optical depth. It follows the weather map and casts a shadow. It has no internal volume. Keep its altitude above the lower ceiling and within the ray horizon. Set it to null to omit it. Direct light warms and fades at low solar elevations.
+The upper deck is an optical sheet with its own coverage and vertical optical depth. It follows the weather map and casts a shadow. It has no internal volume. Keep its altitude above the lower ceiling and within the ray horizon. Set it to null to omit it. Direct light warms and fades at low solar elevations. Cloud shadows fade as the sun reaches the horizon.
 
 A positive radius bends both layers around a local tangent plane. The approximation adds horizontal distance squared divided by twice the radius to the altitude of a sample. It is intended for local views and requires a radius of at least four times the ray horizon. Zero selects flat layers.
 

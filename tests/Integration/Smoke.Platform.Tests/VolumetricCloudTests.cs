@@ -9,6 +9,21 @@ namespace Smoke.Platform.Tests;
 public sealed class VolumetricCloudTests
 {
     [Fact]
+    public void SunlightHistoryAcceptsGradualMotionAndRejectsLightingCuts()
+    {
+        var sun = new DirectionalLight(Vector3.UnitY, Vector3.One);
+        var drift = new DirectionalLight(new Vector3(.01f, 1, 0), Vector3.One, .98f);
+        var sunset = new DirectionalLight(Vector3.UnitX, Vector3.One);
+        var night = new DirectionalLight(Vector3.UnitY, Vector3.One, 0);
+        var warm = new DirectionalLight(Vector3.UnitY, new Vector3(1, .5f, .2f));
+
+        Assert.True(VulkanVolumetricCloudPass.CompatibleSun(sun.DirectionToLight, sun.Color, drift));
+        Assert.False(VulkanVolumetricCloudPass.CompatibleSun(sun.DirectionToLight, sun.Color, sunset));
+        Assert.False(VulkanVolumetricCloudPass.CompatibleSun(sun.DirectionToLight, sun.Color, night));
+        Assert.False(VulkanVolumetricCloudPass.CompatibleSun(sun.DirectionToLight, sun.Color, warm));
+    }
+
+    [Fact]
     public void ReprojectionUsesTheShortestWindDisplacementAcrossTheVolumeSeam()
     {
         var layer = new VolumetricCloudSettings { LargeNoiseScale = 100 };

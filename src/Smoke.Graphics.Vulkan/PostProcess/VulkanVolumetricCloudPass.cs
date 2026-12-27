@@ -82,6 +82,16 @@ internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int
                 settings.HighClouds is { Coverage: > 0, OpticalDepth: > 0 } high ? high.Altitude : 0) { }
     }
 
+    // A cut in the light must refresh every interleaved ray. Small solar motion keeps the accumulated detail.
+    internal static bool CompatibleSun(Vector3 previousDirection, Vector3 previousRadiance, in DirectionalLight current)
+    {
+        if (Vector3.Dot(previousDirection, current.DirectionToLight) < 0.999f)
+            return false;
+        var radiance = current.Color * current.Intensity;
+        var scale = MathF.Max(0.01f, MathF.Max(radiance.LengthSquared(), previousRadiance.LengthSquared()));
+        return Vector3.DistanceSquared(previousRadiance, radiance) <= 0.01f * scale;
+    }
+
     private HistoryState? _history;
     private Extent2D _raster;
     private Camera _previousCamera;
@@ -241,7 +251,8 @@ internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int
         var weather = new Vector2(settings.Coverage, upper.Coverage);
         var mapMotion = MassMotion(drift.ExtraLarge, _previousMap, settings.ExtraLargeNoiseScale);
         mapMotion.Y = 0;
-        var historyValid = Vector2.DistanceSquared(weather, _previousWeather) < 0.01f && _history == state
+        var historyValid = _history == state && Vector2.DistanceSquared(weather, _previousWeather) < 0.01f
+            && CompatibleSun(_lightData.SunDirection.AsVector3(), _lightData.SunColor.AsVector3() * _lightData.SunColor.W, in sun)
             && _previousPeriod == settings.LargeNoiseScale && _previousMapPeriod == settings.ExtraLargeNoiseScale
             && mapMotion.LengthSquared() <= settings.MinStepDistance * settings.MinStepDistance
             && motion.LengthSquared() <= settings.MinStepDistance * settings.MinStepDistance

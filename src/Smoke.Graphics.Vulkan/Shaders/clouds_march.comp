@@ -38,24 +38,29 @@ float extinction(vec3 p, float detail) {
     // Narrow the column toward its crown. Condensation controls the silhouette as well as extinction.
     float humidity = clouds.shape.x + (map - 0.5) * 1.15 - (1.0 - profile.b) * 0.42;
     humidity -= (1.0 - profile.r) * 0.24;
-    if (humidity <= 0.12)
+    if (humidity <= 0.08)
         return clamp(local, 0.0, 1.0) * (clouds.shape.y * 0.001);
 
     p.xz -= clouds.wind.xy * clouds.wind.w * smoothstep(0.0, clouds.wind.z, h);
     float bulk = textureLod(mass, coordinates(p, clouds.largeNoise), 0.0).r;
     float field = humidity + 0.82 * (bulk - 0.5) - 0.53;
-    float width = max(0.001, mix(0.26, 0.115, detail) / (1.0 + clouds.shape.z));
-    // Detail cannot add more than 0.20 or erode more than the fold and grain amplitudes.
-    if (detail > 0.0 && field + 0.20 * detail > -width
-        && field - detail * (0.20 + 0.18 * profile.g * clouds.shape.w) < width) {
+    // Wider sampling intervals cannot resolve individual erosion features.
+    float footprint = clouds.layer.z / clouds.smallNoise.w;
+    float unresolved = smoothstep(0.05, 0.15, footprint);
+    float width = max(0.001, mix(0.26, 0.115 + 0.09 * unresolved, detail) / (1.0 + clouds.shape.z));
+    // Detail cannot add more than 0.23 or erode more than the fold and grain amplitudes.
+    if (detail > 0.0 && field + 0.23 * detail > -width
+        && field - detail * (0.23 + 0.22 * profile.g * clouds.shape.w) < width) {
         vec3 uv = coordinates(p, clouds.mediumNoise);
         vec3 warp = textureLod(flow, uv, 0.0).xyz * 2.0 - 1.0;
         p += warp * clouds.resolve.z * (1.0 - profile.a);
         float fold = textureLod(folds, coordinates(p, clouds.mediumNoise), 0.0).r;
         float edge = textureLod(grain, coordinates(p, clouds.smallNoise), 0.0).r;
-        field += detail * (0.4 * (fold - 0.5) - 0.18 * profile.g * edge * clouds.shape.w);
+        edge = mix(edge, 0.5, unresolved);
+        field += detail * (0.46 * (fold - 0.5) - 0.22 * profile.g * edge * clouds.shape.w);
     }
-    float fill = smoothstep(-width, width, field) * smoothstep(0.0, 0.45, profile.r) * min(1.0, 5.0 * clouds.shape.x);
+    float body = smoothstep(-width, width, field) * smoothstep(0.0, 0.45, profile.r);
+    float fill = body * smoothstep(0.08, 0.18, humidity) * min(1.0, 5.0 * clouds.shape.x);
     return clamp(fill + local, 0.0, 1.0) * (clouds.shape.y * 0.001);
 }
 
@@ -86,15 +91,18 @@ bool highActive() {
 }
 
 // Quadratic spacing resolves the nearby occluders most accurately.
-float opticalDepth(vec3 origin, vec3 sun, float lengthMetres, int count) {
+float opticalDepth(vec3 origin, vec3 sun, float lengthMetres, float budget) {
     if (clouds.lighting.x == 0.0) return 0.0;
     float sum = 0.0;
     float begin = 0.0;
+    // Grow only the last interval as the budget crosses an integer. Rounding the entire
+    // distribution moves every occlusion sample at once and causes visible bands.
+    int count = int(ceil(budget));
     for (int i = 1; i <= count; ++i) {
-        float t = float(i) / float(count);
+        float t = min(1.0, float(i) / budget);
         float end = lengthMetres * t * t;
         // Resolve nearby self-shadowing with the same folds as the view ray.
-        float nearDetail = i == 1 ? 0.65 : 0.0;
+        float nearDetail = i == 1 ? 0.85 : 0.0;
         float sigma = extinction(origin + sun * ((begin + end) * 0.5), nearDetail);
         float fill = clamp(sigma * 1000.0 / max(clouds.shape.y, 1e-6), 0.0, 1.0);
         sum += sigma * pow(fill, clouds.lighting.y + 1e-5) * (end - begin);
@@ -114,15 +122,15 @@ void main() {
     float tau = 0.0;
     if (!clearSky() && sun.y > 0.0) {
         float path = (clouds.layer.y - clouds.layer.x) / max(sun.y, 0.05);
-        int budget = int(ceil(clouds.steps.y * mix(1.0, 0.65, sun.y)));
-        tau = opticalDepth(vec3(ground.x, clouds.layer.x, ground.y), sun, path, max(1, budget));
+        float budget = max(1.0, clouds.steps.y * mix(1.0, 0.65, sun.y));
+        tau = opticalDepth(vec3(ground.x, clouds.layer.x, ground.y), sun, path, budget);
     }
     if (highActive() && sun.y > 0.0) {
         vec3 origin = vec3(ground.x, clouds.layer.x, ground.y);
         float t = highDistance(origin, sun);
         if (t > 0.0) tau += highDepth(origin + t * sun, sun);
     }
-    imageStore(shadow, cell, vec4(exp(-tau)));
+    imageStore(shadow, cell, vec4(exp(-tau * smoothstep(0.0, 0.05, sun.y))));
 }
 #else
 // Each invocation owns its pixel. Once read, scene depth becomes the distance for TAA.
@@ -143,22 +151,24 @@ vec3 incoming(vec3 p, vec3 ray, float opacity, float detail, inout float cachedD
     vec3 sun = lights.sunDirection.xyz;
     float mu = dot(ray, sun);
     float g = clouds.atmosphere.w;
-    float height = clamp((p.y - clouds.layer.x) / (clouds.layer.y - clouds.layer.x), 0.0, 1.0);
+    vec2 lateral = p.xz - clouds.eye.xz;
+    float altitude = p.y + clouds.motion.w * dot(lateral, lateral);
+    float height = clamp((altitude - clouds.layer.x) / (clouds.layer.y - clouds.layer.x), 0.0, 1.0);
     vec3 sky = clouds.ambientColor.rgb * mix(0.22, 0.86, height);
     vec3 light = sky;
     if (sun.y > -0.04) {
-        float path = min(clouds.lighting.z, (clouds.layer.y - p.y) / max(sun.y, 0.01));
+        float path = min(clouds.lighting.z, (clouds.layer.y - altitude) / max(sun.y, 0.01));
         // The filtered solar field varies more slowly than fine density. Reuse only within a fraction of a mass cell.
         if (remaining <= 0.0) {
             float fraction = clamp(path / clouds.lighting.z, 0.15, 1.0);
-            int budget = max(1, int(ceil(clouds.steps.y * mix(0.3, 1.0, detail) * sqrt(fraction))));
+            float budget = max(1.0, clouds.steps.y * mix(0.3, 1.0, detail) * sqrt(fraction));
             cachedDepth = opticalDepth(p, sun, path, budget);
             remaining = min(0.012 * clouds.largeNoise.w, 0.06 * (clouds.layer.y - clouds.layer.x));
             if (clouds.counts.y > 0.0) remaining = 0.0;
         }
         float tau = cachedDepth;
         float direct = exp(-tau);
-        float shade = (1.0 - direct) * clouds.occlusionColor.w;
+        float shade = (1.0 - direct) * clouds.occlusionColor.w * smoothstep(-0.04, 0.04, sun.y);
         light = sky * mix(vec3(1.0), clouds.occlusionColor.rgb, shade);
         // Each successive scattering order loses directionality and travels a shorter path.
         float scatter = direct * phaseRatio(mu, g)
