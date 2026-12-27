@@ -34,7 +34,7 @@ The generator builds periodic gradient noise using wrapped lattice indices, then
 
 The wind controller wraps each displacement independently. Its vector overload accepts velocities in metres per second. Only the horizontal components affect the weather map. The three volumes can move vertically too.
 
-The compute pass clips the ray to the layer and the opaque scene. Empty intervals increase the next step size. Each occupied segment integrates Beer–Lambert attenuation with extinction in inverse kilometres. The lighting estimate uses a Henyey–Greenstein phase function and two weaker scattering terms. Secondary rays use a filtered approximation of the density. Ground shadows integrate the same approximation from the layer floor.
+The compute pass clips the ray to the layer and the opaque scene. Empty intervals increase the next step size. When a long step finds cloud, the renderer samples again at shorter spacing to avoid treating the entire interval as dense. Each occupied segment integrates Beer–Lambert attenuation with extinction in inverse kilometres. The lighting estimate uses a Henyey–Greenstein phase function and two weaker scattering terms. The first sunlight sample resolves nearby folds for self-shadowing. More distant samples use a filtered approximation of the density. Ground shadows integrate the same approximation from the layer floor.
 
 The renderer tracks the shortest wrapped displacement of both the bulk volume and weather map. Reprojection subtracts that displacement before locating a sample in the previous frame. Changes in layer geometry, abrupt coverage changes, large wind steps and changes in light or effector counts invalidate history. Smaller changes can take several frames to settle. The default sky filter uses bilinear sampling. Over opaque geometry the filter rejects taps behind the surface.
 
@@ -62,7 +62,7 @@ A positive radius bends both layers around a local tangent plane. The approximat
 | Medium | 4 | 80 | 7 | Yes |
 | Reference | 2 | 128 | 12 | No |
 
-The presets share a 61.44 km horizon. The defaults now use a layer from 1,100 to 4,300 metres. Recheck density, wind speeds and coverage when migrating an existing pack. Curl and altitude profiles require RGBA data.
+The presets share a 61.44 km horizon. The defaults now use a layer from 1,100 to 4,300 metres. The default coverage is 0.56 and the extinction coefficient is 6 per kilometre. Altitude trims the silhouette toward the crown, and ambient light decreases toward the base. Recheck density, wind speeds and coverage when migrating an existing pack. Curl and altitude profiles require RGBA data.
 
 Set `VolumetricClouds` to null to stop drawing. The renderer retains uploaded textures for reuse until disposal. Before the first use, the scene and fog share a white fallback. Publish with `-p:SmokeVolumetricClouds=false` to exclude the Vulkan implementation and shader resources.
 
@@ -72,7 +72,7 @@ Run `dotnet run --project tools/Smoke.Clouds.Bench -c Release` on a Vulkan deskt
 
 The byte count sums Vulkan image memory requirements for the ray targets, noise and shadow map. It includes alignment and excludes buffers, shared resources and driver bookkeeping. The five ray targets use 52 bytes per ray before alignment. The march reads reduced scene depth and then writes the first cloud distance in the same pixel for temporal antialiasing. The composite uses the current geometry history directly.
 
-After timing, the tool reads back clear sky, the volume alone, the upper deck alone and clear sky again. It fails on missing layers, persistent history, insufficient timing samples or validation diagnostics. This checks gross image changes, not exact pixel equivalence between drivers.
+After timing, the tool reads back clear sky, the volume alone, the upper deck alone and clear sky again. It checks for both lit and shaded regions against the clear reference above the horizon, excluding the central marker. It fails on missing layers, lost contrast, persistent history, insufficient timing samples or validation diagnostics. This checks gross image changes, not exact pixel equivalence between drivers.
 
 ## Implementation history
 

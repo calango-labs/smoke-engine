@@ -123,6 +123,7 @@ internal sealed class CloudBenchmark : Game
         if (n == 40 || n == 60)
         {
             if (error < 1) throw new InvalidOperationException("Missing cloud layer.");
+            if (n == 40) CheckCloudContrast(pixels, (int)vk.Width, (int)vk.Height);
             sky.VolumetricClouds = n == 40 ? clear with { HighClouds = new(7000, .8f, .65f) } : clear;
             return;
         }
@@ -130,5 +131,23 @@ internal sealed class CloudBenchmark : Game
             throw new InvalidOperationException("Stale cloud history or validation diagnostics.");
         Completed = true;
         Window.Close();
+    }
+
+    // Compare the same sight lines against clear sky, excluding the centre marker and the ground.
+    private void CheckCloudContrast(byte[] pixels, int width, int height)
+    {
+        int brighter = 0, darker = 0;
+        for (int y = 0; y < height / 2; y++)
+        for (int x = 0; x < width; x++)
+        {
+            if (Math.Abs(x - width / 2) < width / 8) continue;
+            int i = (y * width + x) * 4;
+            int change = (pixels[i] - _clear[i]) + 2 * (pixels[i + 1] - _clear[i + 1]) + (pixels[i + 2] - _clear[i + 2]);
+            if (change > 4 * 20) brighter++;
+            if (change < -4 * 20) darker++;
+        }
+        Console.WriteLine($"Cloud highlights={brighter} shadows={darker}");
+        if (Math.Min(brighter, darker) < width * height / 100)
+            throw new InvalidOperationException("The cloud field lost its lit tops or shaded bases.");
     }
 }

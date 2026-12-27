@@ -78,13 +78,18 @@ public sealed class VolumetricCloudTests
     }
 
     [Fact]
-    public void QualityTiersShareTheSameHorizon()
+    public void QualityTiersPreserveCloudShapeAndHorizon()
     {
         var settings = new VolumetricCloudSettings();
         foreach (var quality in Enum.GetValues<VolumetricCloudQuality>())
         {
             var tier = settings.WithQuality(quality);
             tier.Validate();
+            Assert.Equal(settings.Coverage, tier.Coverage);
+            Assert.Equal(settings.Density, tier.Density);
+            Assert.Equal(settings.MediumNoiseScale, tier.MediumNoiseScale);
+            Assert.Equal(settings.SmallNoiseScale, tier.SmallNoiseScale);
+            Assert.Equal(settings.OcclusionColor, tier.OcclusionColor);
             Assert.Equal(settings.MaxStepCount * settings.MaxStepDistance, tier.MaxStepCount * tier.MaxStepDistance);
         }
     }

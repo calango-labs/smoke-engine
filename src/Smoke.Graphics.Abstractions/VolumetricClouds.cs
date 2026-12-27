@@ -99,9 +99,9 @@ public readonly record struct VolumetricCloudSettings
     public VolumetricCloudSettings() { }
 
     /// <summary>Share of the sky the masses cover, 0 to 1.</summary>
-    public float Coverage { get; init; } = .52f;
+    public float Coverage { get; init; } = .56f;
     /// <summary>Extinction per kilometre of condensed cloud.</summary>
-    public float Density { get; init; } = 2.4f;
+    public float Density { get; init; } = 6f;
     public float AtmosphericDensity { get; init; } = .18f;
     /// <summary>How fast the clouds absorb light on its way to a sample.</summary>
     public float LightingDensity { get; init; } = 1f;
@@ -115,7 +115,7 @@ public readonly record struct VolumetricCloudSettings
     public Vector3 AmbientColor { get; init; } = new(.42f, .52f, .68f);
     /// <summary>Tint of the haze. The renderer scales it by the sun, so it fades at night.</summary>
     public Vector3 AtmosphereColor { get; init; } = new(.65f, .78f, .95f);
-    public Vector3 OcclusionColor { get; init; } = new(.32f, .39f, .52f);
+    public Vector3 OcclusionColor { get; init; } = new(.24f, .42f, .55f);
     public float OcclusionStrength { get; init; } = .8f;
 
     /// <summary>
@@ -129,8 +129,8 @@ public readonly record struct VolumetricCloudSettings
     public float AccumulationDecay { get; init; } = .82f;
     public float ExtraLargeNoiseScale { get; init; } = 72_000f;
     public float LargeNoiseScale { get; init; } = 18_000f;
-    public float MediumNoiseScale { get; init; } = 5_400f;
-    public float SmallNoiseScale { get; init; } = 1_200f;
+    public float MediumNoiseScale { get; init; } = 4_350f;
+    public float SmallNoiseScale { get; init; } = 1_400f;
     public float Sharpness { get; init; } = 1.25f;
     public float DetailPower { get; init; } = .65f;
     public float CurlStrength { get; init; } = 280f;
