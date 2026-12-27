@@ -22,6 +22,7 @@ public sealed class FootContactTracker
     public const float DefaultEnterHeightMm = 15f;
     public const float DefaultExitHeightMm = 30f;
     public const float DefaultSoleHysteresisMm = 18f;
+    public const float DefaultHeelToeHysteresisMm = 4f;
     public const float DefaultMinHoldSeconds = 0.05f;
 
     private readonly int _footJoint;
@@ -113,6 +114,10 @@ public sealed class FootContactTracker
             return FootContactRegion.Sole;
         if (heelMm <= DefaultEnterHeightMm && ballMm <= DefaultEnterHeightMm)
             return FootContactRegion.Sole;
+        if (previous == FootContactRegion.Heel && heelMm <= ballMm + DefaultHeelToeHysteresisMm)
+            return FootContactRegion.Heel;
+        if (previous == FootContactRegion.Toe && ballMm <= heelMm + DefaultHeelToeHysteresisMm)
+            return FootContactRegion.Toe;
         return heelMm <= ballMm ? FootContactRegion.Heel : FootContactRegion.Toe;
     }
 
