@@ -1,4 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
-  <ItemGroup><ProjectReference Include="../../src/Smoke.Core/Smoke.Core.csproj" /></ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Smoke.Core/Smoke.Core.csproj" />
+    <InternalsVisibleTo Include="Smoke.Platform.Tests" />
+  </ItemGroup>
 </Project>
