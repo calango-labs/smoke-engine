@@ -199,4 +199,97 @@ public sealed class MeshSimplifierTests
         Assert.Throws<ArgumentOutOfRangeException>(() => MeshSimplifier.Simplify(mesh, new MeshSimplificationOptions { TargetTriangleCount = 0 }));
         Assert.Throws<ArgumentOutOfRangeException>(() => MeshSimplifier.Simplify(mesh, new MeshSimplificationOptions { MaxError = -1f }));
     }
+
+    [Fact]
+    public void Simplify_LargeCoordinates_DoesNotOverflowSeamDetection()
+    {
+        // Use coordinates > long.MaxValue / 1_000_000 (~9.22e12) with spacing larger than float ULP so vertices remain distinct.
+        var baseMesh = CreateSubdividedGrid(4);
+        var src = baseMesh.Vertices.Span;
+        var shifted = new MeshVertex[src.Length];
+        const float offset = 2e13f;
+        const float scale = 1e7f;
+        for (var i = 0; i < src.Length; i++)
+        {
+            var v = src[i];
+            shifted[i] = new MeshVertex(v.X * scale + offset, v.Y * scale, v.Z * scale + offset, v.R, v.G, v.B, v.NX, v.NY, v.NZ, v.U, v.V, v.TX, v.TY, v.TZ, v.TW);
+        }
+
+        var mesh = new MeshData("LargeCoords", shifted, baseMesh.Indices.ToArray());
+        var options = new MeshSimplificationOptions { TargetRatio = 0.5f, PreserveUvSeams = true };
+        var result = MeshSimplifier.Simplify(mesh, in options);
+
+        Assert.True(result.OutputTriangleCount < result.InputTriangleCount);
+    }
+
+    [Fact]
+    public void Simplify_LinkCondition_PreventsNonManifoldPinchAcrossHole()
+    {
+        // Two triangles sharing an edge (0,1) plus an unshared bridge through vertex 3 forming a 3-cycle hole (0,1,3).
+        MeshVertex[] verts =
+        [
+            new(0f, 0f, 0f, 1f, 1f, 1f, 0f, 1f, 0f, 0f, 0f, 1f, 0f, 0f, 1f),
+            new(1f, 0f, 0f, 1f, 1f, 1f, 0f, 1f, 0f, 1f, 0f, 1f, 0f, 0f, 1f),
+            new(0f, 0f, 1f, 1f, 1f, 1f, 0f, 1f, 0f, 0f, 1f, 1f, 0f, 0f, 1f),
+            new(0.5f, 0f, -1f, 1f, 1f, 1f, 0f, 1f, 0f, 0.5f, -1f, 1f, 0f, 0f, 1f),
+            new(-1f, 0f, -1f, 1f, 1f, 1f, 0f, 1f, 0f, -1f, -1f, 1f, 0f, 0f, 1f),
+            new(2f, 0f, -1f, 1f, 1f, 1f, 0f, 1f, 0f, 2f, -1f, 1f, 0f, 0f, 1f)
+        ];
+        uint[] indices =
+        [
+            0, 2, 1,
+            0, 3, 4,
+            1, 5, 3
+        ];
+        var mesh = new MeshData("HoleTri", verts, indices);
+        var options = new MeshSimplificationOptions { TargetTriangleCount = 1, PreserveBoundaries = false, PreserveUvSeams = false };
+        var result = MeshSimplifier.Simplify(mesh, in options);
+
+        // Collapsing (0, 3) or (1, 3) is allowed, or the hole prevents pinching; check no edge is shared by >= 3 triangles.
+        var edgeCounts = new Dictionary<(uint, uint), int>();
+        var outIdx = result.Mesh.Indices.Span;
+        for (var i = 0; i < outIdx.Length; i += 3)
+        {
+            for (var e = 0; e < 3; e++)
+            {
+                var a = outIdx[i + e];
+                var b = outIdx[i + (e + 1) % 3];
+                var key = a < b ? (a, b) : (b, a);
+                edgeCounts[key] = edgeCounts.GetValueOrDefault(key) + 1;
+            }
+        }
+        Assert.All(edgeCounts.Values, count => Assert.InRange(count, 1, 2));
+    }
+
+    [Fact]
+    public void Simplify_CoincidentLockedVertex_PreservesLockedAttributes()
+    {
+        // Vertices 0 and 1 share the exact same position with distinct UVs; vertex 0 is a border vertex (locked).
+        MeshVertex[] verts =
+        [
+            new(0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f, 0.1f, 0.2f, 1f, 0f, 0f, 1f),
+            new(0f, 0f, 0f, 0f, 1f, 0f, 0f, 1f, 0f, 0.9f, 0.8f, 1f, 0f, 0f, 1f),
+            new(1f, 0f, 0f, 0f, 0f, 1f, 0f, 1f, 0f, 1f, 0f, 1f, 0f, 0f, 1f),
+            new(0f, 0f, 1f, 0f, 0f, 1f, 0f, 1f, 0f, 0f, 1f, 1f, 0f, 0f, 1f),
+            new(1f, 0f, 1f, 0f, 0f, 1f, 0f, 1f, 0f, 1f, 1f, 1f, 0f, 0f, 1f)
+        ];
+        uint[] indices =
+        [
+            0, 3, 1,
+            1, 3, 2,
+            2, 3, 4
+        ];
+        var mesh = new MeshData("CoincidentLocked", verts, indices);
+        var options = new MeshSimplificationOptions
+        {
+            TargetTriangleCount = 1,
+            LockBorderVertices = true,
+            PreserveUvSeams = false,
+            PreserveBoundaries = false
+        };
+        var result = MeshSimplifier.Simplify(mesh, in options);
+
+        Assert.Contains(result.Mesh.Vertices.ToArray(), v =>
+            MathF.Abs(v.U - 0.1f) < 1e-5f && MathF.Abs(v.V - 0.2f) < 1e-5f);
+    }
 }

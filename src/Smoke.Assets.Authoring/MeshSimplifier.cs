@@ -51,7 +51,6 @@ public readonly record struct MeshSimplificationResult(
 public static class MeshSimplifier
 {
     private const double BoundaryWeight = 100.0;
-    private const double SeamWeight = 50.0;
     private const double MinNormalDot = 0.2;
     private const double DegenerateAreaSq = 1e-18;
 
@@ -158,7 +157,19 @@ public static class MeshSimplifier
         double EdgeT,
         double Error);
 
-    private readonly record struct QuantizedPosition(long X, long Y, long Z);
+    private readonly record struct QuantizedPosition(double X, double Y, double Z)
+    {
+        public static QuantizedPosition From(float x, float y, float z) => new(
+            Quantize(x),
+            Quantize(y),
+            Quantize(z));
+
+        private static double Quantize(float value)
+        {
+            var rounded = Math.Round((double)value * 1_000_000.0);
+            return rounded == 0.0 ? 0.0 : rounded;
+        }
+    }
 
     private struct WorkingTriangle
     {
@@ -180,6 +191,8 @@ public static class MeshSimplifier
         var inputMaterials = mesh.Materials.Span;
 
         var inputTriangles = inputIndices.Length / 3;
+        if (inputTriangles == 0)
+            return new MeshSimplificationResult(mesh, 0, 0, 0f);
         var targetTriangles = options.TargetTriangleCount ?? Math.Max(1, (int)MathF.Round(inputTriangles * options.TargetRatio));
         targetTriangles = Math.Clamp(targetTriangles, 1, inputTriangles);
 
@@ -245,10 +258,14 @@ public static class MeshSimplifier
             }
         }
 
+        // Sort edges once so boundary quadric accumulation and initial queue insertion are strictly deterministic.
+        var sortedEdges = new List<EdgeKey>(edgeCounts.Keys);
+        sortedEdges.Sort();
+
         // Detect boundary edges.
-        foreach (var (edge, count) in edgeCounts)
+        foreach (var edge in sortedEdges)
         {
-            if (count != 1)
+            if (edgeCounts[edge] != 1)
                 continue;
 
             if (options.LockBorderVertices)
@@ -267,10 +284,7 @@ public static class MeshSimplifier
             for (var v = 0; v < vertexCount; v++)
             {
                 ref readonly var vert = ref workVerts[v];
-                var key = new QuantizedPosition(
-                    (long)Math.Round(vert.X * 1_000_000.0),
-                    (long)Math.Round(vert.Y * 1_000_000.0),
-                    (long)Math.Round(vert.Z * 1_000_000.0));
+                var key = QuantizedPosition.From(vert.X, vert.Y, vert.Z);
                 if (!positionGroups.TryGetValue(key, out var list))
                 {
                     list = [];
@@ -305,8 +319,6 @@ public static class MeshSimplifier
         }
 
         var queue = new PriorityQueue<CollapseCandidate, PriorityKey>(edgeCounts.Count);
-        var sortedEdges = new List<EdgeKey>(edgeCounts.Keys);
-        sortedEdges.Sort();
         foreach (var edge in sortedEdges)
             EnqueueCandidate(edge.A, edge.B, workVerts, quadrics, revision, locked, isSeam, vertexMaterials, vertexMaterialMask, options, queue);
 
@@ -656,15 +668,18 @@ public static class MeshSimplifier
         ref readonly var p1 = ref vertices[v1];
 
         double tx, ty, tz, error;
+        double? forcedEdgeT = null;
         if (locked[v0])
         {
             tx = p0.X; ty = p0.Y; tz = p0.Z;
             error = Math.Max(0.0, q.Evaluate(tx, ty, tz));
+            forcedEdgeT = 0.0;
         }
         else if (locked[v1])
         {
             tx = p1.X; ty = p1.Y; tz = p1.Z;
             error = Math.Max(0.0, q.Evaluate(tx, ty, tz));
+            forcedEdgeT = 1.0;
         }
         else if (q.TrySolveOptimal(out var ox, out var oy, out var oz))
         {
@@ -683,19 +698,24 @@ public static class MeshSimplifier
             ChooseBestEndpointOrMidpoint(in q, in p0, in p1, out tx, out ty, out tz, out error);
         }
 
-        if (isSeam[v0] || isSeam[v1])
-            error += SeamWeight;
-
         if (!double.IsFinite(error) || error > options.MaxError)
             return;
 
-        var dx = (double)p1.X - p0.X;
-        var dy = (double)p1.Y - p0.Y;
-        var dz = (double)p1.Z - p0.Z;
-        var lenSq = dx * dx + dy * dy + dz * dz;
-        var edgeT = lenSq > 1e-18
-            ? Math.Clamp(((tx - p0.X) * dx + (ty - p0.Y) * dy + (tz - p0.Z) * dz) / lenSq, 0.0, 1.0)
-            : 0.5;
+        double edgeT;
+        if (forcedEdgeT is { } lockedT)
+        {
+            edgeT = lockedT;
+        }
+        else
+        {
+            var dx = (double)p1.X - p0.X;
+            var dy = (double)p1.Y - p0.Y;
+            var dz = (double)p1.Z - p0.Z;
+            var lenSq = dx * dx + dy * dy + dz * dz;
+            edgeT = lenSq > 1e-18
+                ? Math.Clamp(((tx - p0.X) * dx + (ty - p0.Y) * dy + (tz - p0.Z) * dz) / lenSq, 0.0, 1.0)
+                : 0.5;
+        }
 
         queue.Enqueue(
             new CollapseCandidate(v0, v1, revision[v0], revision[v1], tx, ty, tz, edgeT, error),
@@ -742,11 +762,90 @@ public static class MeshSimplifier
         List<int>[] vertexTriangles,
         MeshVertex[] vertices)
     {
+        if (!HasValidLinkCondition(v0, v1, triangles, vertexTriangles[v0], vertexTriangles[v1]))
+            return false;
         if (!CheckNoFlip(v0, v1, tx, ty, tz, triangles, vertexTriangles[v0], vertices))
             return false;
         if (!CheckNoFlip(v1, v0, tx, ty, tz, triangles, vertexTriangles[v1], vertices))
             return false;
         return true;
+    }
+
+    // Ensures every common neighbor w != v0, v1 belongs to a live triangle (v0, v1, w),
+    // preventing edge collapses from pinching separate sheets or introducing non-manifold edges.
+    private static bool HasValidLinkCondition(
+        int v0,
+        int v1,
+        WorkingTriangle[] triangles,
+        List<int> incident0,
+        List<int> incident1)
+    {
+        if (incident0.Count > 32 || incident1.Count > 32)
+        {
+            var shared = new HashSet<int>();
+            var neighbors1 = new HashSet<int>();
+            for (var i = 0; i < incident1.Count; i++)
+            {
+                ref readonly var tri = ref triangles[incident1[i]];
+                if (!tri.Alive)
+                    continue;
+                if (ContainsVertex(in tri, v0))
+                {
+                    var w = tri.A != v0 && tri.A != v1 ? tri.A : tri.B != v0 && tri.B != v1 ? tri.B : tri.C;
+                    shared.Add(w);
+                }
+                else
+                {
+                    if (tri.A != v1) neighbors1.Add(tri.A);
+                    if (tri.B != v1) neighbors1.Add(tri.B);
+                    if (tri.C != v1) neighbors1.Add(tri.C);
+                }
+            }
+            for (var i = 0; i < incident0.Count; i++)
+            {
+                ref readonly var tri = ref triangles[incident0[i]];
+                if (!tri.Alive || ContainsVertex(in tri, v1))
+                    continue;
+                if (tri.A != v0 && neighbors1.Contains(tri.A) && !shared.Contains(tri.A)) return false;
+                if (tri.B != v0 && neighbors1.Contains(tri.B) && !shared.Contains(tri.B)) return false;
+                if (tri.C != v0 && neighbors1.Contains(tri.C) && !shared.Contains(tri.C)) return false;
+            }
+            return true;
+        }
+
+        for (var i = 0; i < incident0.Count; i++)
+        {
+            ref readonly var tri0 = ref triangles[incident0[i]];
+            if (!tri0.Alive || ContainsVertex(in tri0, v1))
+                continue;
+
+            var u0 = tri0.A == v0 ? tri0.B : tri0.A;
+            var u1 = tri0.C == v0 ? tri0.B : tri0.C;
+            if (IsUnsharedCommonNeighbor(u0, v0, v1, triangles, incident1) ||
+                IsUnsharedCommonNeighbor(u1, v0, v1, triangles, incident1))
+                return false;
+        }
+        return true;
+    }
+
+    private static bool IsUnsharedCommonNeighbor(
+        int candidate,
+        int v0,
+        int v1,
+        WorkingTriangle[] triangles,
+        List<int> incident1)
+    {
+        var adjacentToV1 = false;
+        for (var i = 0; i < incident1.Count; i++)
+        {
+            ref readonly var tri = ref triangles[incident1[i]];
+            if (!tri.Alive || !ContainsVertex(in tri, candidate))
+                continue;
+            if (ContainsVertex(in tri, v0))
+                return false;
+            adjacentToV1 = true;
+        }
+        return adjacentToV1;
     }
 
     private static bool CheckNoFlip(
