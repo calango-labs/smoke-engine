@@ -18,6 +18,15 @@ public readonly struct UIButton
     internal UIButton(UINode node) => _node = node;
     public static implicit operator UIElement(UIButton button) => new(button._node);
     public UIRect Bounds => _node.Bounds;
+    public string Text => _node.Text;
+    public bool IsEnabled => !_node.Disabled;
+    public UIButton Height(float height)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(height);
+        _node.ButtonHeight = _node.Dimension(height);
+        return this;
+    }
+
     public bool IsFocused => _node.Owner.Focused == _node;
     public UIButton OnActivate(Action action)
     {
@@ -89,6 +98,7 @@ internal sealed class UINode(UIScreen owner, UIKind kind, string text)
     internal Action? Activate;
     internal UIAnchor Anchor;
     internal float Width, Padding, Gap, Height;
+    internal float ButtonHeight = 44;
     internal int Count;
     internal UIRect Bounds;
 
@@ -103,7 +113,7 @@ internal sealed class UINode(UIScreen owner, UIKind kind, string text)
     {
         float height = Kind switch
         {
-            UIKind.Button => 44,
+            UIKind.Button => ButtonHeight,
             UIKind.Heading => 36,
             UIKind.Label => 28,
             _ => 0
@@ -142,19 +152,15 @@ internal sealed class UINode(UIScreen owner, UIKind kind, string text)
         if (Bounds.IsEmpty) return;
         var theme = canvas.Theme;
         if (Kind == UIKind.Panel) canvas.DrawPanel(Bounds);
-        if (Kind is UIKind.Button or UIKind.Label or UIKind.Heading)
+        if (Kind == UIKind.Button) Owner.DrawButton(canvas, new UIButton(this));
+        if (Kind is UIKind.Label or UIKind.Heading)
         {
-            bool focused = Owner.Focused == this;
             bool heading = Kind == UIKind.Heading;
-            if (Kind == UIKind.Button)
-                canvas.DrawBox(Bounds, focused ? theme.RowSelectedBackground : theme.RowBackground,
-                    focused ? theme.RowSelectedBorder : theme.RowBorder, theme.RowBorderThickness);
-
             var role = heading ? FontRole.TypewriterHeader : FontRole.FieldReportBody;
             float size = heading ? 22 : 16;
             var label = canvas.TruncateToFit(role, Text, Bounds.Width, size, canvas.GetScratchSpan());
             canvas.DrawTextAligned(role, label, Bounds, size,
-                Disabled ? theme.TextMuted : theme.TextPrimary, UIHorizontalAlign.Center);
+                theme.TextPrimary, UIHorizontalAlign.Center);
         }
         for (var child = First; child != null; child = child.Next)
             child.Draw(canvas);
@@ -171,6 +177,20 @@ public abstract class UIScreen
     internal UINode? Focused { get; private set; }
 
     protected abstract UIElement Build();
+
+    /// <summary>Override to draw a button using the same bounds and focus used for input.</summary>
+    protected internal virtual void DrawButton(UICanvas canvas, UIButton button)
+    {
+        var theme = canvas.Theme;
+        var bounds = button.Bounds;
+        canvas.DrawBox(bounds, button.IsFocused ? theme.RowSelectedBackground : theme.RowBackground,
+            button.IsFocused ? theme.RowSelectedBorder : theme.RowBorder, theme.RowBorderThickness);
+        const FontRole role = FontRole.FieldReportBody;
+        var label = canvas.TruncateToFit(role, button.Text, bounds.Width, 16, canvas.GetScratchSpan());
+        canvas.DrawTextAligned(role, label, bounds, 16,
+            button.IsEnabled ? theme.TextPrimary : theme.TextMuted, UIHorizontalAlign.Center);
+    }
+
     protected UIButton Button(string text) => new(new(this, UIKind.Button, text));
     protected UIElement Heading(string text) => new(new(this, UIKind.Heading, text));
     protected UIElement Label(string text) => new(new(this, UIKind.Label, text));

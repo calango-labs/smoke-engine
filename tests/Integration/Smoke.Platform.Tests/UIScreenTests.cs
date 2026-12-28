@@ -8,6 +8,26 @@ public sealed class UIScreenTests
 {
     private static readonly UIRect Viewport = new(10, 20, 800, 600);
 
+    private sealed class CustomMenu : UIScreen
+    {
+        protected override UIElement Build() => Button("Play").Height(52);
+
+        protected override void DrawButton(UICanvas canvas, UIButton button) =>
+            canvas.DrawSelectableRow(button.Bounds, button.Text, button.IsFocused);
+    }
+
+    [Fact]
+    public void CustomButtonSharesLayoutWithPointerAndFocus()
+    {
+        var menu = new CustomMenu();
+        var list = new UIDrawList();
+        menu.Layout(Viewport);
+        menu.Draw(new UICanvas(list, MsdfFontAtlasSet.CreateMonospaceFallback()));
+        Assert.Equal(2, list.PanelCount);
+        Assert.Equal(52f, list.Panels[0].MaxPosition.Y - list.Panels[0].MinPosition.Y);
+        Assert.Equal(4f, list.Panels[1].MaxPosition.X - list.Panels[1].MinPosition.X);
+    }
+
     private sealed class Menu : UIScreen
     {
         public UIButton Back, Apply;
