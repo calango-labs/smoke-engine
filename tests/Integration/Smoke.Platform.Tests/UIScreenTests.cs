@@ -52,6 +52,9 @@ public sealed class UIScreenTests
         menu.Activate();
         menu.MoveFocus(1);
         Assert.True(menu.Back.IsFocused);
+        menu.ResetFocus();
+        Assert.True(menu.Apply.IsFocused);
+        menu.MoveFocus(1);
         menu.MoveFocus(-1);
         menu.Apply.Enabled(false);
         menu.Activate();

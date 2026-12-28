@@ -59,6 +59,8 @@ During frame updates, call `menu.Layout(viewport)` with a `UIRect` in canvas coo
 
 In the draw phase, call `menu.Draw(canvas)` to append to the existing `UICanvas` draw list. Rows divide available width equally. Columns use fixed heights for headings, labels and buttons. Allow enough vertical space for all rows. For a drawing-only HUD, use `UICanvas` directly.
 
+[Beacon Run](samples/BeaconRun/PauseMenu.cs) uses this API for its pause menu. Press **Esc** or **Start** to toggle it. Use the arrow keys or D-pad to navigate, **Enter** or **A** to confirm, and **B** to resume. You can also click a button. Override `Game.HandleInput` to consume events before the built-in R and Esc shortcuts. Pause gameplay updates separately because movement is polled from held keys.
+
 ## Build and test
 
 ```sh

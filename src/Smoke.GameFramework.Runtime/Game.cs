@@ -2,6 +2,7 @@ using Smoke.Camera;
 using Smoke.Graphics.Abstractions;
 using Smoke.Hosting;
 using Smoke.Runtime;
+using Smoke.Platform;
 using System.Numerics;
 
 namespace Smoke;
@@ -55,6 +56,10 @@ public abstract class Game : GameSubsystem
         Load();
         return ValueTask.CompletedTask;
     }
+
+    /// <summary>Return true to consume a window event before default restart and exit shortcuts.
+    /// Called once per event on the window thread. Held movement keys are polled separately.</summary>
+    protected internal virtual bool HandleInput(in InputEvent input) => false;
 
     protected abstract void Update(float deltaTime);
     protected virtual void Restart() { }

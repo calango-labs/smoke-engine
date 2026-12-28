@@ -90,6 +90,7 @@ public class GameWindow : IRuntimeApplication<IViewportRenderer>, IDisposable, I
 
     public bool ProcessInput(IViewportRenderer renderer, in InputEvent input)
     {
+        if (_game.HandleInput(in input)) return !Window.IsCloseRequested;
         if (input.Kind != InputEventKind.Key || !input.IsDown || input.IsRepeat) return true;
         if (input.Key == KeyCode.R) Restart();
         if (input.Key == KeyCode.Escape)

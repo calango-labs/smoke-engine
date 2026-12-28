@@ -9,6 +9,37 @@ namespace Smoke.Platform.Tests;
 
 public sealed class GameLifecycleTests
 {
+    private sealed class ShortcutGame : Game
+    {
+        public int Restarts;
+        public bool Consume = true;
+
+        protected override void Update(float deltaTime) { }
+        protected override void Restart() => Restarts++;
+        protected internal override bool HandleInput(in InputEvent input) => Consume;
+    }
+
+    [Fact]
+    public void ConsumedEventsSkipWindowShortcuts()
+    {
+        var game = new ShortcutGame();
+        using var window = new GameWindow(game);
+        var renderer = new ApplicationWindowTests.NullViewportRenderer();
+        var restart = new InputEvent(InputEventKind.Key, (int)KeyCode.R, IsDown: true);
+        var escape = new InputEvent(InputEventKind.Key, (int)KeyCode.Escape, IsDown: true);
+
+        Assert.True(window.ProcessInput(renderer, restart));
+        Assert.True(window.ProcessInput(renderer, escape));
+        Assert.False(window.Window.IsCloseRequested);
+        Assert.Equal(0, game.Restarts);
+
+        game.Consume = false;
+        Assert.True(window.ProcessInput(renderer, restart));
+        Assert.Equal(1, game.Restarts);
+        Assert.False(window.ProcessInput(renderer, escape));
+        Assert.True(window.Window.IsCloseRequested);
+    }
+
     private sealed class OrderingGame : Game
     {
         public List<string> Log { get; } = [];

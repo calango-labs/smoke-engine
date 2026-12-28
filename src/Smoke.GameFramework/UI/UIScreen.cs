@@ -233,7 +233,13 @@ public abstract class UIScreen
             _root.Arrange(viewport);
             _dirty = false;
         }
-        Focused ??= _buttons.Find(static b => b.InitialFocus && !b.Disabled)
+        if (Focused == null) ResetFocus();
+    }
+
+    public void ResetFocus()
+    {
+        CancelPointer();
+        Focused = _buttons.Find(static b => b.InitialFocus && !b.Disabled)
             ?? _buttons.Find(static b => !b.Disabled);
     }
 
