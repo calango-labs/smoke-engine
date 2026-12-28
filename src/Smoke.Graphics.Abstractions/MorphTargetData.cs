@@ -175,9 +175,15 @@ public sealed class MorphTargetSet
             renormalizeTangents |= _targets[t].HasTangentDeltas;
         }
 
-        baseVertices.CopyTo(destination);
         if (!hasActiveTarget)
+        {
+            baseVertices.CopyTo(destination);
             return;
+        }
+        if ((renormalizeNormals || renormalizeTangents) && baseVertices.Overlaps(destination))
+            throw new ArgumentException("Base vertices and destination spans must not overlap when renormalizing morph target normals or tangents.", nameof(destination));
+
+        baseVertices.CopyTo(destination);
 
         for (var t = 0; t < weightCount; t++)
         {

@@ -68,7 +68,17 @@ public sealed unsafe partial class VulkanViewportRenderer
         if (instances.Length >= Vector<float>.Count)
             batch.SimdBounds = new BatchSimdBounds(batch.TransformedBounds);
         if (_device.Handle != 0)
-            UploadSkinnedBatch(batch);
+        {
+            try
+            {
+                UploadSkinnedBatch(batch);
+            }
+            catch
+            {
+                DisposeSkinnedBatchMorphState(batch);
+                throw;
+            }
+        }
         _skinnedBatches.Add(handle, batch);
         _shadowCascadeCache.InvalidateAll();
         return handle;
@@ -96,10 +106,25 @@ public sealed unsafe partial class VulkanViewportRenderer
             instances[index] = ValidateInstance(poses[index], nameof(poses));
         var handle = new SkinnedBatchHandle(checked(++_nextMeshBatch));
         var batch = new SkinnedBatch(mesh, instances, new BoundingBox3(boundsMin, boundsMax), default, default, sourceBatch);
+        if (mesh.Mesh.MorphTargets is { } morphTargets)
+        {
+            batch.MorphState = new VulkanMorphBatchState(this, mesh.Mesh, morphTargets, MaxFramesInFlight);
+            _morphBatchCount++;
+        }
         if (instances.Length >= Vector<float>.Count)
             batch.SimdBounds = new BatchSimdBounds(batch.TransformedBounds);
         if (_device.Handle != 0)
-            UploadSkinnedBatch(batch);
+        {
+            try
+            {
+                UploadSkinnedBatch(batch);
+            }
+            catch
+            {
+                DisposeSkinnedBatchMorphState(batch);
+                throw;
+            }
+        }
         _skinnedBatches.Add(handle, batch);
         _shadowCascadeCache.InvalidateAll();
         return handle;
@@ -160,6 +185,15 @@ public sealed unsafe partial class VulkanViewportRenderer
         RetireGeometry(batch.Geometry, defer: true);
         _shadowCascadeCache.InvalidateAll();
         return _skinnedBatches.Remove(batchHandle);
+    }
+
+    private void DisposeSkinnedBatchMorphState(SkinnedBatch batch)
+    {
+        if (batch.MorphState is null)
+            return;
+        batch.MorphState.Dispose();
+        batch.MorphState = null;
+        _morphBatchCount--;
     }
 
     private SkinnedBatch GetSkinnedBatch(SkinnedBatchHandle batchHandle) =>

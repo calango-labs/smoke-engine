@@ -102,7 +102,17 @@ public sealed unsafe partial class VulkanViewportRenderer
         else
         {
             if (_device.Handle != 0)
-                UploadBatch(batch);
+            {
+                try
+                {
+                    UploadBatch(batch);
+                }
+                catch
+                {
+                    DisposeBatchMorphState(batch);
+                    throw;
+                }
+            }
             _meshBatches.Add(handle, batch);
         }
         if (HasShadowCaster(instances))
@@ -128,6 +138,11 @@ public sealed unsafe partial class VulkanViewportRenderer
             instances[index] = ValidateInstance(poses[index], nameof(poses));
         var handle = new MeshBatchHandle(checked(++_nextMeshBatch));
         var batch = new MeshBatch(mesh, GetMeshBounds(mesh), instances, default, default, sourceBatch);
+        if (mesh.MorphTargets is { } morphTargets)
+        {
+            batch.MorphState = new VulkanMorphBatchState(this, mesh, morphTargets, MaxFramesInFlight);
+            _morphBatchCount++;
+        }
         if (_externalLoading && DeferSceneUploads)
         {
             _deferredMeshBatches.Add(handle, batch);
@@ -136,7 +151,17 @@ public sealed unsafe partial class VulkanViewportRenderer
         else
         {
             if (_device.Handle != 0)
-                UploadBatch(batch);
+            {
+                try
+                {
+                    UploadBatch(batch);
+                }
+                catch
+                {
+                    DisposeBatchMorphState(batch);
+                    throw;
+                }
+            }
             _meshBatches.Add(handle, batch);
         }
         if (HasShadowCaster(instances))
@@ -288,10 +313,19 @@ public sealed unsafe partial class VulkanViewportRenderer
         return geometry;
     }
 
+    private void DisposeBatchMorphState(MeshBatch batch)
+    {
+        if (batch.MorphState is null)
+            return;
+        batch.MorphState.Dispose();
+        batch.MorphState = null;
+        _morphBatchCount--;
+    }
+
     private void UploadBatch(MeshBatch batch)
     {
         var pending = batch.Pending!.Value;
-        if (batch.MorphState is null && batch.SharedMaterialsSourceBatch is MeshBatchHandle sourceHandle && TryGetMeshBatch(sourceHandle, out var sourceBatch))
+        if (batch.SharedMaterialsSourceBatch is MeshBatchHandle sourceHandle && TryGetMeshBatch(sourceHandle, out var sourceBatch))
         {
             if (sourceBatch.Geometry is null && sourceBatch.Pending is not null)
                 UploadBatch(sourceBatch);
@@ -299,7 +333,16 @@ public sealed unsafe partial class VulkanViewportRenderer
             {
                 // Identity, not equal material slots, establishes that the vertices and indices match.
                 // Each child still owns its poses, culling scratch and shadow selection.
-                if (sourceBatch.MorphState is null && sourceBatch.SourceMesh is { } weak && weak.TryGetTarget(out var original) &&
+                // Morphed batches must own their own MeshResources so their MorphVertexBuffer is never shared.
+                if (batch.MorphState is not null)
+                {
+                    batch.Geometry = UploadGeometry(
+                        pending.Mesh.Vertices.Span, MemoryMarshal.AsBytes(pending.Mesh.Indices.Span),
+                        pending.Mesh.Materials.Span, default, default, sharedMaterials: sourceGeometry,
+                        bounds: batch.Bounds, ownerBatch: batch);
+                    PrepareMeshMetadata(batch.Geometry, pending.Mesh);
+                }
+                else if (sourceBatch.MorphState is null && sourceBatch.SourceMesh is { } weak && weak.TryGetTarget(out var original) &&
                     ReferenceEquals(original, pending.Mesh))
                 {
                     batch.Geometry = sourceGeometry;

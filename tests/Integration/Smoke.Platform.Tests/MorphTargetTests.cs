@@ -90,6 +90,23 @@ public sealed class MorphTargetTests
     }
 
     [Fact]
+    public void Evaluate_OverlappingSpansWithNormalDeltas_ThrowsArgumentException()
+    {
+        var vertices = CreateBaseTriangleMesh().Vertices.ToArray();
+        var set = new MorphTargetSet(3,
+        [
+            new MorphTarget("NormalTwist",
+            [
+                new MorphTargetDelta(Vector3.Zero, new Vector3(0f, 0f, -1f)),
+                new MorphTargetDelta(Vector3.Zero),
+                new MorphTargetDelta(Vector3.Zero)
+            ])
+        ]);
+
+        Assert.Throws<ArgumentException>(() => set.Evaluate(vertices, [1f], vertices));
+    }
+
+    [Fact]
     public void GlbImport_LoadsMorphTargetsWithWeightsAndTargetNames()
     {
         var glb = BuildGlbWithMorphTargets(
