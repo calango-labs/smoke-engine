@@ -294,7 +294,8 @@ internal sealed unsafe class VulkanVolumetricCloudPass(IVulkanPassHost host, int
             ShadowMap = ShadowMapRegion(camera.Eye, sun.DirectionToLight, in settings),
             Motion = new Vector4(motion, curvature),
             HighClouds = new Vector4(upper.Altitude, upper.Coverage, upper.OpticalDepth, 0),
-            MapMotion = new Vector4(mapMotion, 0)
+            MapMotion = new Vector4(mapMotion, historyValid && camera == previous &&
+                motion == Vector3.Zero && mapMotion == Vector3.Zero ? 1f : 0f)
         });
         _lightData.SunDirection = new Vector4(sun.DirectionToLight, 0f);
         _lightData.SunColor = new Vector4(sun.Color, sun.Intensity);
