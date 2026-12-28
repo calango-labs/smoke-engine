@@ -65,6 +65,16 @@ public static class ShaderVariantCompiler
         var outDir = Path.GetFullPath(outputDirectory);
         Directory.CreateDirectory(outDir);
 
+        if (!string.IsNullOrWhiteSpace(compilerOverride) && batch.Variants.Length > 1)
+        {
+            var firstKind = batch.Variants[0].CompilerKind;
+            for (var i = 1; i < batch.Variants.Length; i++)
+            {
+                if (batch.Variants[i].CompilerKind != firstKind)
+                    throw new InvalidDataException("Cannot apply a single --compiler override to a batch containing both Slang and GLSL shaders.");
+            }
+        }
+
         var entries = new List<string>(batch.Variants.Length);
         var compilerCache = new Dictionary<ShaderCompilerKind, string>();
 
@@ -80,7 +90,7 @@ public static class ShaderVariantCompiler
                 compilerCache[variant.CompilerKind] = compilerPath;
             }
 
-            var outputPath = Path.Combine(outDir, variant.OutputFileName);
+            var outputPath = ResolveOutputPath(outDir, variant.OutputFileName);
             var args = ShaderVariantPlanner.BuildCompilerArguments(
                 variant.CompilerKind,
                 variant.Stage,
@@ -103,9 +113,12 @@ public static class ShaderVariantCompiler
 
             using var process = Process.Start(startInfo)
                 ?? throw new InvalidOperationException($"Failed to start shader compiler '{compilerPath}'.");
-            var stdout = process.StandardOutput.ReadToEnd();
-            var stderr = process.StandardError.ReadToEnd();
+            var stdoutTask = process.StandardOutput.ReadToEndAsync();
+            var stderrTask = process.StandardError.ReadToEndAsync();
+            Task.WaitAll(stdoutTask, stderrTask);
             process.WaitForExit();
+            var stdout = stdoutTask.Result;
+            var stderr = stderrTask.Result;
 
             if (process.ExitCode != 0)
                 throw new InvalidOperationException(
@@ -147,10 +160,24 @@ public static class ShaderVariantCompiler
 
         foreach (var variant in batch.Variants)
         {
-            var outputPath = Path.Combine(outDir, variant.OutputFileName);
+            string outputPath;
+            try
+            {
+                outputPath = ResolveOutputPath(outDir, variant.OutputFileName);
+            }
+            catch (InvalidDataException ex)
+            {
+                error(variant.OutputFileName, ex.Message);
+                continue;
+            }
             if (!File.Exists(outputPath))
             {
                 error(outputPath, $"Missing compiled variant '{variant.OutputFileName}'.");
+                continue;
+            }
+            if (!File.Exists(variant.SourcePath))
+            {
+                error(variant.SourcePath, $"Missing shader source '{variant.SourcePath}' for variant '{variant.OutputFileName}'.");
                 continue;
             }
 
@@ -167,8 +194,23 @@ public static class ShaderVariantCompiler
             error(manifestPath, $"Unexpected or stale variant manifest entry '{unused.Split(' ')[0]}'.");
     }
 
-    public static string SourceHash(string path) =>
-        Convert.ToHexString(HashSourceTree(Path.GetFullPath(path), new HashSet<string>(StringComparer.Ordinal)));
+    public static string SourceHash(string path)
+    {
+        var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        return Convert.ToHexString(HashSourceTree(Path.GetFullPath(path), new HashSet<string>(comparer)));
+    }
+
+    private static string ResolveOutputPath(string outDir, string outputFileName)
+    {
+        if (string.IsNullOrWhiteSpace(outputFileName) || Path.GetFileName(outputFileName) != outputFileName)
+            throw new InvalidDataException($"Invalid variant output filename '{outputFileName}'.");
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(outDir)) + Path.DirectorySeparatorChar;
+        var full = Path.GetFullPath(Path.Combine(outDir, outputFileName));
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (!full.StartsWith(root, comparison))
+            throw new InvalidDataException($"Variant output path '{outputFileName}' escapes output directory.");
+        return full;
+    }
 
     private static string FormatManifestEntry(string outputFileName, string sourcePath, byte[] spirvBytes) =>
         $"{outputFileName} {SourceHash(sourcePath)} {Convert.ToHexString(SHA256.HashData(spirvBytes))}";

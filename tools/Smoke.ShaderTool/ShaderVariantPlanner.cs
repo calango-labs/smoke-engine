@@ -52,7 +52,7 @@ public static class ShaderVariantPlanner
         ArgumentException.ThrowIfNullOrWhiteSpace(baseDirectory);
 
         var compilerMode = NormalizeCompilerMode(manifest.Compiler);
-        if (manifest.Shaders.Count == 0)
+        if (manifest.Shaders is null || manifest.Shaders.Count == 0)
             throw new InvalidDataException("Shader variant manifest must declare at least one shader.");
 
         var planned = new List<PlannedShaderVariant>();
@@ -60,12 +60,14 @@ public static class ShaderVariantPlanner
 
         foreach (var entry in manifest.Shaders)
         {
-            if (string.IsNullOrWhiteSpace(entry.Name))
-                throw new InvalidDataException("Shader entry name must not be empty.");
+            if (entry is null)
+                throw new InvalidDataException("Shader entry must not be null.");
+            ValidateShaderName(entry.Name);
             if (string.IsNullOrWhiteSpace(entry.Source))
                 throw new InvalidDataException($"Shader '{entry.Name}' must specify a source path.");
             if (entry.MaxVariants <= 0)
                 throw new InvalidDataException($"Shader '{entry.Name}' maxVariants must be positive.");
+            entry.Features ??= [];
             if (entry.Features.Count > 64)
                 throw new InvalidDataException($"Shader '{entry.Name}' exceeds the 64-feature limit.");
 
@@ -77,17 +79,23 @@ public static class ShaderVariantPlanner
 
             var featureCount = entry.Features.Count;
             var nameToIndex = new Dictionary<string, int>(featureCount, StringComparer.Ordinal);
+            var seenDefines = new HashSet<string>(featureCount, StringComparer.Ordinal);
             var definesByBit = new string[featureCount];
             var namesByBit = new string[featureCount];
             for (var i = 0; i < featureCount; i++)
             {
-                var spec = entry.Features[i];
+                var spec = entry.Features[i]
+                    ?? throw new InvalidDataException($"Shader '{entry.Name}' feature {i} must not be null.");
                 if (string.IsNullOrWhiteSpace(spec.Name))
                     throw new InvalidDataException($"Shader '{entry.Name}' feature {i} must have a non-empty name.");
                 if (!nameToIndex.TryAdd(spec.Name, i))
                     throw new InvalidDataException($"Shader '{entry.Name}' declares duplicate feature '{spec.Name}'.");
+                var define = string.IsNullOrWhiteSpace(spec.Define) ? spec.Name : spec.Define.Trim();
+                ValidateDefineIdentifier(define, entry.Name, spec.Name);
+                if (!seenDefines.Add(define))
+                    throw new InvalidDataException($"Shader '{entry.Name}' declares duplicate preprocessor define '{define}'.");
                 namesByBit[i] = spec.Name;
-                definesByBit[i] = string.IsNullOrWhiteSpace(spec.Define) ? spec.Name : spec.Define.Trim();
+                definesByBit[i] = define;
             }
 
             var requiredMasks = new ulong[featureCount];
@@ -100,7 +108,7 @@ public static class ShaderVariantPlanner
                 {
                     foreach (var req in spec.Requires)
                     {
-                        if (!nameToIndex.TryGetValue(req, out var reqIdx))
+                        if (string.IsNullOrWhiteSpace(req) || !nameToIndex.TryGetValue(req, out var reqIdx))
                             throw new InvalidDataException($"Shader '{entry.Name}' feature '{spec.Name}' requires unknown feature '{req}'.");
                         requiredMasks[i] |= 1UL << reqIdx;
                     }
@@ -109,7 +117,7 @@ public static class ShaderVariantPlanner
                 {
                     foreach (var conflict in spec.Conflicts)
                     {
-                        if (!nameToIndex.TryGetValue(conflict, out var conflictIdx))
+                        if (string.IsNullOrWhiteSpace(conflict) || !nameToIndex.TryGetValue(conflict, out var conflictIdx))
                             throw new InvalidDataException($"Shader '{entry.Name}' feature '{spec.Name}' conflicts with unknown feature '{conflict}'.");
                         if (conflictIdx == i)
                             throw new InvalidDataException($"Shader '{entry.Name}' feature '{spec.Name}' cannot conflict with itself.");
@@ -134,12 +142,14 @@ public static class ShaderVariantPlanner
 
             // Expand all valid combinations in canonical sorted order.
             var validMasks = new SortedSet<ulong>();
-            ExpandValidMasks(0, 0UL, featureCount, closures, conflictMasks, entry.MaxVariants, entry.Name, validMasks);
+            ExpandValidMasks(0, 0UL, 0UL, featureCount, closures, conflictMasks, entry.MaxVariants, entry.Name, validMasks);
 
             foreach (var mask in validMasks)
             {
                 var suffix = FormatSuffix(mask, namesByBit);
                 var outputFileName = $"{entry.Name}{suffix}.{stageExt}.spv";
+                if (Path.GetFileName(outputFileName) != outputFileName)
+                    throw new InvalidDataException($"Shader '{entry.Name}' produced an invalid output filename '{outputFileName}'.");
                 if (!outputNames.Add(outputFileName))
                     throw new InvalidDataException($"Duplicate variant output filename '{outputFileName}'.");
 
@@ -164,6 +174,7 @@ public static class ShaderVariantPlanner
     private static void ExpandValidMasks(
         int bitIndex,
         ulong currentMask,
+        ulong forbiddenMask,
         int featureCount,
         ulong[] closures,
         ulong[] conflictMasks,
@@ -178,13 +189,45 @@ public static class ShaderVariantPlanner
             return;
         }
 
-        // Branch 0: feature disabled (unless already forced on by an earlier transitive requirement).
-        ExpandValidMasks(bitIndex + 1, currentMask, featureCount, closures, conflictMasks, maxVariants, shaderName, validMasks);
+        var bit = 1UL << bitIndex;
+        if ((currentMask & bit) != 0)
+        {
+            // Already enabled by an earlier feature's transitive closure; do not explore a duplicate branch.
+            ExpandValidMasks(bitIndex + 1, currentMask, forbiddenMask, featureCount, closures, conflictMasks, maxVariants, shaderName, validMasks);
+            return;
+        }
 
-        // Branch 1: feature enabled together with its transitive closure.
-        var withFeature = currentMask | closures[bitIndex];
+        // Branch 0: feature disabled (forbid later features from transitively enabling it in this branch).
+        ExpandValidMasks(bitIndex + 1, currentMask, forbiddenMask | bit, featureCount, closures, conflictMasks, maxVariants, shaderName, validMasks);
+
+        // Branch 1: feature enabled together with its transitive closure (skip if any dependency was forbidden or conflicts).
+        var closure = closures[bitIndex];
+        if ((closure & forbiddenMask) != 0)
+            return;
+        var withFeature = currentMask | closure;
         if (!HasConflict(withFeature, conflictMasks))
-            ExpandValidMasks(bitIndex + 1, withFeature, featureCount, closures, conflictMasks, maxVariants, shaderName, validMasks);
+            ExpandValidMasks(bitIndex + 1, withFeature, forbiddenMask, featureCount, closures, conflictMasks, maxVariants, shaderName, validMasks);
+    }
+
+    private static void ValidateShaderName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            throw new InvalidDataException("Shader entry name must not be empty.");
+        if (name is "." or ".." || name.IndexOfAny(['/', '\\', ':']) >= 0 || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            throw new InvalidDataException($"Shader entry name '{name}' must be a valid single filename segment without path separators.");
+    }
+
+    private static void ValidateDefineIdentifier(string define, string shaderName, string featureName)
+    {
+        var first = define[0];
+        if (!(char.IsAsciiLetter(first) || first == '_'))
+            throw new InvalidDataException($"Shader '{shaderName}' feature '{featureName}' define '{define}' is not a valid preprocessor identifier.");
+        for (var i = 1; i < define.Length; i++)
+        {
+            var ch = define[i];
+            if (!(char.IsAsciiLetterOrDigit(ch) || ch == '_'))
+                throw new InvalidDataException($"Shader '{shaderName}' feature '{featureName}' define '{define}' is not a valid preprocessor identifier.");
+        }
     }
 
     private static ulong ComputeClosure(
@@ -295,6 +338,8 @@ public static class ShaderVariantPlanner
         else
         {
             args.Add($"-fshader-stage={stage}");
+            if (!string.Equals(entryPoint, "main", StringComparison.Ordinal))
+                args.Add($"-fentry-point={entryPoint}");
             foreach (var def in defines)
                 args.Add($"-D{def}=1");
             args.Add(sourcePath);

@@ -186,4 +186,183 @@ public sealed class ShaderVariantTests
                 Directory.Delete(tempDir, recursive: true);
         }
     }
+
+    [Fact]
+    public void ShaderFeatureSet_SupportsBit63()
+    {
+        var set = new ShaderFeatureSet(
+        [
+            new("BASE", 0),
+            new("HIGH", 63, RequiredMask: 1UL << 0)
+        ]);
+
+        var resolved = set.ResolveMask(1UL << 63);
+        Assert.Equal((1UL << 0) | (1UL << 63), resolved);
+        Assert.Equal("_BASE_HIGH", set.FormatVariantSuffix(resolved));
+    }
+
+    [Fact]
+    public void ShaderVariantPlanner_RejectsPathTraversalAndBadDefinesAndNullSpecs()
+    {
+        var traversal = new ShaderVariantManifest
+        {
+            Shaders = [new ShaderVariantEntry { Name = "../escape", Source = "a.slang", Stage = "fragment" }]
+        };
+        Assert.Throws<InvalidDataException>(() => ShaderVariantPlanner.Plan(traversal, Path.GetTempPath()));
+
+        var dupDefine = new ShaderVariantManifest
+        {
+            Shaders =
+            [
+                new ShaderVariantEntry
+                {
+                    Name = "dup",
+                    Source = "a.slang",
+                    Stage = "fragment",
+                    Features = [new() { Name = "A", Define = "SHARED" }, new() { Name = "B", Define = "SHARED" }]
+                }
+            ]
+        };
+        Assert.Throws<InvalidDataException>(() => ShaderVariantPlanner.Plan(dupDefine, Path.GetTempPath()));
+
+        var badDefine = new ShaderVariantManifest
+        {
+            Shaders =
+            [
+                new ShaderVariantEntry
+                {
+                    Name = "bad",
+                    Source = "a.slang",
+                    Stage = "fragment",
+                    Features = [new() { Name = "A", Define = "BAD=1 -O0" }]
+                }
+            ]
+        };
+        Assert.Throws<InvalidDataException>(() => ShaderVariantPlanner.Plan(badDefine, Path.GetTempPath()));
+
+        var nullReq = new ShaderVariantManifest
+        {
+            Shaders =
+            [
+                new ShaderVariantEntry
+                {
+                    Name = "nullreq",
+                    Source = "a.slang",
+                    Stage = "fragment",
+                    Features = [new() { Name = "A", Requires = [null!] }]
+                }
+            ]
+        };
+        Assert.Throws<InvalidDataException>(() => ShaderVariantPlanner.Plan(nullReq, Path.GetTempPath()));
+    }
+
+    [Fact]
+    public void ShaderVariantPlanner_HandlesForwardAndReverseRequirementsWithoutDuplicates()
+    {
+        var manifest = new ShaderVariantManifest
+        {
+            Shaders =
+            [
+                new ShaderVariantEntry
+                {
+                    Name = "fwd",
+                    Source = "fwd.frag",
+                    Stage = "fragment",
+                    EntryPoint = "customMain",
+                    Features =
+                    [
+                        new() { Name = "A", Requires = ["B"] },
+                        new() { Name = "B" },
+                        new() { Name = "C", Requires = ["B"] }
+                    ]
+                }
+            ]
+        };
+
+        var batch = ShaderVariantPlanner.Plan(manifest, Path.GetTempPath());
+        // Valid closed subsets: {}, {B}, {A,B}, {B,C}, {A,B,C}
+        Assert.Equal(5, batch.Variants.Length);
+        Assert.Contains("-fentry-point=customMain", batch.Variants[0].CompilerArguments);
+    }
+
+    [Fact]
+    public void ShaderVariantCompiler_RejectsSingleOverrideForMixedCompilersAndCompilesGlsl()
+    {
+        var mixed = new ShaderVariantManifest
+        {
+            Compiler = "auto",
+            Shaders =
+            [
+                new ShaderVariantEntry { Name = "s", Source = "s.slang", Stage = "fragment", EntryPoint = "fragMain" },
+                new ShaderVariantEntry { Name = "g", Source = "g.frag", Stage = "fragment", EntryPoint = "main" }
+            ]
+        };
+        var mixedBatch = ShaderVariantPlanner.Plan(mixed, Path.GetTempPath());
+        var dummyOut = Path.Combine(Path.GetTempPath(), "smoke-mixed-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Assert.Throws<InvalidDataException>(() => ShaderVariantCompiler.Compile(mixedBatch, dummyOut, "dummy-compiler"));
+        }
+        finally
+        {
+            if (Directory.Exists(dummyOut))
+                Directory.Delete(dummyOut, recursive: true);
+        }
+
+        if (ShaderVariantCompiler.FindCompiler(ShaderCompilerKind.Glsl) is null)
+            return;
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "smoke-glsl-variants-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var sourcePath = Path.Combine(tempDir, "test_variant.frag");
+            File.WriteAllText(sourcePath, """
+                #version 450
+                layout(location = 0) out vec4 outColor;
+                void main() {
+                    vec3 color = vec3(0.5);
+                #ifdef TINT
+                    color *= vec3(1.0, 0.5, 0.25);
+                #endif
+                    outColor = vec4(color, 1.0);
+                }
+                """);
+
+            var outDir = Path.Combine(tempDir, "out");
+            var manifest = new ShaderVariantManifest
+            {
+                Compiler = "glsl",
+                Shaders =
+                [
+                    new ShaderVariantEntry
+                    {
+                        Name = "test_variant",
+                        Source = sourcePath,
+                        Stage = "fragment",
+                        EntryPoint = "main",
+                        Features = [new() { Name = "TINT" }]
+                    }
+                ]
+            };
+
+            var batch = ShaderVariantPlanner.Plan(manifest, tempDir);
+            Assert.Equal(2, batch.Variants.Length);
+            Assert.Equal(0, ShaderVariantCompiler.Compile(batch, outDir));
+
+            var verifyErrors = new List<string>();
+            ShaderVariantCompiler.Verify(batch, outDir, (file, message) => verifyErrors.Add($"{file}: {message}"));
+            Assert.Empty(verifyErrors);
+
+            // Missing source should be reported via callback instead of throwing.
+            File.Delete(sourcePath);
+            ShaderVariantCompiler.Verify(batch, outDir, (file, message) => verifyErrors.Add($"{file}: {message}"));
+            Assert.NotEmpty(verifyErrors);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
 }
