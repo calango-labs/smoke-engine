@@ -112,23 +112,29 @@ void main() {
     bool movingObject = singleSample && !slow && tile[center].a != 1.0;
     // The jitter moves edges, leaves and fading objects in and out of a pixel, so this surface may have been next to it last
     // frame. Compared with the one pixel alone, those would never accumulate and stay jagged. Four gathers cover 4x4 texels, one
-    // whole cell of the fade pattern, so even a faint object finds itself. An object that moves is held to its own texel: beside
-    // it stands what it has just covered or left.
+    // whole cell of the fade pattern, so even a faint object finds itself. A moving edge must instead agree with
+    // the depth of the whole bilinear footprint: the history filter blends both sides of that edge.
     vec2 cell = floor(prevUv * prevScale * vec2(historySize) - 0.5);
     float mismatch = 1e9;
-    for (int i = 0; i < (movingObject ? 1 : 4); i++) {
-        vec2 corner = clamp(cell + vec2(i & 1, i >> 1) * 2.0, vec2(1.0), max(vec2(maxPrevTexel), vec2(1.0)));
-        vec4 stored = movingObject
-            ? vec4(texelFetch(historyTex, clamp(ivec2(prevUv * prevScale * vec2(historySize)), ivec2(0), maxPrevTexel), 0).a)
-            : textureGather(historyTex, corner / vec2(historySize), 3);
-        for (int k = 0; k < 4; k++) {
-            float gap = stored[k] - prevDepth;
-            // A still surface over a farther history is a wire or a twig that the jitter hits now and then: it keeps accumulating.
-            // One that moved there has just covered what the history shows.
-            if (gap > 0.0 && still)
-                gap = 0.0;
-            if ((stored[k] >= SKY_DEPTH) == isSky || (gap == 0.0 && !isSky))
-                mismatch = min(mismatch, isSky ? 0.0 : abs(gap) / max(min(stored[k], prevDepth), 0.05));
+    vec2 lastCorner = max(vec2(maxPrevTexel), vec2(1.0));
+    if (movingObject) {
+        vec2 corner = clamp(cell + 1.0, vec2(1.0), lastCorner);
+        vec4 stored = textureGather(historyTex, corner / vec2(historySize), 3);
+        vec4 relative = abs(stored - prevDepth) / max(min(stored, vec4(prevDepth)), vec4(0.05));
+        mismatch = max(max(relative.x, relative.y), max(relative.z, relative.w));
+    } else {
+        for (int i = 0; i < 4; i++) {
+            vec2 corner = clamp(cell + vec2(i & 1, i >> 1) * 2.0, vec2(1.0), lastCorner);
+            vec4 stored = textureGather(historyTex, corner / vec2(historySize), 3);
+            for (int k = 0; k < 4; k++) {
+                float gap = stored[k] - prevDepth;
+                // A still surface over a farther history is a wire or a twig that the jitter hits now and then: it keeps accumulating.
+                // One that moved there has just covered what the history shows.
+                if (gap > 0.0 && still)
+                    gap = 0.0;
+                if ((stored[k] >= SKY_DEPTH) == isSky || (gap == 0.0 && !isSky))
+                    mismatch = min(mismatch, isSky ? 0.0 : abs(gap) / max(min(stored[k], prevDepth), 0.05));
+            }
         }
     }
     // Reject newly exposed sky and geometry before temporal accumulation.
@@ -140,6 +146,10 @@ void main() {
     }
 #endif
     trust *= 1.0 - 0.35 * smoothstep(2.0, 24.0, length(motionPixels));
+    // Repeated reconstruction at different texel scales compounds blur. Keep the
+    // history for small adjustments, but favour the new raster after larger jumps.
+    vec2 scaleRatio = min(prevScale, pc.uvScales.xy) / max(prevScale, pc.uvScales.xy);
+    trust *= mix(0.3, 1.0, smoothstep(0.85, 1.0, min(scaleRatio.x, scaleRatio.y)));
 
     vec2 historyTexelSize = 1.0 / vec2(historySize);
     vec3 previous = compress(sampleHistory(prevUv, historyTexelSize, prevScale));

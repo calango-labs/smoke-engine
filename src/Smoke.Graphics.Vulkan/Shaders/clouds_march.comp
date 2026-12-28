@@ -232,7 +232,7 @@ void trace(ivec2 pixel, bool refresh) {
     bool seeUpper = upper > 0.0 && upper < limit;
     if (clearSky()) stop = 0.0;
     if (!seeUpper && start >= stop) {
-        publish(pixel, vec4(0), vec4(0));
+        publish(pixel, vec4(0), vec4(0, 0, limit, 0));
         return;
     }
 
@@ -258,7 +258,10 @@ void trace(ivec2 pixel, bool refresh) {
     float cachedDepth = 0.0, remaining = 0.0;
     float stride = clouds.layer.z;
     // Centre the strata on average, including rays where the step budget dictates the spacing.
-    float phase = mix(0.22, 0.78, jitter);
+    // A coarse ray can span several small density features. Bound the dither in
+    // metres so that adjacent samples do not cross the entire feature each frame.
+    float ditherSpan = 0.56 * min(1.0, 96.0 / clouds.layer.z);
+    float phase = 0.5 + (jitter - 0.5) * ditherSpan;
     // Cap empty steps at a quarter of the interval, subject to the configured minimum.
     float emptyStride = clamp((stop - start) * 0.25, clouds.layer.z, min(clouds.layer.w, 2.5 * clouds.layer.z));
     for (int i = 0; i < int(clouds.steps.x) && cursor < stop && sum.a < 0.995; ++i) {
@@ -308,13 +311,19 @@ void trace(ivec2 pixel, bool refresh) {
     float centre = sum.a > 0.0 ? moment / sum.a : max(0.0, stop);
     sum *= 1.0 - smoothstep(0.58, 1.0, centre / reach());
     vec4 hit = vec4(first, centre, limit, 1.0);
-    if (clouds.eye.w > 0.0 && previous(ray, centre, limit, prev)) {
+    // A fixed ray does not move to another pixel when its stochastic density sample changes.
+    bool fixedRay = clouds.mapMotion.w > 0.0;
+    if (fixedRay) prev = pixel;
+    if (clouds.eye.w > 0.0 && (fixedRay || previous(ray, centre, limit, prev))) {
         vec4 prior = texelFetch(priorLight, prev, 0);
         vec4 geometry = texelFetch(priorGeometry, prev, 0);
         float similarity = 1.0 - smoothstep(0.12, 0.52, abs(prior.a - sum.a));
-        if ((geometry.x > 0.0) == (first > 0.0) && similarity > 0.0) {
+        if (geometry.w > 0.0 && (!fixedRay || abs(geometry.z - limit) <= clouds.layer.z) &&
+            (geometry.x > 0.0) == (first > 0.0) && similarity > 0.0) {
             hit.w = min(32.0, geometry.w + 1.0);
-            sum = mix(sum, prior, similarity * min(clouds.resolve.w, 1.0 - 1.0 / hit.w));
+            float keep = clouds.resolve.w;
+            if (fixedRay && keep > 0.0) keep = max(keep, 0.9);
+            sum = mix(sum, prior, similarity * min(keep, 1.0 - 1.0 / hit.w));
         }
     }
     publish(pixel, sum, hit);
@@ -325,9 +334,27 @@ void main() {
     int phase = int(clouds.counts.w);
     if (phase == 0) {
         trace(id, true);
-    } else {
-        for (int i = 0; i < 4; ++i)
-            trace(2 * id + ivec2(i & 1, i >> 1), i == phase - 1);
+        return;
+    }
+    int scheduled = phase - 1;
+    trace(2 * id + ivec2(scheduled & 1, scheduled >> 1), true);
+    for (int i = 0; i < 4; ++i) {
+        if (i == scheduled) continue;
+        ivec2 pixel = 2 * id + ivec2(i & 1, i >> 1);
+        if (any(greaterThanEqual(pixel, ivec2(clouds.raster.xy)))) continue;
+        if (clouds.mapMotion.w > 0.0) {
+            vec4 hit = texelFetch(priorGeometry, pixel, 0);
+            vec3 ray = cameraDirection((vec2(pixel) + 0.5) / clouds.raster.xy);
+            float limit = min(reach(), rangeAt(imageLoad(rayDepth, pixel).r, ray));
+            // The full depth buffer jitters even when the cloud ray is fixed. Reject a newly
+            // occluded cloud and allow sub-step differences at the end of long rays.
+            if (abs(limit - hit.z) <= max(clouds.layer.z, limit / clouds.steps.x)
+                && (hit.x == 0.0 || hit.x < limit)) {
+                publish(pixel, texelFetch(priorLight, pixel, 0), hit);
+                continue;
+            }
+        }
+        trace(pixel, false);
     }
 }
 #endif
