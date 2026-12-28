@@ -33,34 +33,6 @@ sealed class Flight : Game
 }
 ```
 
-## Declarative menus
-
-Use `Smoke.UI.UIScreen` for a retained menu. Each screen builds its tree and registers callbacks on the first call to `Layout`. Keep the same instance across frames.
-
-```csharp
-using Smoke.UI;
-
-sealed class PauseMenu(Action resume, Action quit) : UIScreen
-{
-    protected override UIElement Build() =>
-        Panel(
-            Column(
-                Heading("Paused"),
-                Row(
-                    Button("Resume").DefaultFocus().OnActivate(resume),
-                    Button("Quit").OnActivate(quit)
-                ).Spacing(8)
-            ).Spacing(12)
-        ).Width(420).Padding(24).Anchor(UIAnchor.Center);
-}
-```
-
-During frame updates, call `menu.Layout(viewport)` with a `UIRect` in canvas coordinates. Forward keyboard or gamepad navigation to `MoveFocus(-1)` or `MoveFocus(1)` and confirmation presses to `Activate()`. Focus wraps in declaration order. Pass pointer positions in the same coordinates to `PointerDown` and `PointerUp`. Call `CancelPointer()` on focus loss. Callbacks run synchronously during input handling.
-
-In the draw phase, call `menu.Draw(canvas)` to append to the existing `UICanvas` draw list. Rows divide available width equally. Columns use fixed heights for headings, labels and buttons. Allow enough vertical space for all rows. For a drawing-only HUD, use `UICanvas` directly.
-
-Override `Game.HandleInput` to consume events before the built-in R and Esc shortcuts. Pause gameplay updates separately because movement is polled from held keys.
-
 ## Build and test
 
 ```sh
