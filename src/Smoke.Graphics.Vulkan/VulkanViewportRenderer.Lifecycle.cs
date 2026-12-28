@@ -497,16 +497,24 @@ public sealed unsafe partial class VulkanViewportRenderer
             _geometry?.Dispose();
             foreach (var batch in _meshBatches.Values)
             {
+                batch.MorphState?.Dispose();
+                batch.MorphState = null;
                 ReleaseBatchGeometry(batch)?.Dispose();
                 batch.DistantShadowGeometry?.Dispose();
             }
             foreach (var batch in _deferredMeshBatches.Values)
             {
+                batch.MorphState?.Dispose();
+                batch.MorphState = null;
                 ReleaseBatchGeometry(batch)?.Dispose();
                 batch.DistantShadowGeometry?.Dispose();
             }
             foreach (var batch in _skinnedBatches.Values)
+            {
+                batch.MorphState?.Dispose();
+                batch.MorphState = null;
                 batch.Geometry?.Dispose();
+            }
             DestroyInstanceBuffer();
             _overlayPass.DestroyBuffers();
             _debugDrawPass.DestroyBuffers();

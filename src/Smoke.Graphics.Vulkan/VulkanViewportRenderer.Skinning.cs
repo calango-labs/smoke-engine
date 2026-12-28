@@ -60,6 +60,11 @@ public sealed unsafe partial class VulkanViewportRenderer
             instances[index] = ValidateInstance(poses[index], nameof(poses));
         var handle = new SkinnedBatchHandle(checked(++_nextMeshBatch));
         var batch = new SkinnedBatch(mesh, instances, new BoundingBox3(boundsMin, boundsMax), images, textures);
+        if (mesh.Mesh.MorphTargets is { } morphTargets)
+        {
+            batch.MorphState = new VulkanMorphBatchState(this, mesh.Mesh, morphTargets, MaxFramesInFlight);
+            _morphBatchCount++;
+        }
         if (instances.Length >= Vector<float>.Count)
             batch.SimdBounds = new BatchSimdBounds(batch.TransformedBounds);
         if (_device.Handle != 0)
@@ -114,6 +119,16 @@ public sealed unsafe partial class VulkanViewportRenderer
         palettes.CopyTo(batch.Palettes);
     }
 
+    public void SetSkinnedMeshMorphWeights(SkinnedBatchHandle batchHandle, ReadOnlySpan<float> weights)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var batch = GetSkinnedBatch(batchHandle);
+        if (batch.MorphState is null)
+            throw new InvalidOperationException("The skinned mesh batch does not have morph targets.");
+        if (batch.MorphState.SetWeights(weights) && HasShadowCaster(batch.Instances))
+            _shadowCascadeCache.InvalidateAll();
+    }
+
     /// <summary>Updates one pose of a skinned batch.</summary>
     public void SetSkinnedMeshInstance(SkinnedBatchHandle batchHandle, int index, ViewportMeshInstance instance)
     {
@@ -133,6 +148,15 @@ public sealed unsafe partial class VulkanViewportRenderer
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!_skinnedBatches.TryGetValue(batchHandle, out var batch))
             return false;
+        if (batch.MorphState is not null)
+        {
+            if (batch.Geometry is { } morphedGeometry)
+                morphedGeometry.MorphBufferOwner = batch.MorphState;
+            else
+                batch.MorphState.Dispose();
+            batch.MorphState = null;
+            _morphBatchCount--;
+        }
         RetireGeometry(batch.Geometry, defer: true);
         _shadowCascadeCache.InvalidateAll();
         return _skinnedBatches.Remove(batchHandle);
@@ -564,7 +588,7 @@ public sealed unsafe partial class VulkanViewportRenderer
                 }
                 if (!batchDraws)
                 {
-                    vertexBuffers[0] = geometry.Vertices.Handle;
+                    vertexBuffers[0] = geometry.ActiveVertexBuffer;
                     vertexBuffers[1] = _skinnedInstanceBuffer.Handle;
                     vertexBuffers[2] = geometry.SkinWeights.Handle;
                     _vk!.CmdBindVertexBuffers(_commandBuffer, 0, 3, vertexBuffers, offsets);
@@ -611,7 +635,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             if (batch.VisibleCount == 0)
                 continue;
             var geometry = batch.Geometry!;
-            vertexBuffers[0] = geometry.Vertices.Handle;
+            vertexBuffers[0] = geometry.ActiveVertexBuffer;
             vertexBuffers[1] = _skinnedInstanceBuffer.Handle;
             vertexBuffers[2] = geometry.SkinWeights.Handle;
             _vk!.CmdBindVertexBuffers(_commandBuffer, 0, 3, vertexBuffers, offsets);
@@ -691,7 +715,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             if (casterCount == 0)
                 continue;
             var geometry = batch.Geometry!;
-            vertexBuffers[0] = geometry.Vertices.Handle;
+            vertexBuffers[0] = geometry.ActiveVertexBuffer;
             vertexBuffers[1] = _skinnedInstanceBuffer.Handle;
             vertexBuffers[2] = geometry.SkinWeights.Handle;
             _vk.CmdBindVertexBuffers(_commandBuffer, 0, 3, vertexBuffers, offsets);
@@ -770,6 +794,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         public int CasterCount;
         public int LocalCasterCount;
         public MeshResources? Geometry;
+        public VulkanMorphBatchState? MorphState;
 
         public Span<int> GetCascadeCasters(int cascade) =>
             CasterSelection.AsSpan(cascade * Instances.Length, Instances.Length);

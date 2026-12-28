@@ -1,3 +1,4 @@
+using Silk.NET.Vulkan;
 using Smoke.Graphics.Abstractions;
 using Smoke.Mathematics;
 using System.Numerics;
@@ -17,6 +18,36 @@ public sealed unsafe partial class VulkanViewportRenderer
     private bool TryGetMeshBatch(MeshBatchHandle handle, out MeshBatch batch) =>
         _meshBatches.TryGetValue(handle, out batch!) || _deferredMeshBatches.TryGetValue(handle, out batch!);
     private int _nextMeshBatch;
+    private int _morphBatchCount;
+
+    internal bool HasMorphDirectMemory() =>
+        HasMemoryType(MemoryPropertyFlags.DeviceLocalBit | MemoryPropertyFlags.HostVisibleBit | MemoryPropertyFlags.HostCoherentBit);
+
+    internal void CreateMorphVertexBuffer(ulong size, MemoryPropertyFlags memoryProperties, ref GpuBuffer buffer) =>
+        CreateBuffer(size, BufferUsageFlags.VertexBufferBit | BufferUsageFlags.TransferDstBit, memoryProperties, ref buffer, suballocate: false);
+
+    internal void WriteMorphVertexBuffer(in GpuBuffer buffer, ReadOnlySpan<byte> data) =>
+        WriteGeometryBuffer(in buffer, data);
+
+    internal void DestroyMorphVertexBuffer(in GpuBuffer buffer)
+    {
+        if (buffer.Handle.Handle != 0)
+            DestroyBuffer(in buffer);
+    }
+
+    private void UpdateMorphBatchesForFrame(int frameSlot)
+    {
+        foreach (var batch in _meshBatches.Values)
+        {
+            if (batch.MorphState is { } morph && batch.Geometry is { } geometry)
+                geometry.MorphVertexBuffer = morph.UpdateForFrame(frameSlot);
+        }
+        foreach (var batch in _skinnedBatches.Values)
+        {
+            if (batch.MorphState is { } morph && batch.Geometry is { } geometry)
+                geometry.MorphVertexBuffer = morph.UpdateForFrame(frameSlot);
+        }
+    }
 
     /// <summary>Number of meshes with recorded draws in the last successful present, including the primary mesh.</summary>
     public int LastPresentedMeshBatchCount { get; private set; }
@@ -58,6 +89,11 @@ public sealed unsafe partial class VulkanViewportRenderer
             instances[index] = ValidateInstance(poses[index], nameof(poses));
         var handle = new MeshBatchHandle(checked(++_nextMeshBatch));
         var batch = new MeshBatch(mesh, GetMeshBounds(mesh), instances, images, textures);
+        if (mesh.MorphTargets is { } morphTargets)
+        {
+            batch.MorphState = new VulkanMorphBatchState(this, mesh, morphTargets, MaxFramesInFlight);
+            _morphBatchCount++;
+        }
         if (_externalLoading && DeferSceneUploads)
         {
             _deferredMeshBatches.Add(handle, batch);
@@ -106,6 +142,17 @@ public sealed unsafe partial class VulkanViewportRenderer
         if (HasShadowCaster(instances))
             _shadowCascadeCache.InvalidateAll();
         return handle;
+    }
+
+    public void SetMeshBatchMorphWeights(MeshBatchHandle batchHandle, ReadOnlySpan<float> weights)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!TryGetMeshBatch(batchHandle, out var batch))
+            throw new ArgumentOutOfRangeException(nameof(batchHandle), "The mesh batch does not exist.");
+        if (batch.MorphState is null)
+            throw new InvalidOperationException("The mesh batch does not have morph targets.");
+        if (batch.MorphState.SetWeights(weights) && HasShadowCaster(batch.Instances))
+            _shadowCascadeCache.InvalidateAll();
     }
 
     public void SetGrassCardCullRange(MeshBatchHandle batchHandle, MeshDistanceRange range)
@@ -203,6 +250,15 @@ public sealed unsafe partial class VulkanViewportRenderer
         if (!TryGetMeshBatch(batchHandle, out var batch))
             return false;
         var hadShadowCaster = HasShadowCaster(batch.Instances);
+        if (batch.MorphState is not null)
+        {
+            if (batch.Geometry is { } morphedGeometry)
+                morphedGeometry.MorphBufferOwner = batch.MorphState;
+            else
+                batch.MorphState.Dispose();
+            batch.MorphState = null;
+            _morphBatchCount--;
+        }
         if (ReleaseBatchGeometry(batch) is { } retired)
             RetireGeometry(retired);
         RetireGeometry(batch.DistantShadowGeometry);
@@ -235,7 +291,7 @@ public sealed unsafe partial class VulkanViewportRenderer
     private void UploadBatch(MeshBatch batch)
     {
         var pending = batch.Pending!.Value;
-        if (batch.SharedMaterialsSourceBatch is MeshBatchHandle sourceHandle && TryGetMeshBatch(sourceHandle, out var sourceBatch))
+        if (batch.MorphState is null && batch.SharedMaterialsSourceBatch is MeshBatchHandle sourceHandle && TryGetMeshBatch(sourceHandle, out var sourceBatch))
         {
             if (sourceBatch.Geometry is null && sourceBatch.Pending is not null)
                 UploadBatch(sourceBatch);
@@ -243,7 +299,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             {
                 // Identity, not equal material slots, establishes that the vertices and indices match.
                 // Each child still owns its poses, culling scratch and shadow selection.
-                if (sourceBatch.SourceMesh is { } weak && weak.TryGetTarget(out var original) &&
+                if (sourceBatch.MorphState is null && sourceBatch.SourceMesh is { } weak && weak.TryGetTarget(out var original) &&
                     ReferenceEquals(original, pending.Mesh))
                 {
                     batch.Geometry = sourceGeometry;
@@ -392,6 +448,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         public int CasterCount;
         public int LocalCasterCount;
         public MeshResources? Geometry;
+        public VulkanMorphBatchState? MorphState;
         public MeshData? DistantShadowMesh;
         public MeshResources? DistantShadowGeometry;
 
