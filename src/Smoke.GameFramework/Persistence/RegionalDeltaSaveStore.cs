@@ -811,7 +811,13 @@ public sealed class RegionalDeltaSaveStore<TRegionKey, TEntityPayload, TEventPay
             foreach (var filePath in Directory.EnumerateFiles(RegionsDirectoryPath, "*.smkr"))
             {
                 var name = Path.GetFileName(filePath);
-                if (!keep.Contains(name))
+                // Only collect files in this store's generated region namespace.
+                if (name.Length >= 42 && name.StartsWith("r-", StringComparison.Ordinal) &&
+                    name.AsSpan(34, 2).SequenceEqual(".g") &&
+                    name.EndsWith(".smkr", StringComparison.Ordinal) &&
+                    !name.AsSpan(2, 32).ContainsAnyExcept("0123456789abcdef") &&
+                    !name.AsSpan(36, name.Length - 41).ContainsAnyExceptInRange('0', '9') &&
+                    !keep.Contains(name))
                 {
                     try
                     {

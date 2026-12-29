@@ -94,7 +94,11 @@ public sealed class RegionalDeltaPersistenceTests
 
             // Save 1: all three regions written.
             var snap1 = tracker.CaptureSnapshot(registry, timeline, scheduler, id => payloads[id]);
+            Directory.CreateDirectory(store.RegionsDirectoryPath);
+            var unrelated = Path.Combine(store.RegionsDirectoryPath, "unrelated.smkr");
+            await File.WriteAllTextAsync(unrelated, "preserve", ct);
             var commit1 = await store.CommitAsync(snap1, ct);
+            Assert.Equal("preserve", await File.ReadAllTextAsync(unrelated, ct));
             tracker.AcknowledgeCommitted(snap1);
 
             Assert.Equal(1UL, commit1.CommitGeneration);
