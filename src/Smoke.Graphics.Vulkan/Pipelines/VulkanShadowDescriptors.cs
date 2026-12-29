@@ -245,8 +245,7 @@ internal sealed unsafe class VulkanShadowDescriptors(IVulkanPassHost host, int m
         VulkanMappedBufferRing<TLattice> latticeRing,
         DescriptorImageInfo cloudShadow,
         VulkanMappedBufferRing<float> rainOcclusionRing,
-        VulkanMappedBufferRing<uint> waterRippleRing,
-        VulkanMappedBufferRing<Vector4> lightProbeRing)
+        VulkanMappedBufferRing<uint> waterRippleRing)
         where TUniform : unmanaged
         where TLocalLight : unmanaged
         where TCluster : unmanaged
@@ -303,9 +302,10 @@ internal sealed unsafe class VulkanShadowDescriptors(IVulkanPassHost host, int m
             };
             lightProbeInfos[slot] = new DescriptorBufferInfo
             {
-                Buffer = lightProbeRing.GetBuffer(slot).Handle,
+                // A header-only range yields an empty runtime array without allocating a probe buffer.
+                Buffer = clusterGridRing.GetBuffer(slot).Handle,
                 Offset = 0,
-                Range = lightProbeRing.GetByteLength(slot)
+                Range = 48
             };
             latticeInfos[slot] = new DescriptorBufferInfo
             {

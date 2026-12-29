@@ -14,11 +14,11 @@ public sealed partial class VulkanViewportRenderer
 
     private Vector4[]? _lightProbePacked;
     private int _lightProbePackedCount;
-    private readonly int[] _lightProbeSlotVersions = new int[MaxFramesInFlight];
+    private int[]? _lightProbeSlotVersions;
     private int _lightProbeVersion;
     private bool _hasLightProbeVolume;
 
-    internal bool HasLightProbeVolumeAllocation => _lightProbePacked is not null;
+    internal bool HasLightProbeVolumeAllocation => _lightProbePacked is not null || _lightProbeSlotVersions is not null || _lightProbeVolumeRing is not null;
 
     /// <inheritdoc />
     public void SetLightProbeVolume(LightProbeVolume? volume)
@@ -64,36 +64,25 @@ public sealed partial class VulkanViewportRenderer
         _lightProbeVersion++;
     }
 
-    private void CreateLightProbeBuffers()
-    {
-        // Bind a 48-byte zeroed header placeholder until a game supplies a light probe volume.
-        for (var slot = 0; slot < MaxFramesInFlight; slot++)
-        {
-            _lightProbeVolumeRing.AcquireMappedSpan(slot, LightProbeHeaderVec4Count, out _).Clear();
-            _lightProbeSlotVersions[slot] = _hasLightProbeVolume ? _lightProbeVersion - 1 : _lightProbeVersion;
-        }
-    }
-
-    /// <summary>Copies the active light probe volume into this frame's slot when changed, growing lazily on first use.</summary>
     private void WriteLightProbeVolume()
     {
+        if (!_hasLightProbeVolume && _lightProbeVolumeRing is null)
+            return;
+        _lightProbeSlotVersions ??= new int[MaxFramesInFlight];
+        _lightProbeVolumeRing ??= new(this, MaxFramesInFlight, Silk.NET.Vulkan.BufferUsageFlags.StorageBufferBit, "light probes");
         var slot = _frameIndex;
         if (_lightProbeSlotVersions[slot] == _lightProbeVersion)
             return;
 
         if (_hasLightProbeVolume && _lightProbePacked is { } packed && _lightProbePackedCount >= LightProbeHeaderVec4Count)
         {
-            var buffer = _lightProbeVolumeRing.AcquireMappedSpan(slot, _lightProbePackedCount, out var grew);
-            if (grew)
-                _shadowDescriptors.UpdateStorageBuffer(slot, 15, _lightProbeVolumeRing.GetBuffer(slot).Handle, _lightProbeVolumeRing.GetByteLength(slot));
+            var buffer = _lightProbeVolumeRing.AcquireMappedSpan(slot, _lightProbePackedCount, out _);
+            _shadowDescriptors.UpdateStorageBuffer(slot, 15, _lightProbeVolumeRing.GetBuffer(slot).Handle, _lightProbeVolumeRing.GetByteLength(slot));
             packed.AsSpan(0, _lightProbePackedCount).CopyTo(buffer);
         }
         else
         {
-            var buffer = _lightProbeVolumeRing.AcquireMappedSpan(slot, LightProbeHeaderVec4Count, out _);
-            buffer[0] = Vector4.Zero;
-            buffer[1] = Vector4.Zero;
-            buffer[2] = Vector4.Zero;
+            _shadowDescriptors.UpdateStorageBuffer(slot, 15, _clusterGridSsboRing.GetBuffer(slot).Handle, 48);
         }
 
         _lightProbeSlotVersions[slot] = _lightProbeVersion;

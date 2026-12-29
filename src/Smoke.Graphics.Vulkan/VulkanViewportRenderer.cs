@@ -135,7 +135,7 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
     private readonly VulkanMappedBufferRing<ClusterGridSsbo> _clusterGridSsboRing;
     private readonly VulkanMappedBufferRing<float> _rainOcclusionRing;
     private readonly VulkanMappedBufferRing<uint> _waterRippleRing;
-    private readonly VulkanMappedBufferRing<Vector4> _lightProbeVolumeRing;
+    private VulkanMappedBufferRing<Vector4>? _lightProbeVolumeRing;
     private readonly VulkanShadowMapTarget _shadowMap;
     private readonly VulkanLocalShadowAtlas _localShadowAtlas;
     private readonly VulkanIblResources _iblResources;
@@ -258,7 +258,6 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
         _clusterGridSsboRing = new VulkanMappedBufferRing<ClusterGridSsbo>(this, MaxFramesInFlight, BufferUsageFlags.StorageBufferBit, "cluster grid");
         _rainOcclusionRing = new VulkanMappedBufferRing<float>(this, MaxFramesInFlight, BufferUsageFlags.StorageBufferBit, "rain occlusion");
         _waterRippleRing = new VulkanMappedBufferRing<uint>(this, MaxFramesInFlight, BufferUsageFlags.StorageBufferBit, "water ripples");
-        _lightProbeVolumeRing = new VulkanMappedBufferRing<Vector4>(this, MaxFramesInFlight, BufferUsageFlags.StorageBufferBit, "light probes");
         _shadowMap = new VulkanShadowMapTarget(this, MaxShadowCascades);
         _localShadowAtlas = new VulkanLocalShadowAtlas(this);
         _iblResources = new VulkanIblResources(this, MaxFramesInFlight);

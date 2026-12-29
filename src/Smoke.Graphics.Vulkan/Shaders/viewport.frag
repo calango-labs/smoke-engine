@@ -881,7 +881,7 @@ void main() {
         // Under a roof the sky reaches only through the openings: interiors fall dim, and their floors stop mirroring the sky.
         float sky = skyVisibility(coverPoint, geomNormal.y);
         ambientIrradiance *= sky;
-        if (lightProbeVolume.gridInfo.w != 0u) {
+        if (lightProbeVolume.probes.length() > 0) {
             vec4 probeGi = sampleLightProbeVolume(trueWorldPos, normal);
             ambientIrradiance = mix(ambientIrradiance, probeGi.rgb, probeGi.a);
         }
@@ -975,7 +975,7 @@ void main() {
         }
     } else if (!specularEnabled) {
         ambient = baseColor * 0.20;
-        if (lightProbeVolume.gridInfo.w != 0u) {
+        if (lightProbeVolume.probes.length() > 0) {
             vec4 probeGi = sampleLightProbeVolume(trueWorldPos, normal);
             ambient = mix(ambient, baseColor * probeGi.rgb, probeGi.a);
         }
@@ -986,7 +986,7 @@ void main() {
         float specularPower = mix(128.0, 2.0, roughness * roughness);
         float specular = pow(max(dot(normal, halfDirection), 0.0), specularPower) * step(0.0, dot(normal, lightDirection));
         ambient = baseColor * mix(0.20, 0.16, metallic);
-        if (lightProbeVolume.gridInfo.w != 0u) {
+        if (lightProbeVolume.probes.length() > 0) {
             vec4 probeGi = sampleLightProbeVolume(trueWorldPos, normal);
             ambient = mix(ambient, baseColor * probeGi.rgb * (1.0 - metallic), probeGi.a);
         }
