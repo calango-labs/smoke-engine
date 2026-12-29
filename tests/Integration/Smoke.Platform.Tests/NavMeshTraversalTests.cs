@@ -1086,6 +1086,225 @@ public sealed class NavMeshTraversalTests
             $"[Perf] setupMs={game.SetupElapsedMs:0.00}, bakeMs={game.BakeElapsedMs:0.00}, prewarmMs={game.PrewarmElapsedMs:0.00}, prewarmNodes={game.PrewarmedNodeCapacity}, steer1000Alloc={steerAllocBytes}B, query64Alloc={queryAllocBytes}B, steerMeanMs={regions[0].Distribution.Mean:0.0000}, charMeanMs={regions[1].Distribution.Mean:0.0000}, physMeanMs={regions[2].Distribution.Mean:0.0000}, steerRunAlloc={regions[0].ThreadAllocatedBytesTotal}B");
     }
 
+    // 17. Automatic physical obstacle discovery via CharacterController.TryGetPathObstacle (named door + anonymous barrier).
+    [Fact]
+    public async Task PhysicalDivergenceDiscoversBlockingColliderAutomaticallyAndRecoversWithoutDoorHint()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var layout = TraversalWorldLayout.CreateUDetour(DefaultSeed, directDoorStartsClosed: false);
+
+        // 17a. Named door closed physically only -> agent discovers collider bounds AND correlates semantic ID "door.direct".
+        await using (var namedSession = await GameTestSession<TraversalScenarioGame>.CreateAsync(
+            () => new TraversalScenarioGame(new TraversalScenarioOptions
+            {
+                Layout = layout,
+                ScheduledMutations =
+                [
+                    new ScheduledWorldMutation("door.direct", WorldMutationKind.CloseDoorPhysicalOnly, TriggerWhenAgentZLessOrEqual: 5.0f)
+                ],
+                PhysicalBlockDetectionSteps = 12,
+                NavMeshUpdatesPerStep = 1
+            }),
+            new GameTestSessionOptions { FixedStepSeconds = FixedDt },
+            ct))
+        {
+            var game = namedSession.Game;
+            game.SetPhase("auto-discover-named-door");
+            Assert.True(game.TryPlanToSemanticGoal("beacon.exit", PlanTriggerReason.Initial));
+
+            namedSession.RunUntil(
+                "detect-named-physical-block",
+                g => g.HasReachedGoal || g.HasDetectedPhysicalBlock,
+                frameDeltaSeconds: FixedDt,
+                maxFrames: 400,
+                progress: CreateRouteProgressRule(maxStallSteps: 40, minDelta: 0.15),
+                maxSimulationSteps: 400,
+                cancellationToken: ct);
+
+            Assert.True(game.HasDetectedPhysicalBlock);
+            var blockedPos = game.AgentFeetPosition;
+            var blockedStep = namedSession.SimulationStep;
+
+            game.StopFollowingPlan();
+            Assert.True(game.TryDiscoverAndSynchronizeBlockingObstacle(out var discovered));
+            Assert.Equal("door.direct", discovered.MatchedSemanticEntityId);
+            Assert.True(discovered.RegisteredNavObstacleId.IsValid);
+            Assert.True(game.IsDoorNavBlocked("door.direct"));
+
+            namedSession.RunUntil(
+                "publish-discovered-named-obstacle",
+                g => !g.IsNavMeshUpdatePending && g.PublishedNavMeshRevision > 0,
+                frameDeltaSeconds: FixedDt,
+                maxFrames: 64,
+                cancellationToken: ct);
+
+            Assert.True(Vector3.Distance(blockedPos, game.AgentFeetPosition) < 0.05f);
+            Assert.True(game.TryPlanToSemanticGoal("beacon.exit", PlanTriggerReason.PhysicalBlockRecovery));
+
+            var remaining = 1400 - (int)namedSession.SimulationStep;
+            namedSession.RunUntil("recover-named-door", g => g.HasReachedGoal, FixedDt, remaining, CreateRouteProgressRule(), remaining, cancellationToken: ct);
+            Assert.Equal(SimulationReportStatus.Passed, namedSession.Status);
+            Assert.True(game.HasReachedGoal);
+            Assert.True(namedSession.SimulationStep > blockedStep);
+            Assert.True(game.HasEnteredZone("zone.detour_south_turn"));
+            Assert.True(game.HasEnteredZone("zone.detour_gate"));
+            Assert.False(game.HasEnteredZone("zone.direct_gate"));
+
+            TestContext.Current.TestOutputHelper?.WriteLine(
+                $"[AutoDiscoverNamed] entity={discovered.MatchedSemanticEntityId}, blockStep={blockedStep}, finalStep={namedSession.SimulationStep}, dist={game.TotalDistanceTraveledMeters:0.00}m");
+        }
+
+        // 17b. Anonymous physical barrier (no scene entity, no registered door) -> discovered purely from physics collider bounds.
+        await using (var anonSession = await GameTestSession<TraversalScenarioGame>.CreateAsync(
+            () => new TraversalScenarioGame(new TraversalScenarioOptions
+            {
+                Layout = layout,
+                ScheduledMutations =
+                [
+                    new ScheduledWorldMutation(
+                        DoorId: "unexpected.debris",
+                        Kind: WorldMutationKind.SpawnUnexpectedPhysicalBarrier,
+                        TriggerWhenAgentZLessOrEqual: 5.0f,
+                        BarrierCenter: new Vector3(0f, 1.5f, 0f),
+                        BarrierSize: new Vector3(3.4f, 3.0f, 1.0f))
+                ],
+                PhysicalBlockDetectionSteps = 12,
+                NavMeshUpdatesPerStep = 1
+            }),
+            new GameTestSessionOptions { FixedStepSeconds = FixedDt },
+            ct))
+        {
+            var game = anonSession.Game;
+            game.SetPhase("auto-discover-anonymous-barrier");
+            Assert.True(game.TryPlanToSemanticGoal("beacon.exit", PlanTriggerReason.Initial));
+
+            anonSession.RunUntil(
+                "detect-anon-physical-block",
+                g => g.HasReachedGoal || g.HasDetectedPhysicalBlock,
+                frameDeltaSeconds: FixedDt,
+                maxFrames: 400,
+                progress: CreateRouteProgressRule(maxStallSteps: 40, minDelta: 0.15),
+                maxSimulationSteps: 400,
+                cancellationToken: ct);
+
+            Assert.True(game.HasDetectedPhysicalBlock);
+            var blockedStep = anonSession.SimulationStep;
+
+            game.StopFollowingPlan();
+            Assert.True(game.TryDiscoverAndSynchronizeBlockingObstacle(out var discovered));
+            Assert.Null(discovered.MatchedSemanticEntityId);
+            Assert.True(discovered.RegisteredNavObstacleId.IsValid);
+            var discoveredCenter = (discovered.ColliderBounds.Min + discovered.ColliderBounds.Max) * 0.5f;
+            Assert.True(Vector3.Distance(discoveredCenter, new Vector3(0f, 1.5f, 0f)) < 0.05f);
+
+            anonSession.RunUntil(
+                "publish-discovered-anon-obstacle",
+                g => !g.IsNavMeshUpdatePending && g.PublishedNavMeshRevision > 0,
+                frameDeltaSeconds: FixedDt,
+                maxFrames: 64,
+                cancellationToken: ct);
+
+            Assert.True(game.TryPlanToSemanticGoal("beacon.exit", PlanTriggerReason.PhysicalBlockRecovery));
+            var remaining = 1400 - (int)anonSession.SimulationStep;
+            anonSession.RunUntil("recover-anon-barrier", g => g.HasReachedGoal, FixedDt, remaining, CreateRouteProgressRule(), remaining, cancellationToken: ct);
+
+            Assert.Equal(SimulationReportStatus.Passed, anonSession.Status);
+            Assert.True(game.HasReachedGoal);
+            Assert.True(anonSession.SimulationStep > blockedStep);
+            Assert.True(game.HasEnteredZone("zone.detour_south_turn"));
+            Assert.True(game.HasEnteredZone("zone.detour_gate"));
+            Assert.False(game.HasEnteredZone("zone.direct_gate"));
+
+            TestContext.Current.TestOutputHelper?.WriteLine(
+                $"[AutoDiscoverAnon] entity=<none>, center={discoveredCenter}, blockStep={blockedStep}, finalStep={anonSession.SimulationStep}, dist={game.TotalDistanceTraveledMeters:0.00}m");
+        }
+    }
+
+    // 18. Multi-level connectivity diagnostics: validates healthy ramp chain and localizes broken upper-slab overlap.
+    [Fact]
+    public async Task MultiLevelConnectivityDiagnosticsValidatesHealthyRampAndLocalizesBrokenUpperTransition()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var healthyLayout = TraversalWorldLayout.CreateRampUpperLevel(DefaultSeed, rampDoorStartsClosed: false);
+
+        NavMeshConnectivityWaypoint[] BuildRampChain(TraversalWorldLayout layout) =>
+        [
+            new("lower_start", layout.AgentStartFeet, FloorLevel: 0),
+            new("ramp_base", new Vector3(9f, 0f, 7.5f), FloorLevel: 0),
+            new("ramp_mid", new Vector3(9f, 1.5f, 1.0f), FloorLevel: 0),
+            new("ramp_top", new Vector3(9f, 3.0f, -5.0f), FloorLevel: 1),
+            new("upper_goal", layout.GoalFeet, FloorLevel: 1),
+        ];
+
+        // 18a. Healthy Layout B reports all 4 vertical transitions connected.
+        await using (var healthySession = await GameTestSession<TraversalScenarioGame>.CreateAsync(
+            () => new TraversalScenarioGame(new TraversalScenarioOptions { Layout = healthyLayout }),
+            new GameTestSessionOptions { FixedStepSeconds = FixedDt },
+            ct))
+        {
+            var chain = BuildRampChain(healthyLayout);
+            var report = NavMeshConnectivityDiagnostics.ProbeChain(
+                healthySession.Game.Query,
+                chain,
+                TraversalScenarioGame.DefaultQueryHalfExtents);
+
+            Assert.True(report.AllConnected);
+            Assert.Equal(-1, report.FirstBrokenLegIndex);
+            Assert.Null(report.FirstBrokenLeg);
+            Assert.Equal(4, report.Legs.Count);
+            Assert.All(report.Legs, leg => Assert.Equal(NavMeshPathStatus.Complete, leg.Status));
+        }
+
+        // 18b. Negative control: upper slab intentionally extends south over the ramp top (Z=-3.0),
+        // pinching the vertical clearance and breaking ONLY the ramp_mid -> ramp_top transition.
+        var brokenSolids = healthyLayout.StaticSolids
+            .Select(s => s.SemanticId == "floor.upper"
+                ? s with { Center = new Vector3(2.75f, 2.8f, -6.0f), Size = new Vector3(17.5f, 0.4f, 6.0f) }
+                : s)
+            .ToArray();
+
+        var brokenLayout = new TraversalWorldLayout
+        {
+            Kind = healthyLayout.Kind,
+            Name = "layout-b-broken-upper-overlap",
+            Seed = healthyLayout.Seed,
+            AgentStartFeet = healthyLayout.AgentStartFeet,
+            GoalFeet = healthyLayout.GoalFeet,
+            GoalVisualSize = healthyLayout.GoalVisualSize,
+            ExpectedGoalFloorLevel = healthyLayout.ExpectedGoalFloorLevel,
+            ExpectedGoalFloorY = healthyLayout.ExpectedGoalFloorY,
+            StaticSolids = brokenSolids,
+            Doors = healthyLayout.Doors,
+            Zones = healthyLayout.Zones,
+            OffMeshLinks = healthyLayout.OffMeshLinks
+        };
+
+        await using (var brokenSession = await GameTestSession<TraversalScenarioGame>.CreateAsync(
+            () => new TraversalScenarioGame(new TraversalScenarioOptions { Layout = brokenLayout }),
+            new GameTestSessionOptions { FixedStepSeconds = FixedDt },
+            ct))
+        {
+            var chain = BuildRampChain(brokenLayout);
+            var report = NavMeshConnectivityDiagnostics.ProbeChain(
+                brokenSession.Game.Query,
+                chain,
+                TraversalScenarioGame.DefaultQueryHalfExtents);
+
+            Assert.False(report.AllConnected);
+            Assert.NotNull(report.FirstBrokenLeg);
+            Assert.Equal("ramp_mid", report.FirstBrokenLeg!.Value.FromLabel);
+            Assert.Equal("ramp_top", report.FirstBrokenLeg!.Value.ToLabel);
+            Assert.Equal(NavMeshPathStatus.Partial, report.FirstBrokenLeg!.Value.Status);
+            Assert.True(report.FirstBrokenLeg!.Value.Flags.HasFlag(NavMeshPathFlags.CorridorPartial));
+            Assert.True(report.Legs[0].IsConnected); // lower_start -> ramp_base still connected
+            Assert.True(report.Legs[1].IsConnected); // ramp_base -> ramp_mid still connected
+            Assert.True(report.Legs[3].IsConnected); // ramp_top -> upper_goal still connected
+
+            TestContext.Current.TestOutputHelper?.WriteLine(
+                $"[RampDiagBroken] brokenLeg={report.FirstBrokenLeg.Value.FromLabel}->{report.FirstBrokenLeg.Value.ToLabel}, status={report.FirstBrokenLeg.Value.Status}, flags={report.FirstBrokenLeg.Value.Flags}, lastWaypoint={report.FirstBrokenLeg.Value.LastReachedWaypoint}");
+        }
+    }
+
     private static SceneInspectionSnapshot CaptureAndExportCheckpoint(
         GameTestSession<TraversalScenarioGame> session,
         string runDir,
