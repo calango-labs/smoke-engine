@@ -484,6 +484,8 @@ public sealed unsafe partial class VulkanViewportRenderer
         if (_device.Handle != 0)
         {
             _vk!.DeviceWaitIdle(_device);
+            for (var slot = 0; slot < MaxFramesInFlight; slot++)
+                ReleaseMipStaging(slot);
             ReleaseMeshUploadGroup(_recordingUploads);
             ReleaseMeshUploadGroup(_submittedUploads);
             if (_meshGroupFence.Handle != 0)

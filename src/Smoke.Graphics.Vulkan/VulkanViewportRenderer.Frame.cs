@@ -67,19 +67,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         FlushDeferredDisposals();
         if (_morphBatchCount > 0)
             UpdateMorphBatchesForFrame(frameSlot);
-        if (_mipStreaming.Enabled && _mipStreamingOrchestrator is { TrackedCount: > 0 })
-        {
-            var streamEye = _customCamera is { } streamCamera
-                ? streamCamera.Eye
-                : (_followCamera?.Target ?? _previewCamera.ModelCenter) +
-                  Camera3D.ComputeOrbitOffset(
-                      _followCamera?.Yaw ?? _previewCamera.Yaw,
-                      _followCamera?.Pitch ?? _previewCamera.Pitch,
-                      _followCamera?.Distance ?? _previewCamera.Distance) /
-                  (_followCamera.HasValue ? 1f : _previewCamera.ModelScale);
-            var streamFov = _customCamera is { } fovCamera ? fovCamera.VerticalFovRadians : 2f * MathF.Atan(1f / 1.65f);
-            UpdateMipStreaming(streamEye, streamFov);
-        }
+        ReleaseMipStaging(frameSlot);
         _asyncPipelineCompiler.PollCompleted(_vk!, _device, _pipelineCache, this);
         _gpuTimer.CollectSlot(_vk!, _device, frameSlot);
         if (_dynamicRenderScale.Enabled && _gpuTimer.LastCompletedTiming is { } completedGpuTiming)
@@ -523,6 +511,8 @@ public sealed unsafe partial class VulkanViewportRenderer
         EnsureSuccess(_vk.ResetCommandBuffer(_commandBuffer, 0), "vkResetCommandBuffer");
         var beginInfo = new CommandBufferBeginInfo { SType = StructureType.CommandBufferBeginInfo, Flags = CommandBufferUsageFlags.OneTimeSubmitBit };
         EnsureSuccess(_vk.BeginCommandBuffer(_commandBuffer, &beginInfo), "vkBeginCommandBuffer");
+        if (_mipStreaming.Enabled && _mipStreamingOrchestrator is { TrackedCount: > 0 })
+            UpdateMipStreaming(worldEye, 2f * MathF.Atan(1f / focalLength));
         _iblResources.RecordPendingSkyCopy(_commandBuffer);
         _bindlessTable.FlushMaterialUploads(_commandBuffer);
         if (recordGpuTiming)
