@@ -108,7 +108,8 @@ public sealed class NavMeshQuery
 
     /// <summary>
     /// Computes a straight-pulled 3D waypoint path and indicates via <paramref name="isPartial"/>
-    /// whether the goal polygon could not be reached completely.
+    /// whether the delivered path does not completely reach the projected goal (including corridor limits,
+    /// iteration budget exhaustion, or output/internal buffer truncation).
     /// </summary>
     public int FindPath(
         Vector3 start,
@@ -118,20 +119,42 @@ public sealed class NavMeshQuery
         out bool isPartial,
         in NavMeshFilterConfig? filter = null)
     {
-        isPartial = false;
+        var result = PlanPath(start, end, outWaypoints, halfExtents, in filter);
+        isPartial = result.IsPartial;
+        return result.Count;
+    }
+
+    /// <summary>
+    /// Plans a straight-pulled 3D waypoint path into <paramref name="outWaypoints"/> and returns a verifiable
+    /// <see cref="NavMeshPathResult"/> distinguishing projection failures, partial corridors, iteration budget
+    /// exhaustion, and destination/internal buffer truncation in a single search pass.
+    /// </summary>
+    public NavMeshPathResult PlanPath(
+        Vector3 start,
+        Vector3 end,
+        Span<Vector3> outWaypoints,
+        Vector3 halfExtents,
+        in NavMeshFilterConfig? filter = null)
+    {
         if (outWaypoints.IsEmpty)
         {
+            _corridorCount = 0;
             LastVisitedNodes = 0;
-            return 0;
+            return new NavMeshPathResult(
+                _world.IsEmpty ? NavMeshPathStatus.EmptyWorld : NavMeshPathStatus.DestinationEmpty,
+                NavMeshPathFlags.None,
+                0,
+                0,
+                ProjectedStart: null,
+                ProjectedGoal: null);
         }
 
-        var straightCount = PlanStraightPath(start, end, halfExtents, Math.Min(outWaypoints.Length, MaxStraightPathPoints),
-            out isPartial, in filter);
-        var written = Math.Min(straightCount, outWaypoints.Length);
+        var result = PlanStraightPath(start, end, halfExtents, outWaypoints.Length, in filter);
+        var written = result.Count;
         for (var i = 0; i < written; i++)
             outWaypoints[i] = ToVector3(_straightPathBuffer[i].pos);
 
-        return written;
+        return result;
     }
 
     /// <summary>
@@ -146,43 +169,60 @@ public sealed class NavMeshQuery
         in NavMeshFilterConfig? filter = null)
     {
         step = default;
-        var count = PlanStraightPath(start, end, halfExtents, 8, out var isPartial, in filter);
+        var result = PlanStraightPath(start, end, halfExtents, requestedCapacity: 8, in filter);
+        var count = result.Count;
         if (count <= 0)
             return false;
 
+        var projectedStart = result.ProjectedStart ?? start;
         var last = ToVector3(_straightPathBuffer[count - 1].pos);
-        if (isPartial)
+        if (result.IsCorridorPartial && result.ContainsTerminalPoint)
         {
-            var dx = last.X - start.X;
-            var dz = last.Z - start.Z;
-            if (dx * dx + dz * dz < 0.35f * 0.35f)
+            if (Vector3.DistanceSquared(last, projectedStart) < 0.35f * 0.35f)
                 return false;
         }
 
-        // Standing on the link start, Detour merges the link point into the start vertex and drops its flag,
-        // so the corridor itself is the reliable record of an upcoming off-mesh crossing.
-        var hasFlaggedLink = false;
-        for (var i = 0; i < count; i++)
-            hasFlaggedLink |= (_straightPathBuffer[i].flags & DtStraightPathFlags.DT_STRAIGHTPATH_OFFMESH_CONNECTION) != 0;
-        if (!hasFlaggedLink && TryGetCorridorLink(out var corridorLinkStart, out var corridorLinkEnd) &&
-            Vector2.DistanceSquared(new Vector2(start.X, start.Z), new Vector2(corridorLinkStart.X, corridorLinkStart.Z)) < 0.5f * 0.5f)
+        // Standing on the first off-mesh link's entry, Detour merges the link point into the start vertex and drops
+        // its flag, even when another off-mesh link appears later in the straight path. Check whether the corridor's
+        // first off-mesh link is missing from the flagged prefix and sits right at the start position in 3D.
+        if (TryGetFirstCorridorLink(out var firstLinkRef, out var corridorLinkStart, out var corridorLinkEnd))
         {
-            step = new NavMeshStep(corridorLinkStart, true, corridorLinkEnd);
-            return true;
+            var firstLinkFlagged = false;
+            for (var i = 0; i < count; i++)
+            {
+                if ((_straightPathBuffer[i].flags & DtStraightPathFlags.DT_STRAIGHTPATH_OFFMESH_CONNECTION) != 0 &&
+                    _straightPathBuffer[i].refs == firstLinkRef)
+                {
+                    firstLinkFlagged = true;
+                    break;
+                }
+            }
+
+            if (!firstLinkFlagged &&
+                Vector2.DistanceSquared(new Vector2(projectedStart.X, projectedStart.Z), new Vector2(corridorLinkStart.X, corridorLinkStart.Z)) < 0.5f * 0.5f &&
+                MathF.Abs(projectedStart.Y - corridorLinkStart.Y) <= 1.0f)
+            {
+                step = new NavMeshStep(corridorLinkStart, true, corridorLinkEnd);
+                return true;
+            }
         }
 
         for (var i = 0; i < count; i++)
         {
             var candidate = ToVector3(_straightPathBuffer[i].pos);
-            if ((_straightPathBuffer[i].flags & DtStraightPathFlags.DT_STRAIGHTPATH_OFFMESH_CONNECTION) != 0 && i + 1 < count)
+            if ((_straightPathBuffer[i].flags & DtStraightPathFlags.DT_STRAIGHTPATH_OFFMESH_CONNECTION) != 0)
             {
-                step = new NavMeshStep(candidate, true, ToVector3(_straightPathBuffer[i + 1].pos));
-                return true;
+                if (TryGetOffMeshLinkEndpoints(_straightPathBuffer[i].refs, out var linkStart, out var linkEnd))
+                {
+                    step = new NavMeshStep(linkStart, true, linkEnd);
+                    return true;
+                }
+
+                // Do not fabricate a link exit from an arbitrary point when the link polygon cannot be resolved.
+                return false;
             }
 
-            var ex = candidate.X - start.X;
-            var ez = candidate.Z - start.Z;
-            if (ex * ex + ez * ez > 0.25f * 0.25f || i == count - 1)
+            if (Vector3.DistanceSquared(candidate, projectedStart) > 0.25f * 0.25f || i == count - 1)
             {
                 step = new NavMeshStep(candidate, false, candidate);
                 return true;
@@ -196,20 +236,53 @@ public sealed class NavMeshQuery
     private int _corridorCount;
 
     /// <summary>First off-mesh connection polygon of the last planned corridor, oriented in travel direction.</summary>
-    private bool TryGetCorridorLink(out Vector3 linkStart, out Vector3 linkEnd)
+    private bool TryGetFirstCorridorLink(out long linkPolyRef, out Vector3 linkStart, out Vector3 linkEnd)
     {
+        linkPolyRef = 0;
         linkStart = linkEnd = default;
         var navMesh = _world.RawNavMesh;
         for (var i = 1; i < _corridorCount; i++)
         {
-            if (navMesh.GetTileAndPolyByRef(_corridorBuffer[i], out _, out var poly).Failed() ||
+            var polyRef = _corridorBuffer[i];
+            if (navMesh.GetTileAndPolyByRef(polyRef, out _, out var poly).Failed() ||
                 poly.GetPolyType() != DtPolyTypes.DT_POLYTYPE_OFFMESH_CONNECTION)
                 continue;
 
             var from = RcVec3f.Zero;
             var to = RcVec3f.Zero;
-            if (navMesh.GetOffMeshConnectionPolyEndPoints(_corridorBuffer[i - 1], _corridorBuffer[i], ref from, ref to).Failed())
+            if (navMesh.GetOffMeshConnectionPolyEndPoints(_corridorBuffer[i - 1], polyRef, ref from, ref to).Failed())
                 continue;
+
+            linkPolyRef = polyRef;
+            linkStart = ToVector3(from);
+            linkEnd = ToVector3(to);
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>Resolves the oriented endpoints of a specific off-mesh connection polygon in the last planned corridor.</summary>
+    private bool TryGetOffMeshLinkEndpoints(long offMeshPolyRef, out Vector3 linkStart, out Vector3 linkEnd)
+    {
+        linkStart = linkEnd = default;
+        if (offMeshPolyRef == 0)
+            return false;
+
+        var navMesh = _world.RawNavMesh;
+        for (var i = 1; i < _corridorCount; i++)
+        {
+            if (_corridorBuffer[i] != offMeshPolyRef)
+                continue;
+
+            if (navMesh.GetTileAndPolyByRef(offMeshPolyRef, out _, out var poly).Failed() ||
+                poly.GetPolyType() != DtPolyTypes.DT_POLYTYPE_OFFMESH_CONNECTION)
+                return false;
+
+            var from = RcVec3f.Zero;
+            var to = RcVec3f.Zero;
+            if (navMesh.GetOffMeshConnectionPolyEndPoints(_corridorBuffer[i - 1], offMeshPolyRef, ref from, ref to).Failed())
+                return false;
 
             linkStart = ToVector3(from);
             linkEnd = ToVector3(to);
@@ -219,28 +292,32 @@ public sealed class NavMeshQuery
         return false;
     }
 
-    private int PlanStraightPath(
+    private NavMeshPathResult PlanStraightPath(
         Vector3 start,
         Vector3 end,
         Vector3 halfExtents,
-        int maxStraight,
-        out bool isPartial,
+        int requestedCapacity,
         in NavMeshFilterConfig? filter)
     {
-        isPartial = false;
+        _corridorCount = 0;
         LastVisitedNodes = 0;
         if (_world.IsEmpty)
-            return 0;
+            return new NavMeshPathResult(NavMeshPathStatus.EmptyWorld, NavMeshPathFlags.None, 0, 0, null, null);
+
+        if (requestedCapacity <= 0)
+            return new NavMeshPathResult(NavMeshPathStatus.DestinationEmpty, NavMeshPathFlags.None, 0, 0, null, null);
 
         ApplyFilter(in filter);
         var extents = ToRcVec(halfExtents);
         if (_query.FindNearestPoly(ToRcVec(start), extents, _filter, out var startRef, out var startPt, out _).Failed() || startRef == 0)
-            return 0;
-        if (_query.FindNearestPoly(ToRcVec(end), extents, _filter, out var endRef, out var endPt, out _).Failed() || endRef == 0)
-            return 0;
+            return new NavMeshPathResult(NavMeshPathStatus.StartProjectionFailed, NavMeshPathFlags.None, 0, 0, null, null);
 
-        DtStatus pathStatus;
-        var forcedPartial = false;
+        var projectedStart = ToVector3(startPt);
+        if (_query.FindNearestPoly(ToRcVec(end), extents, _filter, out var endRef, out var endPt, out _).Failed() || endRef == 0)
+            return new NavMeshPathResult(NavMeshPathStatus.GoalProjectionFailed, NavMeshPathFlags.None, 0, 0, projectedStart, null);
+
+        var projectedGoal = ToVector3(endPt);
+
         if (!float.IsPositiveInfinity(_detourMarginMeters))
         {
             // A goal behind closed walls has no route, and an unbounded search would visit every loaded tile before saying so.
@@ -251,18 +328,42 @@ public sealed class NavMeshQuery
             _filter.LimitTo(Vector3.Min(start, end) - new Vector3(reach), Vector3.Max(start, end) + new Vector3(reach));
         }
 
+        var maxStraight = Math.Min(requestedCapacity, MaxStraightPathPoints);
+        // With maxStraight == 1, Detour exits immediately after appending the start vertex before checking
+        // whether start == actualEnd (which merges DT_STRAIGHTPATH_END into vertex 0). Requesting 2 slots
+        // in the internal scratch buffer preserves exact-fit detection for degenerate 1-point paths.
+        var queryStraightMax = maxStraight == 1 ? 2 : maxStraight;
         try
         {
-            pathStatus = _query.FindPathBounded(startRef, endRef, startPt, endPt, _filter, _corridorBuffer,
-                out var corridorCount, MaxCorridorPolys, _maxSearchNodes, out forcedPartial);
+            var pathStatus = _query.FindPathBounded(startRef, endRef, startPt, endPt, _filter, _corridorBuffer,
+                out var corridorCount, MaxCorridorPolys, _maxSearchNodes, out var iterationBudgetExhausted, out var corridorTruncated);
+            var visitedNodes = _query.VisitedNodes;
             _corridorCount = pathStatus.Failed() ? 0 : corridorCount;
             if (pathStatus.Failed() || corridorCount <= 0)
-                return 0;
+            {
+                var failFlags = NavMeshPathFlags.None;
+                if (iterationBudgetExhausted)
+                    failFlags |= NavMeshPathFlags.IterationBudgetExhausted;
+                if (corridorTruncated)
+                    failFlags |= NavMeshPathFlags.CorridorTruncated;
+                return new NavMeshPathResult(NavMeshPathStatus.NoPath, failFlags, 0, visitedNodes, projectedStart, projectedGoal);
+            }
+
+            var reachedGoalPolygon = !iterationBudgetExhausted && !pathStatus.IsPartial() && _corridorBuffer[corridorCount - 1] == endRef;
+            var corridorPartial = !reachedGoalPolygon;
+            var flags = reachedGoalPolygon ? NavMeshPathFlags.ReachedGoalPolygon : NavMeshPathFlags.CorridorPartial;
+            if (iterationBudgetExhausted)
+                flags |= NavMeshPathFlags.IterationBudgetExhausted;
+            if (corridorTruncated)
+                flags |= NavMeshPathFlags.CorridorTruncated;
 
             var actualEnd = endPt;
-            isPartial = forcedPartial || pathStatus.IsPartial() || _corridorBuffer[corridorCount - 1] != endRef;
-            if (isPartial)
-                _ = _query.ClosestPointOnPoly(_corridorBuffer[corridorCount - 1], endPt, out actualEnd, out _);
+            if (corridorPartial)
+            {
+                var clampStatus = _query.ClosestPointOnPoly(_corridorBuffer[corridorCount - 1], endPt, out actualEnd, out _);
+                if (clampStatus.Failed())
+                    return new NavMeshPathResult(NavMeshPathStatus.NoPath, flags, 0, visitedNodes, projectedStart, projectedGoal);
+            }
 
             var straightStatus = _query.FindStraightPath(
                 startPt,
@@ -271,10 +372,32 @@ public sealed class NavMeshQuery
                 corridorCount,
                 _straightPathBuffer,
                 out var straightCount,
-                maxStraight,
+                queryStraightMax,
                 options: 0);
 
-            return straightStatus.Failed() || straightCount <= 0 ? 0 : straightCount;
+            if (straightStatus.Failed() || straightCount <= 0)
+                return new NavMeshPathResult(NavMeshPathStatus.NoPath, flags, 0, visitedNodes, projectedStart, projectedGoal);
+
+            var writtenCount = Math.Min(straightCount, maxStraight);
+            var containsTerminal = straightCount <= maxStraight &&
+                (_straightPathBuffer[writtenCount - 1].flags & DtStraightPathFlags.DT_STRAIGHTPATH_END) != 0;
+            if (containsTerminal)
+            {
+                flags |= NavMeshPathFlags.ContainsTerminalPoint;
+            }
+            else
+            {
+                if (requestedCapacity <= MaxStraightPathPoints)
+                    flags |= NavMeshPathFlags.DestinationBufferTooSmall;
+                if (requestedCapacity >= MaxStraightPathPoints)
+                    flags |= NavMeshPathFlags.InternalBufferTooSmall;
+            }
+
+            var status = reachedGoalPolygon && containsTerminal
+                ? NavMeshPathStatus.Complete
+                : NavMeshPathStatus.Partial;
+
+            return new NavMeshPathResult(status, flags, writtenCount, visitedNodes, projectedStart, projectedGoal);
         }
         finally
         {
@@ -294,26 +417,23 @@ public sealed class NavMeshQuery
         in NavMeshFilterConfig? filter = null)
     {
         nextWaypoint = default;
-        Span<Vector3> scratch = stackalloc Vector3[8];
-        var count = FindPath(start, end, scratch, halfExtents, out var isPartial, in filter);
+        var result = PlanStraightPath(start, end, halfExtents, requestedCapacity: 8, in filter);
+        var count = result.Count;
         if (count <= 0)
             return false;
 
-        var clampedEnd = scratch[count - 1];
-        if (isPartial)
+        var projectedStart = result.ProjectedStart ?? start;
+        var clampedEnd = ToVector3(_straightPathBuffer[count - 1].pos);
+        if (result.IsCorridorPartial && result.ContainsTerminalPoint)
         {
-            var dx = clampedEnd.X - start.X;
-            var dz = clampedEnd.Z - start.Z;
-            if (dx * dx + dz * dz < 0.35f * 0.35f)
+            if (Vector3.DistanceSquared(clampedEnd, projectedStart) < 0.35f * 0.35f)
                 return false;
         }
 
         for (var i = 0; i < count; i++)
         {
-            var candidate = scratch[i];
-            var dx = candidate.X - start.X;
-            var dz = candidate.Z - start.Z;
-            if (dx * dx + dz * dz > 0.25f * 0.25f || i == count - 1)
+            var candidate = ToVector3(_straightPathBuffer[i].pos);
+            if (Vector3.DistanceSquared(candidate, projectedStart) > 0.25f * 0.25f || i == count - 1)
             {
                 nextWaypoint = candidate;
                 return true;
@@ -345,6 +465,7 @@ public sealed class NavMeshQuery
         if (_query.FindNearestPoly(ToRcVec(start), ToRcVec(halfExtents), _filter, out var startRef, out var startPt, out _).Failed() || startRef == 0)
             return false;
 
+        _corridorCount = 0;
         var status = _query.Raycast(
             startRef,
             startPt,
@@ -438,11 +559,17 @@ public sealed class NavMeshQuery
             out int pathCount,
             int maxPath,
             int maxIterations,
-            out bool truncated)
+            out bool iterationBudgetExhausted,
+            out bool corridorTruncated)
         {
-            truncated = false;
+            iterationBudgetExhausted = false;
+            corridorTruncated = false;
             if (maxIterations <= 0)
-                return FindPath(startRef, endRef, startPos, endPos, filter, path, out pathCount, maxPath);
+            {
+                var status = FindPath(startRef, endRef, startPos, endPos, filter, path, out pathCount, maxPath);
+                corridorTruncated = status.Has(DtStatus.DT_BUFFER_TOO_SMALL);
+                return status;
+            }
 
             var initStatus = InitSlicedFindPath(startRef, endRef, startPos, endPos, filter, options: 0);
             if (initStatus.Failed())
@@ -460,7 +587,7 @@ public sealed class NavMeshQuery
 
             if (updateStatus.InProgress())
             {
-                truncated = true;
+                iterationBudgetExhausted = true;
                 var best = m_query.lastBestNode;
                 if (best is null)
                 {
@@ -470,11 +597,14 @@ public sealed class NavMeshQuery
                 }
 
                 var partialStatus = GetPathToNode(best, path, out pathCount, maxPath);
+                corridorTruncated = partialStatus.Has(DtStatus.DT_BUFFER_TOO_SMALL);
                 m_query.status = DtStatus.DT_SUCCESS;
                 return partialStatus.Failed() ? partialStatus : DtStatus.DT_PARTIAL_RESULT;
             }
 
-            return FinalizeSlicedFindPath(path, out pathCount, maxPath);
+            var finalStatus = FinalizeSlicedFindPath(path, out pathCount, maxPath);
+            corridorTruncated = finalStatus.Has(DtStatus.DT_BUFFER_TOO_SMALL);
+            return finalStatus;
         }
 
         /// <summary>
