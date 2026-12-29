@@ -2,8 +2,6 @@
 
 Smoke is a modular 3D engine designed for building games with AI coding agents. You and your agent define scenes, controls and gameplay directly in C#, without a game editor. You can run and test game logic without opening a window.
 
-Try the [third-person course](samples/ThirdPerson/README.md) for camera collision, crouching and landing effects with a headless test.
-
 ## Create a game
 
 In a .NET 11 console project, reference [Smoke.GameFramework.Runtime](src/Smoke.GameFramework.Runtime) and replace `Program.cs` with the code below. Use **WASD** to move the cube and collect the gold sphere.
@@ -41,12 +39,6 @@ sealed class Flight : Game
 dotnet build smoke.slnx -c Release
 dotnet test smoke.slnx -c Release --no-build
 ```
-
-## Optional features and verification
-
-A default `GameHost` runs without gameplay subsystems. Create state only for the mechanics your game uses. The [modularity check](tools/Smoke.Modularity.Bench/verify-optional.ps1) exercises an empty host in Native AOT. See [Build and verification](docs/verification.md) for the checks, performance budget and limitations.
-
-[Volumetric clouds](docs/clouds.md) can generate their weather and density textures from a seed during loading.
 
 ## License
 
