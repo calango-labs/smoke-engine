@@ -6,7 +6,7 @@ internal sealed class ReplayEvidence
 {
     private readonly List<(string Path, string Checkpoint, byte[] Bytes)> _attachments = [];
     private int _bytes;
-    private string? _error;
+    private readonly List<(string Checkpoint, string Extension, string Message)> _errors = [];
 
     internal static void CheckPath(string path)
     {
@@ -28,19 +28,27 @@ internal sealed class ReplayEvidence
     {
         void Add(Func<GameTestSession<TGame>, string, byte[]>? capture, string extension)
         {
-            if (capture == null || _error != null)
+            if (capture == null)
                 return;
+            // Bound failed attempts too, even when a provider always throws.
+            var attempts = _attachments.Count + _errors.Count;
+            if (attempts >= 1024)
+            {
+                if (attempts == 1024)
+                    _errors.Add((checkpoint, extension, "Attachment attempt limit reached. Remaining captures skipped."));
+                return;
+            }
             try
             {
                 var bytes = capture(session, checkpoint);
-                if (bytes.Length > SimulationReplay.ByteLimit - _bytes || _attachments.Count >= 1024)
+                if (bytes.Length > SimulationReplay.ByteLimit - _bytes)
                     throw new InvalidDataException("Attachment budget exceeded.");
                 _bytes += bytes.Length;
                 _attachments.Add(($"checkpoint-{_attachments.Count:D4}.{extension}", checkpoint, bytes));
             }
             catch (Exception ex)
             {
-                _error = ex.Message;
+                _errors.Add((checkpoint, extension, ex.Message));
             }
         }
         Add(scenario.Inspect, "inspection.json");
@@ -89,7 +97,17 @@ internal sealed class ReplayEvidence
             writer.WriteString("uncontrolledDependency", replay.Setup.UncontrolledDependency);
             writer.WriteString("status", report.Status.ToString());
             writer.WriteString("failure", report.FirstDivergence?.Message);
-            writer.WriteString("attachmentError", _error);
+            writer.WriteString("attachmentError", _errors.Count == 0 ? null : _errors[0].Message);
+            writer.WriteStartArray("attachmentErrors");
+            foreach (var error in _errors)
+            {
+                writer.WriteStartObject();
+                writer.WriteString("checkpoint", error.Checkpoint);
+                writer.WriteString("extension", error.Extension);
+                writer.WriteString("message", error.Message);
+                writer.WriteEndObject();
+            }
+            writer.WriteEndArray();
             writer.WriteStartArray("files");
             writer.WriteStringValue("simulation.json");
             writer.WriteStringValue("replay.json");
