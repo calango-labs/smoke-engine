@@ -43,11 +43,9 @@ internal sealed unsafe class VulkanWorldSpaceUIPass(
 
     public void SetSurfaces(ReadOnlySpan<WorldSpaceUISurface> surfaces)
     {
-        if (surfaces.IsEmpty)
-        {
-            _surfaceCount = 0;
-            return;
-        }
+        // Release draw lists for removed surfaces, including when the UI is hidden.
+        if (surfaces.Length < _surfaceCount)
+            _surfaces.AsSpan(surfaces.Length, _surfaceCount - surfaces.Length).Clear();
 
         if (_surfaces.Length < surfaces.Length)
             _surfaces = new WorldSpaceUISurface[Math.Max(surfaces.Length, _surfaces.Length * 2)];
