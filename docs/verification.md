@@ -34,6 +34,8 @@ Serial runs reduce interference between allocation measurements. Investigate fai
 
 ## Game tests
 
+For a complete input trace and the first divergent simulation step, see [Record and replay a headless simulation](simulation-replay.md).
+
 Run commands from the repository root. Test projects can reference [Smoke.Testing](../src/Smoke.Testing) and [Smoke.Inspection](../tools/Smoke.Inspection). Keep both out of shipping projects. The [flight scene](../tests/Integration/Smoke.Platform.Tests/VisualTesting/VisualBeaconFlightScene.cs) is shared by headless and Vulkan tests. It advances a real game for one second at 8 m/s along -Z. The checkpoint expects the ship at (0, 2, -8) and the beacon at (0, 2, -12).
 
 ### Reproduce a checkpoint
