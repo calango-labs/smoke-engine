@@ -169,14 +169,91 @@ public readonly record struct MeshMaterial(string Name, float Red, float Green, 
     /// <summary>Wrap/back-scatter subsurface scattering strength [0..1] for skin, foliage, and thin organics.</summary>
     public float SubsurfaceStrength { get; init; }
 
+    /// <summary>Linear RGB subsurface scattering tint [0..1] applied when <see cref="SubsurfaceStrength"/> is positive.</summary>
+    public Vector3 SubsurfaceColor { get; init; } = Vector3.One;
+
+    /// <summary>Hemisphere wrap factor [0..1] softening the light terminator when <see cref="SubsurfaceStrength"/> is positive.</summary>
+    public float SubsurfaceWrap { get; init; } = SubsurfaceProfile.DefaultWrap;
+
     /// <summary>Secondary dielectric clearcoat lobe intensity [0..1] for lacquered surfaces and painted vehicle bodies.</summary>
     public float ClearcoatStrength { get; init; }
 
     /// <summary>Roughness of the secondary clearcoat lobe [0.04..1] (default 0.1).</summary>
-    public float ClearcoatRoughness { get; init; } = 0.1f;
+    public float ClearcoatRoughness { get; init; } = ClearcoatProfile.DefaultRoughness;
+
+    /// <summary>Optical transmission factor [0..1] for glass, windows, and scopes. Zero keeps the material opaque.</summary>
+    public float Transmission { get; init; }
+
+    /// <summary>Dielectric index of refraction [1.0..2.5] (default 1.5, matching standard dielectric F0 = 0.04).</summary>
+    public float Ior { get; init; } = TransmissionProfile.DefaultIor;
+
+    /// <summary>Optical thickness in metres (&gt;= 0) for glass refraction offset and Beer-Lambert attenuation (0 = thin-walled).</summary>
+    public float Thickness { get; init; }
+
+    /// <summary>Linear RGB attenuation tint [0..1] applied to transmitted light when <see cref="Transmission"/> is positive.</summary>
+    public Vector3 AttenuationColor { get; init; } = Vector3.One;
 
     /// <summary>Specular microfacet anisotropy [-1..1] aligned with vertex tangent/bitangent (0 = isotropic).</summary>
     public float AnisotropyStrength { get; init; }
+
+    /// <summary>Bitmask of active extended PBR profile features on this material.</summary>
+    public MaterialProfileFeatures ActiveProfileFeatures
+    {
+        get
+        {
+            var features = MaterialProfileFeatures.None;
+            if (ClearcoatStrength > 0f) features |= MaterialProfileFeatures.Clearcoat;
+            if (SubsurfaceStrength > 0f) features |= MaterialProfileFeatures.Subsurface;
+            if (Transmission > 0f) features |= MaterialProfileFeatures.Transmission;
+            if (AnisotropyStrength != 0f) features |= MaterialProfileFeatures.Anisotropy;
+            return features;
+        }
+    }
+
+    /// <summary>True when any extended PBR feature (clearcoat, subsurface, transmission, anisotropy) is active.</summary>
+    public bool HasExtendedPbrProfile => ActiveProfileFeatures != MaterialProfileFeatures.None;
+
+    /// <summary>True when optical transmission/refraction is enabled on this material.</summary>
+    public bool IsTransmissive => Transmission > 0f;
+
+    /// <summary>True when this material renders in the translucent pass (alpha-blended or optically transmissive).</summary>
+    public bool UsesTranslucentPass => AlphaMode == MaterialAlphaMode.Blend || Transmission > 0f;
+
+    /// <summary>Returns a copy of this material with the validated clearcoat profile applied.</summary>
+    public MeshMaterial WithClearcoat(in ClearcoatProfile profile)
+    {
+        profile.Validate();
+        return this with
+        {
+            ClearcoatStrength = profile.Strength,
+            ClearcoatRoughness = profile.Roughness
+        };
+    }
+
+    /// <summary>Returns a copy of this material with the validated subsurface scattering profile applied.</summary>
+    public MeshMaterial WithSubsurface(in SubsurfaceProfile profile)
+    {
+        profile.Validate();
+        return this with
+        {
+            SubsurfaceStrength = profile.Strength,
+            SubsurfaceColor = profile.Color,
+            SubsurfaceWrap = profile.Wrap
+        };
+    }
+
+    /// <summary>Returns a copy of this material with the validated glass/transmission profile applied.</summary>
+    public MeshMaterial WithTransmission(in TransmissionProfile profile)
+    {
+        profile.Validate();
+        return this with
+        {
+            Transmission = profile.Factor,
+            Ior = profile.Ior,
+            Thickness = profile.Thickness,
+            AttenuationColor = profile.AttenuationColor
+        };
+    }
 
     /// <summary>Optional custom material shader registered with <see cref="IMaterialShaderRegistry"/>.</summary>
     public MaterialShaderHandle CustomShader { get; init; }
@@ -270,6 +347,16 @@ public sealed class MeshData
                 material.NormalScale < 0 || material.OcclusionStrength is < 0 or > 1 || material.AlphaCutoff < 0 ||
                 !Enum.IsDefined(material.AlphaMode) ||
                 material.EmissiveRed < 0 || material.EmissiveGreen < 0 || material.EmissiveBlue < 0 ||
+                !float.IsFinite(material.SubsurfaceStrength) || material.SubsurfaceStrength is < 0 or > 1 ||
+                !float.IsFinite(material.SubsurfaceWrap) || material.SubsurfaceWrap is < 0 or > 1 ||
+                !IsUnitColor(material.SubsurfaceColor) ||
+                !float.IsFinite(material.ClearcoatStrength) || material.ClearcoatStrength is < 0 or > 1 ||
+                !float.IsFinite(material.ClearcoatRoughness) || material.ClearcoatRoughness is < 0 or > 1 ||
+                !float.IsFinite(material.AnisotropyStrength) || material.AnisotropyStrength is < -1 or > 1 ||
+                !float.IsFinite(material.Transmission) || material.Transmission is < 0 or > 1 ||
+                !float.IsFinite(material.Ior) || material.Ior is < TransmissionProfile.MinimumIor or > TransmissionProfile.MaximumIor ||
+                !float.IsFinite(material.Thickness) || material.Thickness < 0 ||
+                !IsUnitColor(material.AttenuationColor) ||
                 !IsFinite(material.CustomParams0) || !IsFinite(material.CustomParams1) ||
                 !IsFinite(material.CustomParams2) || !IsFinite(material.CustomParams3))
                 throw new ArgumentException($"Material {index} contains invalid factors.", nameof(materials));
@@ -321,6 +408,9 @@ public sealed class MeshData
 
     private static bool IsFinite(Vector4 value) =>
         float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z) && float.IsFinite(value.W);
+
+    private static bool IsUnitColor(Vector3 value) =>
+        value.X is >= 0f and <= 1f && value.Y is >= 0f and <= 1f && value.Z is >= 0f and <= 1f;
 
     private static uint GetIndexCount(uint[] indices)
     {

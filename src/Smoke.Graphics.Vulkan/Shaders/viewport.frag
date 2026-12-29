@@ -48,7 +48,7 @@ layout(std140, set = 0, binding = 5) uniform MaterialUniforms {
     vec4 foliagePalette[4]; // [1].w: 1 to shade from the vertex colour instead of the texture
     // Terrain splat: tile size in metres of layers 0-3 and 4-7.
     vec4 splatMeters[2];
-    // Extended surface shading: x = subsurface, y = clearcoat strength, z = clearcoat roughness, w = anisotropy.
+    // Extended surface shading: x = subsurface strength, y = clearcoat strength, z = clearcoat roughness, w = anisotropy.
     vec4 extendedSurface;
     // Game-defined custom material parameters (MeshMaterial.CustomParams0..3).
     vec4 customParams[4];
@@ -406,11 +406,24 @@ void main() {
 #ifndef SMOKE_LEAN_OPAQUE
     vec4 matSurfaceFlags = useBindless ? bMat.surfaceFlags : material.surfaceFlags;
     vec4 matExtendedSurface = useBindless ? bMat.extendedSurface : material.extendedSurface;
+    // Built-in profiles reuse the optional uniform tail. Custom shaders own their own tail.
+    vec4 matSubsurfaceProfile = vec4(1.0, 1.0, 1.0, 0.0);
+    vec4 matTransmissionProfile = vec4(1.0, 1.0, 1.0, 0.0);
+    vec4 matTransmissionParams = vec4(1.5, 0.0, 0.0, 0.0);
+    if (!useBindless && matSurfaceFlags.x >= 2.0) {
+        matSurfaceFlags.x -= 2.0;
+        matSubsurfaceProfile = material.customParams[0];
+        matTransmissionProfile = material.customParams[1];
+        matTransmissionParams = material.customParams[2];
+    }
 #else
     // The upload classifier and frame state guarantee these constants. glslc -O
     // removes the unreachable material paths while retaining the shared lighting code.
     vec4 matSurfaceFlags = vec4(useBindless ? bMat.surfaceFlags.x : material.surfaceFlags.x, 0.0, 0.0, 0.0);
     const vec4 matExtendedSurface = vec4(0.0);
+    const vec4 matSubsurfaceProfile = vec4(1.0, 1.0, 1.0, 0.5);
+    const vec4 matTransmissionProfile = vec4(1.0, 1.0, 1.0, 0.0);
+    const vec4 matTransmissionParams = vec4(1.5, 0.0, 0.0, 0.0);
 #endif
     uint baseTexIdx = useBindless ? bMat.tex0.x : 0u;
     uint normTexIdx = useBindless ? bMat.tex0.y : 0u;
@@ -879,7 +892,15 @@ void main() {
         float spread = min(0.5 * (dot(normalDx, normalDx) + dot(normalDy, normalDy)), 0.18);
         roughness = sqrt(sqrt(min(alpha * alpha + spread, 1.0)));
     }
-    vec3 f0 = mix(vec3(shaderPreset == 3 ? 0.02 : 0.04), baseColor, metallic);
+    float dielectricF0 = shaderPreset == 3 ? 0.02 : 0.04;
+#ifndef SMOKE_LEAN_OPAQUE
+    if (shaderPreset != 3 && abs(matTransmissionParams.x - 1.5) > 0.001) {
+        float iorClamped = clamp(matTransmissionParams.x, 1.0, 2.5);
+        float eta = (iorClamped - 1.0) / (iorClamped + 1.0);
+        dielectricF0 = eta * eta;
+    }
+#endif
+    vec3 f0 = mix(vec3(dielectricF0), baseColor, metallic);
     float lit = sampleShadow(surfacePosition, geomNormal, dot(geomNormal, lightDirection)) * cloudShadowFactor(worldPosition) * reliefSunlit;
     vec3 directTerm;
     vec3 ambient;
@@ -938,7 +959,9 @@ void main() {
             float specOcc = mix(clamp(0.35 + 0.65 * lit, 0.0, 1.0), 1.0, traced) * (shaderPreset == 3 ? 1.0 : smoothstep(-0.25, 0.15, dot(reflDir, geomNormal)));
             vec3 envSpec = envColor * envBrdf * specOcc;
             vec3 kDEnv = (vec3(1.0) - fEnv) * (1.0 - metallic);
-            ambient = baseColor * ambientIrradiance * kDEnv + envSpec;
+            float transmissionFactor = shaderPreset != 3 ? clamp(matTransmissionProfile.w, 0.0, 1.0) * (1.0 - metallic) : 0.0;
+            vec3 diffuseBaseColor = baseColor * (1.0 - transmissionFactor);
+            ambient = diffuseBaseColor * ambientIrradiance * kDEnv + envSpec;
             if (shaderPreset == 3)
                 ambient = baseColor * ambientIrradiance * (1.0 - waterFresnel) + envColor * waterFresnel * specOcc;
             if (abs(matExtendedSurface.w) > 0.001) {
@@ -948,14 +971,17 @@ void main() {
                     anisoT = cross(refAxis, normal);
                 }
                 anisoT = normalize(anisoT);
-                directTerm = evaluateAnisotropicGgxDirect(normal, anisoT, viewDirection, lightDirection, baseColor, metallic, roughness, f0, matExtendedSurface.w);
+                directTerm = evaluateAnisotropicGgxDirect(normal, anisoT, viewDirection, lightDirection, diffuseBaseColor, metallic, roughness, f0, matExtendedSurface.w);
             } else {
-                directTerm = evaluateGgxDirect(normal, viewDirection, lightDirection, baseColor, metallic, roughness, f0);
+                directTerm = evaluateGgxDirect(normal, viewDirection, lightDirection, diffuseBaseColor, metallic, roughness, f0);
             }
             if (matExtendedSurface.x > 0.001) {
-                float wrapDiffuse = clamp((dot(normal, lightDirection) + 0.5) / 1.5, 0.0, 1.0);
-                float sssView = pow(clamp(dot(viewDirection, -lightDirection + normal * 0.35), 0.0, 1.0), 3.0);
-                directTerm += baseColor * (wrapDiffuse * 0.30 + sssView * 0.65) * matExtendedSurface.x * (1.0 - metallic);
+                float sssWrap = clamp(matSubsurfaceProfile.w, 0.0, 1.0);
+                vec3 sssTint = baseColor * clamp(matSubsurfaceProfile.rgb, vec3(0.0), vec3(1.0));
+                float wrapNdotL = clamp((dot(normal, lightDirection) + sssWrap) / ((1.0 + sssWrap) * (1.0 + sssWrap)), 0.0, 1.0);
+                vec3 backLight = normalize(-lightDirection + normal * (0.25 + 0.35 * sssWrap));
+                float sssView = pow(clamp(dot(viewDirection, backLight), 0.0, 1.0), 3.0);
+                directTerm += sssTint * (wrapNdotL * 0.45 + sssView * 0.65) * matExtendedSurface.x * (1.0 - metallic);
             }
             if (matExtendedSurface.y > 0.001) {
                 float ccStrength = matExtendedSurface.y;
@@ -965,7 +991,7 @@ void main() {
                 ambient *= (1.0 - ccF * 0.65);
                 directTerm *= (1.0 - ccF * 0.65);
                 vec3 ccReflDir = reflect(-viewDirection, geomNormal);
-                vec3 ccEnv = sampleSpecularEnv(worldPosition, ccReflDir, ccRough, sunElevation, lightDirection, lightColor, lit);
+                vec3 ccEnv = sampleSpecularEnv(worldPosition, ccReflDir, ccRough, sunElevation, lightDirection, lightColor, lit) * sky;
                 ambient += ccEnv * ccF * specOcc;
                 directTerm += evaluateClearcoatDirect(geomNormal, viewDirection, lightDirection, ccRough) * ccStrength;
             }
@@ -1268,7 +1294,20 @@ void main() {
         shaded = mix(shaded, transmittedScene(normal, viewDirection, thickness), transmission);
         outAlpha = edge;
     }
-    outColor = vec4(max(shaded, vec3(0.0)), isAlphaBlend ? outAlpha : temporalAlpha());
+    bool isTransmissive = shaderPreset != 3 && matTransmissionProfile.w > 0.001;
+    if (isTransmissive) {
+        float transmission = clamp(matTransmissionProfile.w, 0.0, 1.0) * (1.0 - metallic);
+        float glassNDotV = clamp(dot(normal, viewDirection), 1e-4, 1.0);
+        float glassFresnel = fresnelSchlickRoughness(glassNDotV, vec3(dielectricF0), roughness).r;
+        if (shadow.waveTime.y > 1.5) {
+            vec3 refracted = transmittedGlass(normal, viewDirection, matTransmissionParams.x, matTransmissionParams.y, matTransmissionProfile.rgb);
+            shaded += refracted * baseColor * transmission * (1.0 - glassFresnel);
+            outAlpha = 1.0;
+        } else {
+            outAlpha = clamp(mix(1.0 - transmission, 1.0, glassFresnel) * outAlpha, 0.0, 1.0);
+        }
+    }
+    outColor = vec4(max(shaded, vec3(0.0)), (isAlphaBlend || isTransmissive) ? outAlpha : temporalAlpha());
 #else
     outColor = vec4(max(shaded, vec3(0.0)), temporalAlpha());
 #endif

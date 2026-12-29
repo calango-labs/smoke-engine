@@ -559,7 +559,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         {
             foreach (ref readonly var material in materials)
             {
-                if (material.AlphaMode == MaterialAlphaMode.Blend)
+                if (material.UsesTranslucentPass)
                     return true;
             }
             return false;

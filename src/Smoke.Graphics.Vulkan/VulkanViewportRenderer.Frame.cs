@@ -199,6 +199,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             _orderedBatches = new MeshBatch[_meshBatches.Count];
             _orderedBatchDistances = new float[_meshBatches.Count];
         }
+        var visibleTransmission = visibleCount > 0 && _geometry?.HasTransmissiveMaterials == true;
         _orderedBatchCount = 0;
         foreach (var batch in _meshBatches.Values)
         {
@@ -228,6 +229,7 @@ public sealed unsafe partial class VulkanViewportRenderer
                     out batch.HasPartialOpacity,
                     batchCullRange,
                     opacityContext);
+                visibleTransmission |= batch.Geometry?.HasTransmissiveMaterials == true;
                 _orderedBatches[_orderedBatchCount] = batch;
                 _orderedBatchDistances[_orderedBatchCount] = nearestDistSq;
                 _orderedBatchCount++;
@@ -241,7 +243,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         }
         if (sortFrontToBack && _orderedBatchCount > 1)
             DepthSort.SortAscending(_orderedBatchDistances.AsSpan(0, _orderedBatchCount), _orderedBatches.AsSpan(0, _orderedBatchCount));
-        var skinnedVisible = SelectSkinnedInstances(frustum, worldEye, collectShadowCandidates, ref candidates, occlusionBuffer, in worldToClip, in opacityContext);
+        var skinnedVisible = SelectSkinnedInstances(frustum, worldEye, collectShadowCandidates, ref candidates, ref visibleTransmission, occlusionBuffer, in worldToClip, in opacityContext);
         totalVisible += skinnedVisible;
         var selectionTicks = Stopwatch.GetTimestamp() - selectionStart;
 
@@ -314,7 +316,8 @@ public sealed unsafe partial class VulkanViewportRenderer
         bool refract = Swell.Refraction
             || (_customMaterialPipelines?.HasOpaqueSceneReader == true)
             || (hasGpuParticles && gpuParticlesNeedOpaqueDepth)
-            || _primaryHasSoftParticles || _softParticleBatchCount != 0;
+            || _primaryHasSoftParticles || _softParticleBatchCount != 0
+            || visibleTransmission;
         bool newSnapshot = refract && _hdrSceneTarget.EnsureOpaqueScene(_hdrFormat, _depthFormat);
         _shadowDescriptors.BindOpaqueScene(
             refract ? _hdrSceneTarget.OpaqueColorView : _defaultTextures.BlackView,
@@ -934,7 +937,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         foreach (ref readonly var primitive in primitives)
         {
             var matIndex = (int)primitive.MaterialIndex;
-            if (materials[matIndex].AlphaMode == MaterialAlphaMode.Blend)
+            if (materials[matIndex].UsesTranslucentPass)
                 continue;
             var matSlot = geometry.BindlessMaterialSlots[matIndex];
             _bindlessTable.WriteCommandMaterialIndex(frameSlot, cmdStart + slot, (uint)matSlot);
@@ -993,7 +996,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         {
             foreach (ref readonly var primitive in primitives)
             {
-                if (materials[(int)primitive.MaterialIndex].AlphaMode == MaterialAlphaMode.Blend)
+                if (materials[(int)primitive.MaterialIndex].UsesTranslucentPass)
                     hasTranslucent = true;
                 else
                     submittedTriangles += (long)(primitive.IndexCount / 3) * visibleInstances.Length;
@@ -1018,7 +1021,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         foreach (var primitive in primitives)
         {
             var material = materials[(int)primitive.MaterialIndex];
-            var isBlend = material.AlphaMode == MaterialAlphaMode.Blend;
+            var isBlend = material.UsesTranslucentPass;
             if (isBlend != translucentPass)
             {
                 if (isBlend)
@@ -1096,7 +1099,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             foreach (ref readonly var primitive in primitives)
             {
                 var mat = materials[(int)primitive.MaterialIndex];
-                if (mat.AlphaMode == MaterialAlphaMode.Blend)
+                if (mat.UsesTranslucentPass)
                     continue;
                 if (mat.AlphaMode == MaterialAlphaMode.Mask ||
                     (mat.CustomShader.IsValid && _customMaterialPipelines?.ModifiesVertexPosition(mat.CustomShader) == true))
@@ -1169,7 +1172,7 @@ public sealed unsafe partial class VulkanViewportRenderer
 
     internal bool ShouldDrawDepth(in MeshMaterial material, ref int indirectSlot)
     {
-        if (material.AlphaMode == MaterialAlphaMode.Blend)
+        if (material.UsesTranslucentPass)
             return false;
         if (!material.CustomShader.IsValid || _customMaterialPipelines?.ModifiesVertexPosition(material.CustomShader) != true)
             return true;

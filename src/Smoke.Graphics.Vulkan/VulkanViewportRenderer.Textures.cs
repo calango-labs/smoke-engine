@@ -50,6 +50,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         public int[] BindlessTextureSlots = [];
         public int[] BindlessMaterialSlots = [];
         public OpaqueShader OpaqueShader;
+        public bool HasTransmissiveMaterials;
         public bool AllOpaqueBindlessReady;
         public CullModeFlags OpaqueCullMode = CullModeFlags.BackBit;
         public bool OpaqueHasVertexNormals = true;
@@ -269,7 +270,7 @@ public sealed unsafe partial class VulkanViewportRenderer
 #endif
         ulong uniformBytes = 0;
         foreach (ref readonly var material in materials)
-            uniformBytes += MaterialStride(material.CustomShader.IsValid, _minUniformBufferOffsetAlignment);
+            uniformBytes += MaterialStride(NeedsUniformTail(in material), _minUniformBufferOffsetAlignment);
         resources.MaterialUniforms.ExcludeFromMeshUsage = true;
         CreateBuffer(uniformBytes, BufferUsageFlags.UniformBufferBit,
             MemoryPropertyFlags.HostVisibleBit | MemoryPropertyFlags.HostCoherentBit, ref resources.MaterialUniforms);
@@ -282,47 +283,8 @@ public sealed unsafe partial class VulkanViewportRenderer
             for (var i = 0; i < materials.Length; i++)
             {
                 ref readonly var mat = ref materials[i];
-                var softParticleDist = mat.AlphaMode == MaterialAlphaMode.Blend &&
-                    float.IsFinite(mat.SoftParticleDistance) && mat.SoftParticleDistance > 0f
-                    ? mat.SoftParticleDistance
-                    : 0f;
-                var gpu = new GpuMaterialParams
-                {
-                    BaseColorFactor = new Vector4(mat.Red, mat.Green, mat.Blue, mat.Alpha),
-                    EmissiveAlpha = new Vector4(mat.EmissiveRed, mat.EmissiveGreen, mat.EmissiveBlue,
-                        mat.AlphaMode == MaterialAlphaMode.Mask ? mat.AlphaCutoff
-                        : mat.AlphaMode == MaterialAlphaMode.Blend ? -2f - softParticleDist : -1f),
-                    PbrParams = new Vector4(mat.Metallic, mat.Roughness, mat.NormalScale, mat.OcclusionStrength),
-                    PbrFlags = new Vector4(
-                        mat.NormalTextureIndex.HasValue ? 1f : 0f,
-                        mat.EmissiveTextureIndex.HasValue ? 1f : 0f,
-                        (float)mat.ShaderPreset,
-                        mat.OcclusionTextureIndex.HasValue ? 1f : 0f),
-                    SurfaceFlags = new Vector4(mat.BreaksUpTiling ? 1f : 0f, mat.AlphaMode == MaterialAlphaMode.Blend && mat.SoftVolume ? 1f : 0f,
-                        mat.TerrainSplat ? 1f : 0f, mat.FoliageCard ? 1f : 0f),
-                    SplatControl = new Vector4(mat.ControlRect.OriginX, mat.ControlRect.OriginZ, mat.ControlRect.SizeX, mat.ControlRect.SizeZ),
-                    FoliagePalette2 = new Vector4(0f, 0f, 0f, Math.Clamp(mat.SplatRockLayer, 0, 7)),
-                    FoliagePalette3 = new Vector4(0f, 0f, 0f, Math.Clamp(mat.SplatBareGround, 0f, 1f)),
-                    SplatMeters0 = mat.SplatLayerMetersA,
-                    SplatMeters1 = mat.SplatLayerMetersB,
-                    ExtendedSurface = new Vector4(
-                        Math.Clamp(mat.SubsurfaceStrength, 0f, 1f),
-                        Math.Clamp(mat.ClearcoatStrength, 0f, 1f),
-                        Math.Clamp(mat.ClearcoatRoughness, 0.04f, 1f),
-                        Math.Clamp(mat.AnisotropyStrength, -1f, 1f)),
-                    CustomParams0 = mat.CustomParams0,
-                    CustomParams1 = mat.CustomParams1,
-                    CustomParams2 = mat.CustomParams2,
-                    CustomParams3 = mat.CustomParams3
-                };
-                if (mat is { FoliageCard: true, FoliageColors: { } palette })
-                {
-                    gpu.FoliagePalette0 = new Vector4(palette.ShadeA, 1f);
-                    gpu.FoliagePalette1 = new Vector4(palette.LightA, palette.VertexShading ? 1f : 0f);
-                    gpu.FoliagePalette2 = new Vector4(palette.ShadeB, Math.Clamp(mat.SplatRockLayer, 0, 7));
-                    gpu.FoliagePalette3 = new Vector4(palette.LightB, 0f);
-                }
-                var custom = mat.CustomShader.IsValid;
+                var gpu = PackMaterialParams(in mat);
+                var custom = NeedsUniformTail(in mat);
                 var size = MaterialSize(custom);
                 System.Buffer.MemoryCopy(&gpu, destination, size, size);
                 destination += MaterialStride(custom, _minUniformBufferOffsetAlignment);
@@ -349,7 +311,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         for (var i = 0; i < materials.Length; i++)
         {
             WriteMaterialDescriptor(resources, i, in materials[i], textures, uniformOffset);
-            uniformOffset += MaterialStride(materials[i].CustomShader.IsValid, _minUniformBufferOffsetAlignment);
+            uniformOffset += MaterialStride(NeedsUniformTail(in materials[i]), _minUniformBufferOffsetAlignment);
         }
 
         RegisterBindlessResources(resources, materials, textures);
@@ -380,7 +342,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         for (var i = 0; i < materials.Length; i++)
         {
             ref readonly var mat = ref materials[i];
-            if (mat.TerrainSplat || mat.FoliageColors is not null || mat.AlphaMode == MaterialAlphaMode.Blend)
+            if (mat.TerrainSplat || mat.FoliageColors is not null || mat.UsesTranslucentPass || UsesProfileTail(in mat))
             {
                 matSlots[i] = -1;
                 continue;
@@ -396,30 +358,7 @@ public sealed unsafe partial class VulkanViewportRenderer
                 continue;
             }
 
-            var gpuMat = new GpuBindlessMaterial
-            {
-                BaseColorFactor = new Vector4(mat.Red, mat.Green, mat.Blue, mat.Alpha),
-                EmissiveAlpha = new Vector4(mat.EmissiveRed, mat.EmissiveGreen, mat.EmissiveBlue,
-                    mat.AlphaMode == MaterialAlphaMode.Mask ? mat.AlphaCutoff : -1f),
-                PbrParams = new Vector4(mat.Metallic, mat.Roughness, mat.NormalScale, mat.OcclusionStrength),
-                PbrFlags = new Vector4(
-                    mat.NormalTextureIndex.HasValue ? 1f : 0f,
-                    mat.EmissiveTextureIndex.HasValue ? 1f : 0f,
-                    (float)mat.ShaderPreset,
-                    mat.OcclusionTextureIndex.HasValue ? 1f : 0f),
-                SurfaceFlags = new Vector4(
-                    mat.BreaksUpTiling ? 1f : 0f,
-                    0f,
-                    0f,
-                    mat.FoliageCard ? 1f : 0f),
-                ExtendedSurface = new Vector4(
-                    Math.Clamp(mat.SubsurfaceStrength, 0f, 1f),
-                    Math.Clamp(mat.ClearcoatStrength, 0f, 1f),
-                    Math.Clamp(mat.ClearcoatRoughness, 0.04f, 1f),
-                    Math.Clamp(mat.AnisotropyStrength, -1f, 1f)),
-                Tex0 = new(baseSlot, normalSlot, mrSlot, aoSlot),
-                Tex1 = new(emissiveSlot, 0, 0, 0)
-            };
+            var gpuMat = PackBindlessMaterial(in mat, baseSlot, normalSlot, mrSlot, aoSlot, emissiveSlot);
             matSlots[i] = _bindlessTable.RegisterMaterial(in gpuMat);
         }
         resources.BindlessMaterialSlots = matSlots;
@@ -441,6 +380,104 @@ public sealed unsafe partial class VulkanViewportRenderer
         }
     }
 
+    // The built-in shader and custom shaders never consume the optional tail together.
+    internal static bool UsesProfileTail(in MeshMaterial mat) =>
+        !mat.CustomShader.IsValid && (mat.SubsurfaceStrength > 0f || mat.Transmission > 0f ||
+            MathF.Abs(mat.Ior - TransmissionProfile.DefaultIor) > 1e-4f);
+
+    private static bool NeedsUniformTail(in MeshMaterial mat) => mat.CustomShader.IsValid || UsesProfileTail(in mat);
+
+    internal static GpuMaterialParams PackMaterialParams(in MeshMaterial mat)
+    {
+        var profile = UsesProfileTail(in mat);
+        var softParticleDist = float.IsFinite(mat.SoftParticleDistance) ? Math.Max(0f, mat.SoftParticleDistance) : 0f;
+        var gpu = new GpuMaterialParams
+        {
+            BaseColorFactor = new Vector4(mat.Red, mat.Green, mat.Blue, mat.Alpha),
+            EmissiveAlpha = new Vector4(mat.EmissiveRed, mat.EmissiveGreen, mat.EmissiveBlue,
+                mat.AlphaMode == MaterialAlphaMode.Mask ? mat.AlphaCutoff
+                : mat.AlphaMode == MaterialAlphaMode.Blend ? -2f - softParticleDist : -1f),
+            PbrParams = new Vector4(mat.Metallic, mat.Roughness, mat.NormalScale, mat.OcclusionStrength),
+            PbrFlags = new Vector4(
+                mat.NormalTextureIndex.HasValue ? 1f : 0f,
+                mat.EmissiveTextureIndex.HasValue ? 1f : 0f,
+                (float)mat.ShaderPreset,
+                mat.OcclusionTextureIndex.HasValue ? 1f : 0f),
+            SurfaceFlags = new Vector4((mat.BreaksUpTiling ? 1f : 0f) + (profile ? 2f : 0f), mat.AlphaMode == MaterialAlphaMode.Blend && mat.SoftVolume ? 1f : 0f,
+                mat.TerrainSplat ? 1f : 0f, mat.FoliageCard ? 1f : 0f),
+            SplatControl = new Vector4(mat.ControlRect.OriginX, mat.ControlRect.OriginZ, mat.ControlRect.SizeX, mat.ControlRect.SizeZ),
+            FoliagePalette2 = new Vector4(0f, 0f, 0f, Math.Clamp(mat.SplatRockLayer, 0, 7)),
+            FoliagePalette3 = new Vector4(0f, 0f, 0f, Math.Clamp(mat.SplatBareGround, 0f, 1f)),
+            SplatMeters0 = mat.SplatLayerMetersA,
+            SplatMeters1 = mat.SplatLayerMetersB,
+            ExtendedSurface = PackExtendedSurface(in mat),
+            CustomParams0 = profile ? PackSubsurfaceProfile(in mat) : mat.CustomParams0,
+            CustomParams1 = profile ? PackTransmissionProfile(in mat) : mat.CustomParams1,
+            CustomParams2 = profile ? PackTransmissionParams(in mat) : mat.CustomParams2,
+            CustomParams3 = mat.CustomParams3
+        };
+        if (mat is { FoliageCard: true, FoliageColors: { } palette })
+        {
+            gpu.FoliagePalette0 = new Vector4(palette.ShadeA, 1f);
+            gpu.FoliagePalette1 = new Vector4(palette.LightA, palette.VertexShading ? 1f : 0f);
+            gpu.FoliagePalette2 = new Vector4(palette.ShadeB, Math.Clamp(mat.SplatRockLayer, 0, 7));
+            gpu.FoliagePalette3 = new Vector4(palette.LightB, 0f);
+        }
+        return gpu;
+    }
+
+    internal static GpuBindlessMaterial PackBindlessMaterial(
+        in MeshMaterial mat,
+        uint baseSlot,
+        uint normalSlot,
+        uint mrSlot,
+        uint aoSlot,
+        uint emissiveSlot) =>
+        new()
+        {
+            BaseColorFactor = new Vector4(mat.Red, mat.Green, mat.Blue, mat.Alpha),
+            EmissiveAlpha = new Vector4(mat.EmissiveRed, mat.EmissiveGreen, mat.EmissiveBlue,
+                mat.AlphaMode == MaterialAlphaMode.Mask ? mat.AlphaCutoff : -1f),
+            PbrParams = new Vector4(mat.Metallic, mat.Roughness, mat.NormalScale, mat.OcclusionStrength),
+            PbrFlags = new Vector4(
+                mat.NormalTextureIndex.HasValue ? 1f : 0f,
+                mat.EmissiveTextureIndex.HasValue ? 1f : 0f,
+                (float)mat.ShaderPreset,
+                mat.OcclusionTextureIndex.HasValue ? 1f : 0f),
+            SurfaceFlags = new Vector4(
+                mat.BreaksUpTiling ? 1f : 0f,
+                0f,
+                0f,
+                mat.FoliageCard ? 1f : 0f),
+            ExtendedSurface = PackExtendedSurface(in mat),
+            Tex0 = new(baseSlot, normalSlot, mrSlot, aoSlot),
+            Tex1 = new(emissiveSlot, 0, 0, 0)
+        };
+
+    private static Vector4 PackExtendedSurface(in MeshMaterial mat) =>
+        new(
+            Math.Clamp(mat.SubsurfaceStrength, 0f, 1f),
+            Math.Clamp(mat.ClearcoatStrength, 0f, 1f),
+            Math.Clamp(mat.ClearcoatRoughness, ClearcoatProfile.MinimumRoughness, 1f),
+            Math.Clamp(mat.AnisotropyStrength, -1f, 1f));
+
+    private static Vector4 PackSubsurfaceProfile(in MeshMaterial mat) =>
+        new(
+            Vector3.Clamp(mat.SubsurfaceColor, Vector3.Zero, Vector3.One),
+            Math.Clamp(mat.SubsurfaceWrap, 0f, 1f));
+
+    private static Vector4 PackTransmissionProfile(in MeshMaterial mat) =>
+        new(
+            Vector3.Clamp(mat.AttenuationColor, Vector3.Zero, Vector3.One),
+            Math.Clamp(mat.Transmission, 0f, 1f));
+
+    private static Vector4 PackTransmissionParams(in MeshMaterial mat) =>
+        new(
+            Math.Clamp(mat.Ior, TransmissionProfile.MinimumIor, TransmissionProfile.MaximumIor),
+            MathF.Max(mat.Thickness, 0f),
+            0f,
+            0f);
+
     internal enum OpaqueShader : byte { Full, LeanWithoutSSR, Lean }
 
     // Evaluate once per uploaded mesh, including LODs that share materials but have different vertices.
@@ -451,12 +488,13 @@ public sealed unsafe partial class VulkanViewportRenderer
         foreach (ref readonly var primitive in primitives)
         {
             ref readonly var mat = ref materials[(int)primitive.MaterialIndex];
-            if (mat.AlphaMode == MaterialAlphaMode.Blend)
+            if (mat.UsesTranslucentPass)
                 continue;
             if (mat.AlphaMode != MaterialAlphaMode.Opaque || mat.ShaderPreset != MaterialShaderPreset.StandardPbr ||
                 mat.CustomShader.IsValid ||
-                mat.TerrainSplat || mat.FoliageCard || mat.SoftVolume || mat.SubsurfaceStrength != 0f ||
-                mat.ClearcoatStrength != 0f || mat.AnisotropyStrength != 0f)
+                mat.TerrainSplat || mat.FoliageCard || mat.SoftVolume ||
+                mat.HasExtendedPbrProfile ||
+                MathF.Abs(mat.Ior - TransmissionProfile.DefaultIor) > 1e-4f)
                 return OpaqueShader.Full;
 
             // SSR traces below 0.35. Procedural weathering can lower roughness by 0.045.
@@ -474,11 +512,22 @@ public sealed unsafe partial class VulkanViewportRenderer
         return result;
     }
 
+    internal static bool HasAnyTransmissiveMaterial(ReadOnlySpan<MeshPrimitive> primitives, ReadOnlySpan<MeshMaterial> materials)
+    {
+        foreach (ref readonly var primitive in primitives)
+        {
+            if (materials[(int)primitive.MaterialIndex].IsTransmissive)
+                return true;
+        }
+        return false;
+    }
+
     private void PrepareMeshMetadata(MeshResources resources, MeshData mesh)
     {
         var primitives = mesh.Primitives.Span;
         var materials = mesh.Materials.Span;
         resources.OpaqueShader = ClassifyOpaqueShader(mesh.Vertices.Span, primitives, materials);
+        resources.HasTransmissiveMaterials = HasAnyTransmissiveMaterial(primitives, materials);
         if (!_bindlessTable.IsReady || resources.BindlessMaterialSlots.Length != materials.Length)
         {
             resources.AllOpaqueBindlessReady = false;
@@ -493,7 +542,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         {
             var matIndex = (int)primitive.MaterialIndex;
             ref readonly var mat = ref materials[matIndex];
-            if (mat.AlphaMode == MaterialAlphaMode.Blend)
+            if (mat.UsesTranslucentPass)
                 continue;
 
             if (mat.CustomShader.IsValid || resources.BindlessMaterialSlots[matIndex] < 0)
@@ -737,7 +786,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             _vk!, _device, _baseColorLayout, _samplerCache, _defaultTextures,
             resources.Images, resources.DescriptorPool, in resources.MaterialUniforms,
             resources.MaterialDescriptors, materialIndex, in material, textures, uniformOffset,
-            MaterialSize(material.CustomShader.IsValid));
+            MaterialSize(NeedsUniformTail(in material)));
 
     private static Format ToVulkanFormat(TexturePixelFormat pixelFormat, TextureColorSpace colorSpace) =>
         VulkanTextureValidation.ToVulkanFormat(pixelFormat, colorSpace);

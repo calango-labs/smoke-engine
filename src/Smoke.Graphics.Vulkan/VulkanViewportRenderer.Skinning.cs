@@ -324,6 +324,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             ref _skinnedPipelineLayout);
 
     private int SelectSkinnedInstances(ViewFrustum? frustum, Vector3 eye, bool shadowsEnabled, ref int candidates,
+        ref bool visibleTransmission,
         SoftwareOcclusionBuffer? occlusionBuffer = null, in Matrix4x4 worldToClip = default,
         in InstanceOpacityContext opacityContext = default)
     {
@@ -340,6 +341,7 @@ public sealed unsafe partial class VulkanViewportRenderer
                 opacityContext: opacityContext);
             if (batch.VisibleCount > 0)
             {
+                visibleTransmission |= batch.Geometry?.HasTransmissiveMaterials == true;
                 SortSelectionAndAnalyze(batch.Instances, in batch.Bounds, batch.TransformedBounds,
                     batch.Selection.AsSpan(0, batch.VisibleCount), batch.SortDistances,
                     eye, sortFrontToBack, out _, out batch.HasPartialOpacity,
@@ -592,7 +594,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             foreach (var primitive in batch.Primitives.Span)
             {
                 var material = materials[(int)primitive.MaterialIndex];
-                var isBlend = material.AlphaMode == MaterialAlphaMode.Blend;
+                var isBlend = material.UsesTranslucentPass;
                 if (isBlend != translucentPass)
                 {
                     if (!translucentPass && isBlend)
@@ -678,7 +680,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             foreach (var primitive in batch.Primitives.Span)
             {
                 var material = materials[(int)primitive.MaterialIndex];
-                if (material.AlphaMode == MaterialAlphaMode.Blend)
+                if (material.UsesTranslucentPass)
                     continue;
                 if (material.CustomShader.IsValid && _customMaterialPipelines?.ModifiesVertexPosition(material.CustomShader) == true)
                     continue;
