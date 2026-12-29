@@ -21,6 +21,7 @@ public abstract class Game : GameSubsystem
     public GraphicsQualitySettings GraphicsQuality { get; private set; } = GraphicsQualitySettings.Preset(GraphicsQualityLevel.High);
     public GraphicsQualityProfile GraphicsProfile => _graphicsProfile ??= new GraphicsQualityProfile();
     protected GameScene Scene { get; } = new();
+    internal bool IsSceneSealed => Scene.IsSealed;
     protected FollowCameraController Camera { get; } = new();
     protected Vector3 Movement { get; private set; }
 

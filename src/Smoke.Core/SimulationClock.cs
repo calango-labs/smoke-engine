@@ -52,6 +52,9 @@ public sealed class SimulationClock
     }
 
     public double FixedStepSeconds => _fixedClock.StepSeconds;
+    public int MaxCatchUpSteps => _fixedClock.MaxCatchUpSteps;
+    public double MaxFrameDeltaSeconds => _maxFrameDeltaSeconds;
+    public double AccumulatedSeconds => _fixedClock.AccumulatedSeconds;
     public double TotalRenderTimeSeconds { get; private set; }
     public double TotalSimulationTimeSeconds { get; private set; }
     public ulong SimulationTick { get; private set; }
