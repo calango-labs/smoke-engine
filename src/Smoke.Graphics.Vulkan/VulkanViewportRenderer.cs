@@ -579,6 +579,27 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
     /// <summary>Active MSAA sample count negotiated for the current swapchain render pass.</summary>
     public int ActiveMsaaSampleCount => (int)_msaaSamples;
 
+    private bool _frameReadbackSupportProbed;
+
+    /// <summary>Whether the active Vulkan surface supports transferable RGBA8 or BGRA8 frame readback.</summary>
+    public bool FrameReadbackSupported
+    {
+        get
+        {
+            if (_disposed)
+                return false;
+            if (_swapchain.Handle != 0 || _frameReadbackSupportProbed)
+                return _frameReadback.IsSupported;
+            if (_target.Handle == 0)
+                return false;
+
+            GetSelectedDevice();
+            _frameReadback.IsSupported = VulkanSwapchainManager.TryQueryReadbackSupport(_surfaceApi!, _physicalDevice, _surface);
+            _frameReadbackSupportProbed = true;
+            return _frameReadback.IsSupported;
+        }
+    }
+
     /// <summary>Whether GPU swapchain readback to host memory is enabled.</summary>
     public bool FrameReadbackEnabled
     {
@@ -592,8 +613,25 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
         }
     }
 
+    /// <summary>Returns the current opt-in readback state without blocking the caller.</summary>
+    public FrameReadbackState GetFrameReadbackState()
+    {
+        if (_disposed)
+            return default;
+        if (_swapchain.Handle == 0 && !_frameReadbackSupportProbed && _target.Handle != 0)
+            _ = FrameReadbackSupported;
+        return _frameReadback.GetState();
+    }
+
     /// <summary>Requests that the next presented frame be copied to host-visible memory for readback.</summary>
     public void RequestFrameReadback() => _frameReadback.Request();
+
+    /// <summary>Reads back the latest submitted capture in tightly packed RGBA8 format when ready within <paramref name="timeout"/>.</summary>
+    public bool TryReadCapturedFrame(out RgbaTextureImage image, TimeSpan timeout = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return _frameReadback.TryReadRgba(out image, timeout);
+    }
 
     /// <summary>Reads back the pixels of the last presented frame in tightly packed RGBA8 format.</summary>
     public byte[] ReadPresentedFrameRgba() => _frameReadback.ReadRgba();
@@ -720,6 +758,10 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
     void IVulkanPassHost.DestroySampledImage(in SampledImage image) => DestroySampledImage(in image);
     ShaderModule IVulkanPassHost.CreateShaderModule(string resourceName) => CreateShaderModule(resourceName);
     void IVulkanPassHost.WaitAllInFlightFences(string operation) => WaitAllInFlightFences(operation);
+    bool IVulkanPassHost.IsFrameSlotCompleted(int frameSlot) =>
+        _device.Handle != 0 && _frameSync.IsInFlightFenceSignaled(_vk!, _device, frameSlot);
+    bool IVulkanPassHost.WaitForFrameSlot(int frameSlot, ulong timeoutNanoseconds, string operation) =>
+        _device.Handle != 0 && _frameSync.WaitForInFlightFence(_vk!, _device, frameSlot, timeoutNanoseconds, operation);
 
     private static void EnsureSuccess(Result result, string operation) =>
         VulkanResult.EnsureSuccess(result, operation);

@@ -143,7 +143,12 @@ public sealed unsafe partial class VulkanViewportRenderer
         _hostImageCopyUseCore14 = selected.HostImageCopyUseCore14;
         _hostImageCopyDstLayout = selected.HostImageCopyDstLayout;
         _pipelineCacheIdentity = selected.PipelineCacheIdentity;
-        return new GraphicsDeviceInfo(_deviceName, ApiVersion.ToString(), selected.IsDiscrete);
+        return new GraphicsDeviceInfo(_deviceName, ApiVersion.ToString(), selected.IsDiscrete)
+        {
+            VendorId = _pipelineCacheIdentity.VendorId,
+            DeviceId = _pipelineCacheIdentity.DeviceId,
+            DriverVersion = _pipelineCacheIdentity.DriverVersion
+        };
     }
 
     private void CreateLogicalDevice() =>
@@ -278,6 +283,9 @@ public sealed unsafe partial class VulkanViewportRenderer
                 _surfaceApi!, _physicalDevice, _surface, width, height,
                 out var capabilities, out var extent, out var selectedFormat))
             return false;
+
+        _frameReadback.IsSupported = VulkanSwapchainManager.SupportsFrameReadback(in capabilities, selectedFormat.Format);
+        _frameReadbackSupportProbed = true;
 
         EnsureSuccess(_vk!.DeviceWaitIdle(_device), "vkDeviceWaitIdle(resize)");
         _overlay?.OnSwapchainChanging();

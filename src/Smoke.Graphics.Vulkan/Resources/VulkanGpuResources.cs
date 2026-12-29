@@ -92,4 +92,6 @@ internal interface IVulkanPassHost
     void DestroySampledImage(in SampledImage image);
     ShaderModule CreateShaderModule(string resourceName);
     void WaitAllInFlightFences(string operation);
+    bool IsFrameSlotCompleted(int frameSlot);
+    bool WaitForFrameSlot(int frameSlot, ulong timeoutNanoseconds, string operation);
 }
