@@ -373,6 +373,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         var shadowsActive = activeCascades != 0 || localShadowCount != 0;
         WriteSurfaceWetness(ref uniforms);
         WriteWaterRipples();
+        WriteLightProbeVolume();
         WriteReflectionHistory(ref uniforms);
         WriteSceneUniforms(in uniforms);
         var primaryCasters = 0;
