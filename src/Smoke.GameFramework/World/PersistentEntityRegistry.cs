@@ -152,6 +152,7 @@ public sealed class PersistentEntityRegistry<TRegionKey>
     public int PermanentlyRemovedCount => _tombstones.Count;
     public int RegionCount => _regions.Count;
     public ulong NextSequentialId => _nextSequentialId;
+    internal IEqualityComparer<TRegionKey> RegionComparer => _regionComparer;
 
     /// <summary>Dense span of currently allocated slot indices for zero-allocation iteration.</summary>
     public ReadOnlySpan<int> ActiveSlots => _pool.ActiveSlots;
