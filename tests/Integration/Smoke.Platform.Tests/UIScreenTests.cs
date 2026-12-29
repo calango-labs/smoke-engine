@@ -401,17 +401,19 @@ public sealed class UIScreenTests
     {
         var menu = new WideMenu();
         menu.Layout(Viewport);
-        menu.Last.Focus();
-        menu.MoveFocus(1);
+        for (int i = 0; i < 1000; i++) NavigateAndLayout(menu);
+
         var before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 10000; i++)
+        for (int i = 0; i < 10000; i++) NavigateAndLayout(menu);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(0, allocated);
+        Assert.Equal(0, menu.FocusedIndex);
+
+        static void NavigateAndLayout(WideMenu menu)
         {
             menu.Last.Focus();
             menu.MoveFocus(1);
             menu.Layout(Viewport);
         }
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-        Assert.Equal(0, allocated);
-        Assert.Equal(0, menu.FocusedIndex);
     }
 }
