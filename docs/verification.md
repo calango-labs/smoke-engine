@@ -70,8 +70,8 @@ Create a SpatialValidation per snapshot and opt into rules by calling them. Dist
 - Overlap checks selected unordered pairs once, using the first call's tolerance or explicit exclusion. Each intersection length must exceed tolerance. Containment measures the smaller interval. Visual overlap is a warning unless warningsAsErrors is enabled.
 - Spawn takes axis-aligned collision boxes selected by the caller. Exclude triggers and use the same ID for self. Touching the floor is allowed. Do not substitute a visual bound for a capsule.
 - Ground compares each supplied support point to a sampled height along +Y. Provide a height from a plane, terrain or raycast. A missing sample is inconclusive.
-- Clearance compares available width and height to the agent plus total margins. Route projects endpoints and checks for a complete NavMesh path with the supplied filter. An opening alone cannot establish reachability.
-- Check Status before accepting results. A required missing provider fails. Optional checks with no evaluated rules return Skipped. WriteToRunDirectory creates a fresh spatial report and refuses to overwrite it.
+- Clearance compares available width and height to the agent plus total margins. Route and InteractionReach delegate to `NavigationInspectionProvider.QueryRoute`, which uses `NavMeshQuery.PlanPath` in a single pass with the supplied filter and Euclidean projection tolerance. Diagnostics separate proven unreachability (`SPATIAL_UNREACHABLE` / `SPATIAL_INTERACTION_UNREACHABLE`), projection failures (`SPATIAL_PROJECTION_FAILED`), and inconclusive resource-limit or unavailable-navigation results (`SPATIAL_INCONCLUSIVE`). An opening alone cannot establish reachability.
+- Check Status before accepting results. A required missing provider fails. Optional checks with no evaluated rules return Skipped. WriteToRunDirectory creates a fresh spatial report and refuses to overwrite it. `InspectionReportValidator` validates report envelopes and `subsystems.navigation.routes` invariants.
 
 ### Compare rendered frames
 

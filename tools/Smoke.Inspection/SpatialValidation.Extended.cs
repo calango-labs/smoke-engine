@@ -334,7 +334,8 @@ public sealed partial class SpatialValidation
         CharacterController? ignoredCharacter = null,
         NavMeshQuery? navQuery = null,
         float navTolerance = 1.0f,
-        NavMeshFilterConfig? navFilter = null)
+        NavMeshFilterConfig? navFilter = null,
+        int navMaxWaypoints = 256)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
         NonNegative(maxReach);
@@ -376,19 +377,24 @@ public sealed partial class SpatialValidation
 
         if (navQuery is not null)
         {
-            var route = NavigationInspectionProvider.QueryRoute(id, navQuery, actorPosition, interactionPoint, navTolerance, navFilter);
-            if (route.Status != NavigationInspectionStatus.Complete)
-            {
-                _issues.Add(new(
-                    "SPATIAL_INTERACTION_UNREACHABLE",
-                    InspectionIssueSeverity.Error,
-                    $"Interaction point for '{id}' has no complete navigation route ({route.Status}).",
-                    id,
-                    [
-                        Text("navigationStatus", route.Status.ToString()),
-                        new("interactionPoint", InspectionDetailValue.FromVector3(interactionPoint))
-                    ]));
-            }
+            var route = NavigationInspectionProvider.QueryRoute(
+                id,
+                navQuery,
+                actorPosition,
+                interactionPoint,
+                navTolerance,
+                navFilter,
+                navMaxWaypoints);
+            EvaluateNavigationRoute(
+                id,
+                route,
+                unreachableCode: "SPATIAL_INTERACTION_UNREACHABLE",
+                required: true,
+                extraDetails:
+                [
+                    new("actorPosition", InspectionDetailValue.FromVector3(actorPosition)),
+                    new("interactionPoint", InspectionDetailValue.FromVector3(interactionPoint))
+                ]);
         }
     }
 
