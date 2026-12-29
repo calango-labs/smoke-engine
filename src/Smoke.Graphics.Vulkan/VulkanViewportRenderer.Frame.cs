@@ -62,6 +62,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         var timeFrameWaits = FrameWaitTimingEnabled;
         var fenceStart = timeFrameWaits ? Stopwatch.GetTimestamp() : 0;
         EnsureSuccess(_vk!.WaitForFences(_device, 1, &inFlightFence, true, ulong.MaxValue), "vkWaitForFences");
+        _frameReadback.BeginFrameSlot(frameSlot);
         var fenceWaitTicks = timeFrameWaits ? Stopwatch.GetTimestamp() - fenceStart : 0;
         FlushDeferredDisposals();
         if (_morphBatchCount > 0)
@@ -863,6 +864,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         var presentTicks = timeFrameWaits ? Stopwatch.GetTimestamp() - presentStart : 0;
         if (presentResult == Result.ErrorOutOfDateKhr)
         {
+            _frameReadback.CancelPendingSubmission();
             _swapchainNeedsRecreation = true;
             _frameIndex = (frameSlot + 1) % MaxFramesInFlight;
             return;
@@ -893,8 +895,8 @@ public sealed unsafe partial class VulkanViewportRenderer
         // Loading-screen frames are not counted, so frame numbers (captures, profiles, smoke runs) start with the first game frame.
         if (!_loadingFrame)
         {
-            _frameReadback.CompleteSubmission();
             _presentedFrameCount++;
+            _frameReadback.CompleteSubmission(frameSlot, _presentedFrameCount, _extent, _surfaceFormat);
         }
         if (recordGpuTiming)
             _gpuTimer.RecordSubmittedPresent(frameSlot, _presentedFrameCount);

@@ -26,6 +26,26 @@ internal sealed unsafe class VulkanFrameSync(int maxFramesInFlight)
         }
     }
 
+    public bool IsInFlightFenceSignaled(Vk vk, Device device, int frameIndex) =>
+        _inFlightFences[frameIndex].Handle != 0 &&
+        vk.GetFenceStatus(device, _inFlightFences[frameIndex]) == Result.Success;
+
+    public bool WaitForInFlightFence(Vk vk, Device device, int frameIndex, ulong timeoutNanoseconds, string operation)
+    {
+        var fence = _inFlightFences[frameIndex];
+        if (fence.Handle == 0)
+            return false;
+
+        var result = vk.WaitForFences(device, 1, &fence, true, timeoutNanoseconds);
+        if (result == Result.Success)
+            return true;
+        if (result == Result.Timeout)
+            return false;
+
+        VulkanResult.EnsureSuccess(result, operation);
+        return false;
+    }
+
     public bool AreAllInFlightFencesSignaled(Vk vk, Device device)
     {
         for (var i = 0; i < maxFramesInFlight; i++)
