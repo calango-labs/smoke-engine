@@ -643,6 +643,360 @@ public sealed class GameTestSession<TGame> : IAsyncDisposable
     }
 
     /// <summary>
+    /// Advances until <paramref name="predicate"/> succeeds, failing early with
+    /// <see cref="SimulationWaitFailureKind.NoProgress"/> if the caller-supplied
+    /// <paramref name="progress"/> metric stalls before the simulation budget expires.
+    /// </summary>
+    public SimulationAdvanceResult RunUntil(
+        string conditionName,
+        Func<TGame, bool> predicate,
+        double frameDeltaSeconds,
+        int maxFrames,
+        SimulationProgressRule<TGame> progress,
+        int? maxSimulationSteps = null,
+        double? maxSimulatedSeconds = null,
+        bool pauseSimulation = false,
+        string? entityId = null,
+        Action<GameTestObservation<TGame>>? onCompleted = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(predicate);
+        return RunUntil(
+            conditionName,
+            predicate,
+            static matched => matched,
+            frameDeltaSeconds,
+            maxFrames,
+            progress,
+            maxSimulationSteps,
+            maxSimulatedSeconds,
+            pauseSimulation,
+            entityId,
+            onCompleted,
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Advances until <paramref name="predicate"/> succeeds on <paramref name="selector"/>,
+    /// distinguishing lack of progress (<see cref="SimulationWaitFailureKind.NoProgress"/>),
+    /// non-finite progress (<see cref="SimulationWaitFailureKind.InvalidProgress"/>),
+    /// and budget exhaustion (<see cref="SimulationWaitFailureKind.Timeout"/>).
+    /// </summary>
+    public SimulationAdvanceResult RunUntil<TValue>(
+        string conditionName,
+        Func<TGame, TValue> selector,
+        Func<TValue, bool> predicate,
+        double frameDeltaSeconds,
+        int maxFrames,
+        SimulationProgressRule<TGame> progress,
+        int? maxSimulationSteps = null,
+        double? maxSimulatedSeconds = null,
+        bool pauseSimulation = false,
+        string? entityId = null,
+        Action<GameTestObservation<TGame>>? onCompleted = null,
+        CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        ArgumentException.ThrowIfNullOrWhiteSpace(conditionName);
+        ArgumentNullException.ThrowIfNull(selector);
+        ArgumentNullException.ThrowIfNull(predicate);
+        ArgumentNullException.ThrowIfNull(progress);
+        progress.Validate();
+        ArgumentOutOfRangeException.ThrowIfNotFinitePositive(frameDeltaSeconds);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxFrames);
+        if (maxSimulationSteps is { } maxSteps)
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxSteps, nameof(maxSimulationSteps));
+        if (maxSimulatedSeconds is { } maxSim)
+            ArgumentOutOfRangeException.ThrowIfNotFinitePositive(maxSim, nameof(maxSimulatedSeconds));
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var clock = _window.Host.Clock;
+        var resolvedEntityId = entityId ?? progress.EntityId;
+        var lastValue = selector(_game);
+        if (predicate(lastValue))
+        {
+            var immediate = new SimulationAdvanceResult(
+                FramesExecuted: 0,
+                FixedStepsExecuted: 0,
+                FrameIndex: _window.Host.FrameIndex,
+                SimulationStep: clock.SimulationTick,
+                RequestedSeconds: 0.0,
+                SimulatedSeconds: 0.0,
+                DiscardedSeconds: 0.0,
+                AccumulatedSeconds: clock.AccumulatedSeconds,
+                IsSimulationPaused: pauseSimulation || clock.IsPaused);
+            onCompleted?.Invoke(CreateObservation(immediate));
+            return immediate;
+        }
+
+        var initialProgress = progress.Selector(_game);
+        if (!double.IsFinite(initialProgress))
+        {
+            throw RecordAndCreateProgressFailure(
+                conditionName,
+                lastValue,
+                frameDeltaSeconds,
+                maxFrames,
+                maxSimulationSteps,
+                maxSimulatedSeconds,
+                progress,
+                resolvedEntityId,
+                SimulationWaitFailureKind.InvalidProgress,
+                framesExecuted: 0,
+                totalFixedSteps: 0,
+                totalSimulated: 0.0,
+                initialProgress: initialProgress,
+                bestProgress: initialProgress,
+                lastProgress: initialProgress,
+                stalledFrames: 0,
+                stalledSteps: 0,
+                stalledSimulatedSeconds: 0.0);
+        }
+
+        var bestProgress = initialProgress;
+        var lastProgress = initialProgress;
+        var framesExecuted = 0;
+        var totalFixedSteps = 0;
+        var totalRequested = 0.0;
+        var totalSimulated = 0.0;
+        var totalDiscarded = 0.0;
+        var stalledFrames = 0;
+        var stalledSteps = 0;
+        var stalledSimulatedSeconds = 0.0;
+
+        while (framesExecuted < maxFrames &&
+               (maxSimulationSteps is null || totalFixedSteps < maxSimulationSteps.Value) &&
+               (maxSimulatedSeconds is null || totalSimulated < maxSimulatedSeconds.Value))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var step = ExecuteSingleFrame(frameDeltaSeconds, explicitMovement: null, pauseSimulation);
+            framesExecuted++;
+            totalFixedSteps += step.FixedStepsExecuted;
+            totalRequested += step.RequestedSeconds;
+            totalSimulated += step.SimulatedSeconds;
+            totalDiscarded += step.DiscardedSeconds;
+
+            lastValue = selector(_game);
+            if (predicate(lastValue))
+            {
+                var reached = new SimulationAdvanceResult(
+                    FramesExecuted: framesExecuted,
+                    FixedStepsExecuted: totalFixedSteps,
+                    FrameIndex: _window.Host.FrameIndex,
+                    SimulationStep: clock.SimulationTick,
+                    RequestedSeconds: totalRequested,
+                    SimulatedSeconds: totalSimulated,
+                    DiscardedSeconds: totalDiscarded,
+                    AccumulatedSeconds: clock.AccumulatedSeconds,
+                    IsSimulationPaused: pauseSimulation || clock.IsPaused);
+                onCompleted?.Invoke(CreateObservation(reached));
+                return reached;
+            }
+
+            lastProgress = progress.Selector(_game);
+            if (!double.IsFinite(lastProgress))
+            {
+                throw RecordAndCreateProgressFailure(
+                    conditionName,
+                    lastValue,
+                    frameDeltaSeconds,
+                    maxFrames,
+                    maxSimulationSteps,
+                    maxSimulatedSeconds,
+                    progress,
+                    resolvedEntityId,
+                    SimulationWaitFailureKind.InvalidProgress,
+                    framesExecuted,
+                    totalFixedSteps,
+                    totalSimulated,
+                    initialProgress,
+                    bestProgress,
+                    lastProgress,
+                    stalledFrames,
+                    stalledSteps,
+                    stalledSimulatedSeconds);
+            }
+
+            if (progress.HasImproved(bestProgress, lastProgress))
+            {
+                bestProgress = lastProgress;
+                stalledFrames = 0;
+                stalledSteps = 0;
+                stalledSimulatedSeconds = 0.0;
+            }
+            else
+            {
+                stalledFrames++;
+                stalledSteps += step.FixedStepsExecuted;
+                stalledSimulatedSeconds += step.SimulatedSeconds;
+
+                if (progress.IsStalled(stalledFrames, stalledSteps, stalledSimulatedSeconds))
+                {
+                    throw RecordAndCreateProgressFailure(
+                        conditionName,
+                        lastValue,
+                        frameDeltaSeconds,
+                        maxFrames,
+                        maxSimulationSteps,
+                        maxSimulatedSeconds,
+                        progress,
+                        resolvedEntityId,
+                        SimulationWaitFailureKind.NoProgress,
+                        framesExecuted,
+                        totalFixedSteps,
+                        totalSimulated,
+                        initialProgress,
+                        bestProgress,
+                        lastProgress,
+                        stalledFrames,
+                        stalledSteps,
+                        stalledSimulatedSeconds);
+                }
+            }
+        }
+
+        throw RecordAndCreateProgressFailure(
+            conditionName,
+            lastValue,
+            frameDeltaSeconds,
+            maxFrames,
+            maxSimulationSteps,
+            maxSimulatedSeconds,
+            progress,
+            resolvedEntityId,
+            SimulationWaitFailureKind.Timeout,
+            framesExecuted,
+            totalFixedSteps,
+            totalSimulated,
+            initialProgress,
+            bestProgress,
+            lastProgress,
+            stalledFrames,
+            stalledSteps,
+            stalledSimulatedSeconds);
+    }
+
+    private SimulationExpectationException RecordAndCreateProgressFailure<TValue>(
+        string conditionName,
+        TValue lastValue,
+        double frameDeltaSeconds,
+        int maxFrames,
+        int? maxSimulationSteps,
+        double? maxSimulatedSeconds,
+        SimulationProgressRule<TGame> progress,
+        string? entityId,
+        SimulationWaitFailureKind failureKind,
+        int framesExecuted,
+        int totalFixedSteps,
+        double totalSimulated,
+        double initialProgress,
+        double bestProgress,
+        double lastProgress,
+        int stalledFrames,
+        int stalledSteps,
+        double stalledSimulatedSeconds)
+    {
+        var formattedValue = FormatObservedValue(lastValue);
+        var frameIndex = _window.Host.FrameIndex;
+        var simulationStep = _window.Host.Clock.SimulationTick;
+        var metricName = progress.EffectiveMetricName;
+        var directionText = progress.Direction == SimulationProgressDirection.Decreasing ? "decreasing" : "increasing";
+
+        var code = failureKind switch
+        {
+            SimulationWaitFailureKind.NoProgress => "wait_no_progress",
+            SimulationWaitFailureKind.InvalidProgress => "wait_invalid_progress",
+            _ => "wait_condition_timeout"
+        };
+
+        var failureKindText = failureKind switch
+        {
+            SimulationWaitFailureKind.NoProgress => "no_progress",
+            SimulationWaitFailureKind.InvalidProgress => "invalid_progress",
+            _ => "timeout"
+        };
+
+        var message = failureKind switch
+        {
+            SimulationWaitFailureKind.NoProgress => string.Create(
+                CultureInfo.InvariantCulture,
+                $"Condition '{conditionName}' stalled without sufficient progress on '{metricName}' ({directionText}, minDelta={progress.MinDelta:G}). Initial={initialProgress:G}, best={bestProgress:G}, last={lastProgress:G}; stalledFrames={stalledFrames}; stalledSteps={stalledSteps}; stalledSimulatedSeconds={stalledSimulatedSeconds:G}; lastValue={formattedValue}; frameIndex={frameIndex}; simulationStep={simulationStep}."),
+            SimulationWaitFailureKind.InvalidProgress => string.Create(
+                CultureInfo.InvariantCulture,
+                $"Condition '{conditionName}' observed a non-finite progress value ({lastProgress:G}) on '{metricName}'. Last value={formattedValue}; frameIndex={frameIndex}; simulationStep={simulationStep}."),
+            _ => string.Create(
+                CultureInfo.InvariantCulture,
+                $"Condition '{conditionName}' was not satisfied within budget (maxFrames={maxFrames}{(maxSimulationSteps is { } ms ? $", maxSimulationSteps={ms}" : string.Empty)}{(maxSimulatedSeconds is { } mt ? $", maxSimulatedSeconds={mt.ToString("G", CultureInfo.InvariantCulture)}" : string.Empty)}). Metric '{metricName}' initial={initialProgress:G}, best={bestProgress:G}, last={lastProgress:G}; lastValue={formattedValue}; framesExecuted={framesExecuted}; fixedStepsExecuted={totalFixedSteps}; frameIndex={frameIndex}; simulationStep={simulationStep}.")
+        };
+
+        var details = new Dictionary<string, SimulationDetailValue>(StringComparer.Ordinal)
+        {
+            ["condition"] = SimulationDetailValue.FromString(conditionName),
+            ["direction"] = SimulationDetailValue.FromString(directionText),
+            ["failureKind"] = SimulationDetailValue.FromString(failureKindText),
+            ["fixedStepsExecuted"] = SimulationDetailValue.FromInt64(totalFixedSteps),
+            ["frameDeltaSeconds"] = SimulationDetailValue.FromDouble(frameDeltaSeconds),
+            ["frameIndex"] = SimulationDetailValue.FromUInt64(frameIndex),
+            ["framesExecuted"] = SimulationDetailValue.FromInt64(framesExecuted),
+            ["lastValue"] = ToDetailValue(lastValue),
+            ["maxFrames"] = SimulationDetailValue.FromInt64(maxFrames),
+            ["metric"] = SimulationDetailValue.FromString(metricName),
+            ["minDelta"] = SimulationDetailValue.FromDouble(progress.MinDelta),
+            ["simulatedSeconds"] = SimulationDetailValue.FromDouble(totalSimulated),
+            ["simulationStep"] = SimulationDetailValue.FromUInt64(simulationStep),
+            ["stalledFrames"] = SimulationDetailValue.FromInt64(stalledFrames),
+            ["stalledSimulatedSeconds"] = SimulationDetailValue.FromDouble(stalledSimulatedSeconds),
+            ["stalledSteps"] = SimulationDetailValue.FromInt64(stalledSteps)
+        };
+
+        if (double.IsFinite(initialProgress))
+            details["initialProgress"] = SimulationDetailValue.FromDouble(initialProgress);
+        else
+            details["initialProgress"] = SimulationDetailValue.FromString(initialProgress.ToString("G", CultureInfo.InvariantCulture));
+
+        if (double.IsFinite(bestProgress))
+            details["bestProgress"] = SimulationDetailValue.FromDouble(bestProgress);
+        else
+            details["bestProgress"] = SimulationDetailValue.FromString(bestProgress.ToString("G", CultureInfo.InvariantCulture));
+
+        if (double.IsFinite(lastProgress))
+            details["lastProgress"] = SimulationDetailValue.FromDouble(lastProgress);
+        else
+            details["lastProgress"] = SimulationDetailValue.FromString(lastProgress.ToString("G", CultureInfo.InvariantCulture));
+
+        if (maxSimulationSteps is { } maxStepValue)
+            details["maxSimulationSteps"] = SimulationDetailValue.FromInt64(maxStepValue);
+        if (maxSimulatedSeconds is { } simLimitValue)
+            details["maxSimulatedSeconds"] = SimulationDetailValue.FromDouble(simLimitValue);
+        if (progress.MaxStallSteps is { } stallStepsLimit)
+            details["maxStallSteps"] = SimulationDetailValue.FromInt64(stallStepsLimit);
+        if (progress.MaxStallSimulatedSeconds is { } stallSecondsLimit)
+            details["maxStallSimulatedSeconds"] = SimulationDetailValue.FromDouble(stallSecondsLimit);
+        if (progress.MaxStallFrames is { } stallFramesLimit)
+            details["maxStallFrames"] = SimulationDetailValue.FromInt64(stallFramesLimit);
+
+        var issue = new SimulationIssue(
+            Code: code,
+            Severity: SimulationIssueSeverity.Error,
+            Message: message,
+            EntityId: entityId,
+            Details: details);
+
+        RecordFailure(issue, SimulationReportStatus.Failed);
+        return new SimulationExpectationException(
+            conditionName,
+            formattedValue,
+            frameDeltaSeconds,
+            frameIndex,
+            simulationStep,
+            maxFrames,
+            maxSimulatedSeconds,
+            issue,
+            message,
+            failureKind);
+    }
+
+    /// <summary>
     /// Runs an observation and assertion block using the test runner's existing assertions while capturing
     /// the first divergent expectation for <c>simulation.json</c>.
     /// </summary>

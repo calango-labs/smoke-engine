@@ -28,7 +28,7 @@ public readonly record struct GameTestObservation<TGame>(
     SimulationAdvanceResult Advance)
     where TGame : Game;
 
-/// <summary>Thrown when a bounded wait condition expires before becoming satisfied.</summary>
+/// <summary>Thrown when a bounded wait condition expires, stalls without progress, or observes invalid progress.</summary>
 public sealed class SimulationExpectationException : Exception
 {
     public SimulationExpectationException(
@@ -41,6 +41,31 @@ public sealed class SimulationExpectationException : Exception
         double? maxSimulatedSeconds,
         SimulationIssue issue,
         string message)
+        : this(
+            condition,
+            lastObservedValue,
+            frameDeltaSeconds,
+            frameIndex,
+            simulationStep,
+            maxFrames,
+            maxSimulatedSeconds,
+            issue,
+            message,
+            SimulationWaitFailureKind.Timeout)
+    {
+    }
+
+    public SimulationExpectationException(
+        string condition,
+        string? lastObservedValue,
+        double frameDeltaSeconds,
+        ulong frameIndex,
+        ulong simulationStep,
+        int maxFrames,
+        double? maxSimulatedSeconds,
+        SimulationIssue issue,
+        string message,
+        SimulationWaitFailureKind failureKind)
         : base(message)
     {
         Condition = condition;
@@ -51,6 +76,7 @@ public sealed class SimulationExpectationException : Exception
         MaxFrames = maxFrames;
         MaxSimulatedSeconds = maxSimulatedSeconds;
         Issue = issue;
+        FailureKind = failureKind;
     }
 
     public string Condition { get; }
@@ -61,4 +87,5 @@ public sealed class SimulationExpectationException : Exception
     public int MaxFrames { get; }
     public double? MaxSimulatedSeconds { get; }
     public SimulationIssue Issue { get; }
+    public SimulationWaitFailureKind FailureKind { get; }
 }
