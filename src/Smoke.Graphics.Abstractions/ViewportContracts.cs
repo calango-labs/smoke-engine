@@ -659,6 +659,7 @@ public interface ISceneRenderQueue
     void SetMesh(MeshData mesh, ReadOnlyMemory<RgbaTextureImage> images = default, ReadOnlyMemory<MeshTexture> textures = default);
     void SetOccluders(ReadOnlySpan<OccluderBox> occluders) { }
     void SetReflectionProbes(ReadOnlySpan<ReflectionProbe> probes) { }
+    void SetLightProbeVolume(LightProbeVolume? volume) { }
     void SetMeshInstances(ReadOnlySpan<ViewportMeshInstance> instances, Vector3 boundsMin, Vector3 boundsMax);
     void SetMeshInstance(int index, ViewportMeshInstance instance);
     void SetFollowCamera(Vector3 target, float yaw, float pitch, float distance);
