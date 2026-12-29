@@ -49,6 +49,7 @@
     <EmbeddedResource Include="Shaders\bloom_upsample.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.bloom_upsample.comp.spv" />
     <EmbeddedResource Include="Shaders\taa.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.taa.comp.spv" />
     <EmbeddedResource Include="Shaders\motion_blur.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.motion_blur.comp.spv" />
+    <EmbeddedResource Include="Shaders\dof.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.dof.comp.spv" />
     <EmbeddedResource Include="Shaders\hiz_downsample.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.hiz_downsample.comp.spv" />
     <EmbeddedResource Include="Shaders\gpu_cull.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.gpu_cull.comp.spv" />
     <EmbeddedResource Include="Shaders\exposure_histogram.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.exposure_histogram.comp.spv" />
