@@ -657,6 +657,9 @@ public sealed class EntityMaterializerTests
                     var crossThreadEx = Assert.Throws<AggregateException>(() =>
                         Task.Run(() => materializer.Update(), testToken).Wait(testToken));
                     Assert.IsType<InvalidOperationException>(crossThreadEx.InnerException);
+                    var disposalError = Assert.Throws<AggregateException>(() =>
+                        Task.Run(async () => await materializer.DisposeAsync(), testToken).Wait(testToken));
+                    Assert.IsType<InvalidOperationException>(disposalError.InnerException);
 
                     Assert.Equal(EntityMaterializationRequestStatus.Queued, materializer.RequestMaterialize(id));
                     materializer.Update();

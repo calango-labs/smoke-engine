@@ -438,6 +438,7 @@ public sealed class EntityMaterializer<TRegionKey, TPrepared, TRepresentation> :
     {
         if (_disposed)
             return;
+        AssertOwnerThread();
         _disposed = true;
 
         Exception? firstException = null;
