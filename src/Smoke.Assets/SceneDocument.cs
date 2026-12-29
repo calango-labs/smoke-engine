@@ -1,3 +1,4 @@
+using Smoke.Assets.World;
 using Smoke.Core;
 using Smoke.Graphics.Abstractions;
 using System.Numerics;
@@ -439,4 +440,13 @@ public sealed record SpatialSceneDump(int Version, SpatialEntityDump[] Entities)
 [JsonSerializable(typeof(MsdfAtlasHeaderJson))]
 [JsonSerializable(typeof(MsdfGlyphJson))]
 [JsonSerializable(typeof(MsdfBoundsJson))]
+[JsonSerializable(typeof(CookedWorldIndex))]
+[JsonSerializable(typeof(CookedWorldRegionEntry))]
+[JsonSerializable(typeof(CookedSharedAssetEntry))]
+[JsonSerializable(typeof(CookedWorldMarkerSummary))]
+[JsonSerializable(typeof(CookedWorldRegion))]
+[JsonSerializable(typeof(CookedRegionEntity))]
+[JsonSerializable(typeof(CookedColliderBox))]
+[JsonSerializable(typeof(CookedExtraProperty))]
+[JsonSerializable(typeof(SceneQuaternion))]
 internal sealed partial class AssetJsonContext : JsonSerializerContext;
