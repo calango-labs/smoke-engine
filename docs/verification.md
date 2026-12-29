@@ -133,6 +133,22 @@ The patrol summary orders CPU regions by median of per-run means. Compare the sa
 
 Games and tools can reference `Smoke.Diagnostics` directly. Record CPU regions with PerformanceRegionRecorder, correlate GPU timestamps with GpuTimingCorrelator, and use PerformanceReportSerializer and PerformanceComparator for native reports. Consumers own any conversion to or from other formats.
 
+## GLB world authoring, streaming, and optimization
+
+Multi-region worlds authored in GLB can be generated, edited by `semanticId`, inspected, validated, cooked incrementally, diffed semantically, analyzed, optimized under quality gates, and simulated headlessly from cooked outputs using [Smoke.WorldTool](../tools/Smoke.WorldTool) (pure C#, Native AOT-compatible; also accepts GLB files authored in external tools such as Blender).
+
+```powershell
+dotnet run --project tools/Smoke.WorldTool -c Release -- generate --out "$run/v1-src" --seed 1337
+dotnet run --project tools/Smoke.WorldTool -c Release -- validate "$run/v1-src/world_index.glb" --require-ids
+dotnet run --project tools/Smoke.WorldTool -c Release -- cook "$run/v1-src/world_index.glb" --out "$run/v1-cooked" --require-ids
+dotnet run --project tools/Smoke.WorldTool -c Release -- simulate "$run/v1-cooked/world.smworld.json" --seed 1337 --max-resident 2 --block-gate
+dotnet run --project tools/Smoke.WorldTool -c Release -- edit --input "$run/v1-src/rampway.glb" --output "$run/v2-src/rampway.glb" --ops "$run/ops.json"
+dotnet run --project tools/Smoke.WorldTool -c Release -- optimize "$run/v1-cooked/world.smworld.json" --out "$run/v1-opt" --ratio 0.5 --max-error 0.05 --max-bounds-drift 0.05 --max-loss 0.75
+```
+
+`CookedWorldIndex` and `CookedWorldRegion` live in `Smoke.Assets` without glTF importer dependencies. `WorldRegionStreamer<TPayload>` and `SharedAssetLeasePool<TKey, TResource>` in `Smoke.GameFramework` are opt-in and add no state or per-frame work to games that do not instantiate them.
+
+
 
 ## Windows x64 Native AOT
 

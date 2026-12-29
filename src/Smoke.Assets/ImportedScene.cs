@@ -4,11 +4,118 @@ using System.Numerics;
 
 namespace Smoke.Assets;
 
+/// <summary>Value kind for a bounded, AOT-safe glTF <c>extras</c> property.</summary>
+public enum ImportedExtraValueKind : byte
+{
+    Null = 0,
+    Boolean = 1,
+    Number = 2,
+    String = 3,
+    Vector3 = 4
+}
+
+/// <summary>A bounded, immutable metadata entry extracted from glTF <c>extras</c> without retaining <c>JsonElement</c>.</summary>
+public readonly record struct ImportedExtraProperty(
+    string Key,
+    ImportedExtraValueKind Kind,
+    string? StringValue = null,
+    double NumberValue = 0,
+    bool BooleanValue = false,
+    Vector3 Vector3Value = default)
+{
+    public static ImportedExtraProperty FromString(string key, string value) =>
+        new(key, ImportedExtraValueKind.String, StringValue: value);
+
+    public static ImportedExtraProperty FromNumber(string key, double value) =>
+        new(key, ImportedExtraValueKind.Number, NumberValue: value);
+
+    public static ImportedExtraProperty FromBoolean(string key, bool value) =>
+        new(key, ImportedExtraValueKind.Boolean, BooleanValue: value);
+
+    public static ImportedExtraProperty FromVector3(string key, Vector3 value) =>
+        new(key, ImportedExtraValueKind.Vector3, Vector3Value: value);
+}
+
 /// <summary>An imported node. Indices refer to the owning scene's node, mesh and skin collections.</summary>
 public readonly record struct ImportedSceneNode(string Name, int? ParentIndex, int? MeshIndex, Matrix4x4 LocalTransform)
 {
     /// <summary>The skin that deforms this node's mesh, if any.</summary>
     public int? SkinIndex { get; init; }
+
+    /// <summary>Original node index in the source glTF document, or -1 when synthesized.</summary>
+    public int SourceNodeIndex { get; init; } = -1;
+
+    /// <summary>Bounded typed metadata extracted from the glTF node <c>extras</c> object.</summary>
+    public ReadOnlyMemory<ImportedExtraProperty> Extras { get; init; }
+
+    /// <summary>Finds a string property in <see cref="Extras"/> by exact key.</summary>
+    public bool TryGetExtraString(string key, out string value)
+    {
+        var span = Extras.Span;
+        for (var i = 0; i < span.Length; i++)
+        {
+            if (span[i].Kind == ImportedExtraValueKind.String &&
+                string.Equals(span[i].Key, key, StringComparison.Ordinal) &&
+                span[i].StringValue is { } text)
+            {
+                value = text;
+                return true;
+            }
+        }
+        value = string.Empty;
+        return false;
+    }
+
+    /// <summary>Finds a boolean property in <see cref="Extras"/> by exact key.</summary>
+    public bool TryGetExtraBoolean(string key, out bool value)
+    {
+        var span = Extras.Span;
+        for (var i = 0; i < span.Length; i++)
+        {
+            if (span[i].Kind == ImportedExtraValueKind.Boolean &&
+                string.Equals(span[i].Key, key, StringComparison.Ordinal))
+            {
+                value = span[i].BooleanValue;
+                return true;
+            }
+        }
+        value = false;
+        return false;
+    }
+
+    /// <summary>Finds a numeric property in <see cref="Extras"/> by exact key.</summary>
+    public bool TryGetExtraNumber(string key, out double value)
+    {
+        var span = Extras.Span;
+        for (var i = 0; i < span.Length; i++)
+        {
+            if (span[i].Kind == ImportedExtraValueKind.Number &&
+                string.Equals(span[i].Key, key, StringComparison.Ordinal))
+            {
+                value = span[i].NumberValue;
+                return true;
+            }
+        }
+        value = 0;
+        return false;
+    }
+
+    /// <summary>Finds a Vector3 property in <see cref="Extras"/> by exact key.</summary>
+    public bool TryGetExtraVector3(string key, out Vector3 value)
+    {
+        var span = Extras.Span;
+        for (var i = 0; i < span.Length; i++)
+        {
+            if (span[i].Kind == ImportedExtraValueKind.Vector3 &&
+                string.Equals(span[i].Key, key, StringComparison.Ordinal))
+            {
+                value = span[i].Vector3Value;
+                return true;
+            }
+        }
+        value = default;
+        return false;
+    }
 }
 
 public enum ImportedImageFormat { Png, Jpeg }

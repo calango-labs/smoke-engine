@@ -37,9 +37,20 @@ public static partial class GlbMeshImporter
         return File.ReadAllBytes(path);
     }
 
-    public static ImportedScene LoadScene(ReadOnlyMemory<byte> file, string name = "GLB mesh")
+    public static ImportedScene LoadScene(ReadOnlyMemory<byte> file, string name = "GLB mesh") =>
+        LoadSceneCore(file, name, requestedSceneIndex: null, allowEmptyMeshes: false);
+
+    /// <summary>Imports a GLB scene, optionally allowing scenes with only empty marker nodes (e.g. world index GLBs).</summary>
+    public static ImportedScene LoadScene(ReadOnlyMemory<byte> file, string name, bool allowEmptyMeshes) =>
+        LoadSceneCore(file, name, requestedSceneIndex: null, allowEmptyMeshes);
+
+    internal static ImportedScene LoadSceneCore(
+        ReadOnlyMemory<byte> file,
+        string name,
+        int? requestedSceneIndex,
+        bool allowEmptyMeshes)
     {
-        var (jsonChunk, binaryChunk) = ReadChunks(file);
+        var (jsonChunk, binaryChunk) = ReadChunks(file, allowMissingBinaryChunk: allowEmptyMeshes);
         using var document = JsonDocument.Parse(jsonChunk);
         var root = document.RootElement;
         if (root.TryGetProperty("extensionsRequired", out _))
@@ -52,17 +63,25 @@ public static partial class GlbMeshImporter
                     throw new NotSupportedException($"Required glTF extension '{extension}' is unsupported in the preview.");
             }
         }
-        var buffer = ReadEmbeddedBuffer(root, binaryChunk);
 
-        var meshes = ToElementArray(RequiredArray(root, "meshes"));
-        if (meshes.Length == 0)
+        var meshes = root.TryGetProperty("meshes", out var meshesElement) && meshesElement.ValueKind == JsonValueKind.Array
+            ? ToElementArray(meshesElement)
+            : [];
+        if (meshes.Length == 0 && !allowEmptyMeshes)
             throw new InvalidDataException("The GLB contains no meshes.");
+
         var sourceMeshIndices = new List<int>();
         var sourceNodeIndices = new Dictionary<int, int>();
-        var nodes = ReadSceneNodes(root, meshes, sourceMeshIndices, sourceNodeIndices, name, out var sceneName);
-        if (sourceMeshIndices.Count == 0)
+        var nodes = ReadSceneNodes(root, meshes, sourceMeshIndices, sourceNodeIndices, name, requestedSceneIndex, allowEmptyMeshes, out var sceneName);
+        if (sourceMeshIndices.Count == 0 && !allowEmptyMeshes)
             throw new InvalidDataException("The selected glTF scene contains no mesh instances.");
 
+        if (sourceMeshIndices.Count == 0)
+        {
+            return new ImportedScene(sceneName, nodes.ToArray(), [], [MeshMaterial.PreviewDefault], [], [], [], []);
+        }
+
+        var buffer = ReadEmbeddedBuffer(root, binaryChunk);
         var views = ToElementArray(RequiredArray(root, "bufferViews"));
         var accessors = ToElementArray(RequiredArray(root, "accessors"));
         var textureReader = new TextureReader(root, views, buffer);
@@ -136,7 +155,9 @@ public static partial class GlbMeshImporter
         return null;
     }
 
-    private static (ReadOnlyMemory<byte> Json, ReadOnlyMemory<byte> Binary) ReadChunks(ReadOnlyMemory<byte> file)
+    private static (ReadOnlyMemory<byte> Json, ReadOnlyMemory<byte> Binary) ReadChunks(
+        ReadOnlyMemory<byte> file,
+        bool allowMissingBinaryChunk = false)
     {
         if (file.Length is < 20 or > MaximumFileBytes)
             throw new InvalidDataException($"GLB file size must be between 20 bytes and {MaximumFileBytes} bytes.");
@@ -179,7 +200,7 @@ public static partial class GlbMeshImporter
             offset += checked((int)chunkLength);
             chunkNumber++;
         }
-        if (jsonChunk.IsEmpty || binaryChunk.IsEmpty)
+        if (jsonChunk.IsEmpty || (!allowMissingBinaryChunk && binaryChunk.IsEmpty))
             throw new InvalidDataException("The GLB must contain a JSON chunk and an embedded binary chunk.");
 
         return (jsonChunk, binaryChunk);
@@ -761,12 +782,15 @@ public static partial class GlbMeshImporter
     }
 
     private static List<ImportedSceneNode> ReadSceneNodes(JsonElement root, JsonElement[] meshes,
-        List<int> sourceMeshIndices, Dictionary<int, int> sourceNodeIndices, string name, out string sceneName)
+        List<int> sourceMeshIndices, Dictionary<int, int> sourceNodeIndices, string name,
+        int? requestedSceneIndex, bool allowEmptyMeshes, out string sceneName)
     {
         var sceneNodes = new List<ImportedSceneNode>();
         sceneName = name;
         if (!root.TryGetProperty("scenes", out var scenes))
         {
+            if (meshes.Length == 0 && allowEmptyMeshes)
+                return sceneNodes;
             // Preserve the first-mesh fallback for GLBs without a scene.
             sourceMeshIndices.Add(0);
             sceneNodes.Add(new ImportedSceneNode(ReadName(meshes[0], name), null, 0, Matrix4x4.Identity));
@@ -778,15 +802,24 @@ public static partial class GlbMeshImporter
             throw new InvalidDataException("The GLB scenes reference nodes, but the nodes array is missing or invalid.");
         var nodes = ToElementArray(nodesElement);
 
-        var sceneIndex = OptionalInt32(root, "scene", 0);
+        var sceneIndex = requestedSceneIndex ?? OptionalInt32(root, "scene", 0);
         if ((uint)sceneIndex >= (uint)scenes.GetArrayLength())
             throw new InvalidDataException("The default scene index is out of range.");
         var scene = scenes[sceneIndex];
         sceneName = ReadName(scene, name);
         var visited = new HashSet<int>();
         var meshIndices = new Dictionary<int, int>();
-        foreach (var rootNode in RequiredArray(scene, "nodes").EnumerateArray())
-            VisitNode(ReadInt32(rootNode, "scene.nodes"), null, 1);
+        if (scene.TryGetProperty("nodes", out var sceneRootNodes))
+        {
+            if (sceneRootNodes.ValueKind != JsonValueKind.Array)
+                throw new InvalidDataException("The GLB property 'scene.nodes' must be an array.");
+            foreach (var rootNode in sceneRootNodes.EnumerateArray())
+                VisitNode(ReadInt32(rootNode, "scene.nodes"), null, 1);
+        }
+        else if (!allowEmptyMeshes)
+        {
+            throw new InvalidDataException("The GLB is missing the 'nodes' array.");
+        }
         return sceneNodes;
 
         void VisitNode(int nodeIndex, int? parentIndex, int depth)
@@ -826,12 +859,76 @@ public static partial class GlbMeshImporter
 
             var currentIndex = sceneNodes.Count;
             sourceNodeIndices.Add(nodeIndex, currentIndex);
+            var extras = ReadBoundedExtras(node);
             // The source skin index is replaced by the imported skin index once skins are read.
             sceneNodes.Add(new ImportedSceneNode(ReadName(node, $"Node {nodeIndex}"), parentIndex, meshIndex, ReadNodeTransform(node))
-            { SkinIndex = sourceSkin });
+            {
+                SkinIndex = sourceSkin,
+                SourceNodeIndex = nodeIndex,
+                Extras = extras
+            });
             if (node.TryGetProperty("children", out _))
                 foreach (var child in RequiredArray(node, "children").EnumerateArray())
-                    VisitNode(child.GetInt32(), currentIndex, depth + 1);
+                    VisitNode(ReadInt32(child, "children"), currentIndex, depth + 1);
+        }
+    }
+
+    internal const int MaximumExtrasProperties = 64;
+    internal const int MaximumExtrasStringLength = 512;
+    internal const int MaximumExtrasDepth = 2;
+
+    internal static ImportedExtraProperty[] ReadBoundedExtras(JsonElement element)
+    {
+        if (!element.TryGetProperty("extras", out var extras) || extras.ValueKind != JsonValueKind.Object)
+            return [];
+
+        var list = new List<ImportedExtraProperty>();
+        CollectExtras(extras, prefix: null, depth: 0, list);
+        if (list.Count > 1)
+            list.Sort(static (a, b) => string.CompareOrdinal(a.Key, b.Key));
+        return list.Count == 0 ? [] : [.. list];
+    }
+
+    private static void CollectExtras(JsonElement obj, string? prefix, int depth, List<ImportedExtraProperty> target)
+    {
+        foreach (var property in obj.EnumerateObject())
+        {
+            if (target.Count >= MaximumExtrasProperties)
+                break;
+            if (string.IsNullOrWhiteSpace(property.Name) || property.Name.Length > 128)
+                continue;
+            var key = prefix is null ? property.Name : $"{prefix}.{property.Name}";
+            var value = property.Value;
+            switch (value.ValueKind)
+            {
+                case JsonValueKind.String:
+                    if (value.GetString() is { } text && text.Length <= MaximumExtrasStringLength)
+                        target.Add(ImportedExtraProperty.FromString(key, text));
+                    break;
+                case JsonValueKind.Number:
+                    if (value.TryGetDouble(out var number) && double.IsFinite(number))
+                        target.Add(ImportedExtraProperty.FromNumber(key, number));
+                    break;
+                case JsonValueKind.True:
+                    target.Add(ImportedExtraProperty.FromBoolean(key, true));
+                    break;
+                case JsonValueKind.False:
+                    target.Add(ImportedExtraProperty.FromBoolean(key, false));
+                    break;
+                case JsonValueKind.Array:
+                    if (value.GetArrayLength() == 3 &&
+                        value[0].ValueKind == JsonValueKind.Number && value[0].TryGetSingle(out var vx) && float.IsFinite(vx) &&
+                        value[1].ValueKind == JsonValueKind.Number && value[1].TryGetSingle(out var vy) && float.IsFinite(vy) &&
+                        value[2].ValueKind == JsonValueKind.Number && value[2].TryGetSingle(out var vz) && float.IsFinite(vz))
+                    {
+                        target.Add(ImportedExtraProperty.FromVector3(key, new Vector3(vx, vy, vz)));
+                    }
+                    break;
+                case JsonValueKind.Object:
+                    if (depth + 1 < MaximumExtrasDepth)
+                        CollectExtras(value, key, depth + 1, target);
+                    break;
+            }
         }
     }
 
