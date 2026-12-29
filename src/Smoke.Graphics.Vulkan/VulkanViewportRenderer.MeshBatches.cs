@@ -64,6 +64,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         _pendingMesh = null;
         _meshInstances = null;
         _meshMaterials = default;
+        _primaryHasSoftParticles = false;
         _meshPrimitives = default;
         _meshBounds = default;
         _followCamera = null;
@@ -113,7 +114,7 @@ public sealed unsafe partial class VulkanViewportRenderer
                     throw;
                 }
             }
-            _meshBatches.Add(handle, batch);
+            AddResidentBatch(handle, batch);
         }
         if (HasShadowCaster(instances))
             _shadowCascadeCache.InvalidateAll();
@@ -162,7 +163,7 @@ public sealed unsafe partial class VulkanViewportRenderer
                     throw;
                 }
             }
-            _meshBatches.Add(handle, batch);
+            AddResidentBatch(handle, batch);
         }
         if (HasShadowCaster(instances))
             _shadowCascadeCache.InvalidateAll();
@@ -289,7 +290,11 @@ public sealed unsafe partial class VulkanViewportRenderer
         RetireGeometry(batch.DistantShadowGeometry);
         if (hadShadowCaster)
             _shadowCascadeCache.InvalidateAll();
-        return _meshBatches.Remove(batchHandle) || _deferredMeshBatches.Remove(batchHandle);
+        if (!_meshBatches.Remove(batchHandle))
+            return _deferredMeshBatches.Remove(batchHandle);
+        if (batch.HasSoftParticleMaterial)
+            _softParticleBatchCount--;
+        return true;
     }
 
     private static bool HasShadowCaster(ReadOnlySpan<ViewportMeshInstance> instances)
@@ -448,6 +453,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             Primitives = mesh.Primitives;
             Materials = mesh.Materials;
             HasBlendMaterial = HasBlend(mesh.Materials.Span);
+            HasSoftParticleMaterial = HasSoftParticle(mesh.Materials.Span);
             _instances = instances;
             _count = instances.Length;
             _transformedBounds = PrepareBatchBounds(in bounds, instances);
@@ -474,6 +480,8 @@ public sealed unsafe partial class VulkanViewportRenderer
         public readonly ReadOnlyMemory<MeshMaterial> Materials;
         /// <summary>Whether any material is alpha-blended (drawn again in the blend pass); fixed for the mesh.</summary>
         public readonly bool HasBlendMaterial;
+        /// <summary>Whether any blended material uses depth-buffer soft particle fading; fixed for the mesh.</summary>
+        public readonly bool HasSoftParticleMaterial;
         public BatchSimdBounds? SimdBounds;
         public int[] Selection;
         public float[] SortDistances;
@@ -552,6 +560,18 @@ public sealed unsafe partial class VulkanViewportRenderer
             foreach (ref readonly var material in materials)
             {
                 if (material.UsesTranslucentPass)
+                    return true;
+            }
+            return false;
+        }
+
+        public static bool HasSoftParticle(ReadOnlySpan<MeshMaterial> materials)
+        {
+            foreach (ref readonly var material in materials)
+            {
+                if (material.AlphaMode == MaterialAlphaMode.Blend &&
+                    float.IsFinite(material.SoftParticleDistance) &&
+                    material.SoftParticleDistance > 0f)
                     return true;
             }
             return false;

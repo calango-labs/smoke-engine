@@ -140,6 +140,12 @@ public readonly record struct MeshMaterial(string Name, float Red, float Green, 
     public bool SoftVolume { get; init; }
 
     /// <summary>
+    /// World-space depth fade distance in metres for soft particles (<see cref="MaterialAlphaMode.Blend"/>).
+    /// Values greater than zero smoothly fade particle alpha near opaque scene geometry to avoid hard intersections.
+    /// </summary>
+    public float SoftParticleDistance { get; init; }
+
+    /// <summary>
     /// Foliage cards (grass, leaves): both faces keep the authored vertex normal instead of flipping it on back faces,
     /// so double-sided cards with upward normals are lit like the ground they grow from.
     /// </summary>

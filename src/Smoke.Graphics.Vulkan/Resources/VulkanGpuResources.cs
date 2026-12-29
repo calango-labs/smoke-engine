@@ -43,12 +43,18 @@ internal readonly record struct GpuInstance(Vector3 Position, Quaternion Orienta
         var depth = dent.ClampedDepth;
         if (depth > 0f && dent.Inward.LengthSquared() > 1e-6f)
         {
-            var inward = Vector3.Normalize(dent.Inward);
-            xy = PackCoordinate(dent.Center.X) | (PackCoordinate(dent.Center.Y) << 16);
-            zRadius = PackCoordinate(dent.Center.Z) | (PackCoordinate(dent.Radius) << 16);
-            inwardDepth = PackDirection(inward.X) | (PackDirection(inward.Y) << 8) | (PackDirection(inward.Z) << 16) |
-                ((uint)MathF.Round(depth / MeshDent.MaximumDepth * 255f) << 24);
+            var strength = (uint)MathF.Round(depth / MeshDent.MaximumDepth * 255f);
+            if (strength > 0u)
+            {
+                var inward = Vector3.Normalize(dent.Inward);
+                xy = PackCoordinate(dent.Center.X) | (PackCoordinate(dent.Center.Y) << 16);
+                zRadius = PackCoordinate(dent.Center.Z) | (PackCoordinate(dent.Radius) << 16);
+                inwardDepth = PackDirection(inward.X) | (PackDirection(inward.Y) << 8) | (PackDirection(inward.Z) << 16) |
+                    (strength << 24);
+            }
         }
+        if (inwardDepth == 0u && pose.FlipbookFrame != 0u)
+            xy = pose.FlipbookFrame;
         var surfaceDust = (pose.SurfaceDust & 0x00FFFFFFu) | ((uint)pose.DeformationLatticeSlot << 24);
         return new(pose.Position, pose.Orientation, pose.Scale, new Vector4(pose.Tint, opacity),
             xy, zRadius, inwardDepth, surfaceDust, pose.SurfaceStains);

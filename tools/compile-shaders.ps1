@@ -94,7 +94,10 @@ $shaders = @(
     @("$viewport/msdf_ui.vert", "$viewport/msdf_ui.vert.spv", @()),
     @("$viewport/msdf_ui.frag", "$viewport/msdf_ui.frag.spv", @()),
     @("$viewport/debug_line.vert", "$viewport/debug_line.vert.spv", @()),
-    @("$viewport/debug_line.frag", "$viewport/debug_line.frag.spv", @())
+    @("$viewport/debug_line.frag", "$viewport/debug_line.frag.spv", @()),
+    @("$viewport/gpu_particles.comp", "$viewport/gpu_particles.comp.spv", @()),
+    @("$viewport/gpu_particles.vert", "$viewport/gpu_particles.vert.spv", @()),
+    @("$viewport/gpu_particles.frag", "$viewport/gpu_particles.frag.spv", @())
 )
 
 Push-Location $repoRoot

@@ -40,6 +40,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         _geometry = nextGeometry;
         _meshPrimitives = mesh.Primitives;
         _meshMaterials = mesh.Materials;
+        _primaryHasSoftParticles = MeshBatch.HasSoftParticle(_meshMaterials.Span);
         MeshName = mesh.Name;
         _uploadedMesh = new(mesh.Name, mesh.Vertices.Length, mesh.Indices.Length);
     }

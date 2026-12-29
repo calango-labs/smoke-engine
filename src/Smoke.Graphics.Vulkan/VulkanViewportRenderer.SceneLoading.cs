@@ -100,7 +100,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         foreach (var id in _loadQueue)
         {
             if (_deferredMeshBatches.Remove(id, out var batch))
-                _meshBatches.Add(id, batch);
+                AddResidentBatch(id, batch);
         }
         _loadQueue.Clear();
         _loadIndex = 0;

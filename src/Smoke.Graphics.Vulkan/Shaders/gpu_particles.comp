@@ -1,0 +1,131 @@
+#version 450
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+struct GpuParticle {
+    vec4 posAge;   // xyz = world position (m), w = age (s)
+    vec4 velLife;  // xyz = world velocity (m/s), w = lifetime (s; <= 0 = dead)
+    vec4 meta;     // x = roll (rad), y = scaleMultiplier, z = startFrameOffset, w = unused
+};
+
+layout(std140, set = 0, binding = 0) uniform GpuParticleUniforms {
+    vec4 originRadius;      // xyz = emitter origin (m), w = spawn radius (m)
+    vec4 baseDirSpread;     // xyz = normalized direction, w = spread radians
+    vec4 gravityDrag;       // xyz = gravity (m/s^2), w = drag
+    vec4 speedLife;         // x = minSpeed, y = maxSpeed, z = minLife, w = maxLife
+    vec4 startColorScale;   // rgb = start color, w = start scale
+    vec4 endColorScale;     // rgb = end color, w = end scale
+    vec4 opacitySoftFlags;  // x = startOpacity, y = endOpacity, z = softParticleDistance, w = additive (>0.5)
+    vec4 simParams;         // x = deltaSeconds, y = maxParticles, z = spawnBudget, w = frameSeed
+    vec4 burstOriginScale;  // xyz = burst origin (m), w = burst scaleMultiplier
+    vec4 burstMeta;         // x = burstCount, y = burstSpeedScale, z = flipbookCols, w = flipbookRows
+    vec4 flipbookParams;    // x = frameCount, y = fps, z = flags (bit0=loop, bit1=blend, bit2=randomStart), w = unused
+} params;
+
+layout(std430, set = 0, binding = 1) buffer ParticleStateBuffer {
+    GpuParticle particles[];
+};
+
+layout(std430, set = 0, binding = 2) writeonly buffer AliveIndexBuffer {
+    uint aliveIndices[];
+};
+
+layout(std430, set = 0, binding = 3) buffer IndirectDrawBuffer {
+    uint vertexCount;
+    uint instanceCount;
+    uint firstVertex;
+    uint firstInstance;
+    uint spawnedCount;
+} drawCmd;
+
+uint pcgHash(uint v) {
+    uint state = v * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+float nextRand(inout uint rng) {
+    rng = pcgHash(rng);
+    return float(rng & 0x00FFFFFFu) * (1.0 / 16777216.0);
+}
+
+vec3 sampleCone(vec3 axis, float maxAngle, inout uint rng) {
+    if (maxAngle <= 1e-4)
+        return axis;
+    float cosMax = cos(maxAngle);
+    float cosTheta = mix(cosMax, 1.0, nextRand(rng));
+    float sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
+    float phi = nextRand(rng) * 6.2831853;
+    vec3 refAxis = abs(axis.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    vec3 tangent = normalize(cross(refAxis, axis));
+    vec3 bitangent = cross(axis, tangent);
+    return normalize(tangent * (sinTheta * cos(phi)) + bitangent * (sinTheta * sin(phi)) + axis * cosTheta);
+}
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    uint maxParticles = uint(params.simParams.y + 0.5);
+    if (idx >= maxParticles)
+        return;
+
+    GpuParticle p = particles[idx];
+    float dt = params.simParams.x;
+    bool alive = p.velLife.w > 0.0;
+
+    if (alive && dt > 0.0) {
+        p.posAge.w += dt;
+        if (p.posAge.w >= p.velLife.w) {
+            alive = false;
+            p.velLife.w = 0.0;
+        } else {
+            float damping = exp(-max(params.gravityDrag.w, 0.0) * dt);
+            p.velLife.xyz = p.velLife.xyz * damping + params.gravityDrag.xyz * dt;
+            p.posAge.xyz += p.velLife.xyz * dt;
+        }
+    }
+
+    if (!alive) {
+        uint spawnBudget = uint(max(params.simParams.z, 0.0) + 0.5);
+        if (spawnBudget > 0u) {
+            uint ticket = atomicAdd(drawCmd.spawnedCount, 1u);
+            if (ticket < spawnBudget) {
+                uint rng = pcgHash(idx ^ (floatBitsToUint(params.simParams.w) * 1664525u + 1013904223u));
+                uint burstCount = uint(max(params.burstMeta.x, 0.0) + 0.5);
+                bool isBurst = ticket < burstCount;
+
+                vec3 spawnOrigin = isBurst ? params.burstOriginScale.xyz : params.originRadius.xyz;
+                float radius = params.originRadius.w;
+                vec3 offset = radius > 0.0
+                    ? (vec3(nextRand(rng), nextRand(rng), nextRand(rng)) * 2.0 - 1.0) * (radius * 0.57735)
+                    : vec3(0.0);
+
+                vec3 dir = length(params.baseDirSpread.xyz) > 1e-5
+                    ? normalize(params.baseDirSpread.xyz)
+                    : vec3(0.0, 1.0, 0.0);
+                vec3 emitDir = sampleCone(dir, clamp(params.baseDirSpread.w, 0.0, 3.14159265), rng);
+                float speed = mix(params.speedLife.x, max(params.speedLife.x, params.speedLife.y), nextRand(rng));
+                if (isBurst)
+                    speed *= max(params.burstMeta.y, 0.01);
+
+                float life = max(0.02, mix(params.speedLife.z, max(params.speedLife.z, params.speedLife.w), nextRand(rng)));
+                float roll = nextRand(rng) * 6.2831853;
+                float scaleMult = isBurst ? max(params.burstOriginScale.w, 0.01) : 1.0;
+
+                uint fbFlags = uint(params.flipbookParams.z + 0.5);
+                float startFrame = (fbFlags & 4u) != 0u ? nextRand(rng) * max(params.flipbookParams.x, 1.0) : 0.0;
+
+                p.posAge = vec4(spawnOrigin + offset, 0.0);
+                p.velLife = vec4(emitDir * speed, life);
+                p.meta = vec4(roll, scaleMult, startFrame, 0.0);
+                alive = true;
+            }
+        }
+    }
+
+    particles[idx] = p;
+
+    if (alive) {
+        uint dst = atomicAdd(drawCmd.instanceCount, 1u);
+        aliveIndices[dst] = idx;
+    }
+}

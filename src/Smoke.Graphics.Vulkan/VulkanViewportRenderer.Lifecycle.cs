@@ -57,6 +57,7 @@ public sealed unsafe partial class VulkanViewportRenderer
                 _deferredMeshBatches.Add(pair.Key, pair.Value);
             }
             _meshBatches.Clear();
+            _softParticleBatchCount = 0;
         }
         else
         {
@@ -460,6 +461,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         _skyPass.DestroyPipeline();
         _debugDrawPass.DestroyPipelines();
         DestroyGrassPipelines();
+        DestroyGpuParticlePipelines();
         _overlayPass.DestroyPipeline();
         _uiMsdfPass.DestroyPipeline();
         _worldSpaceUIPass?.DestroyPipelines();
@@ -538,6 +540,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             _overlayPass.DestroyBuffers();
             _debugDrawPass.DestroyBuffers();
             DestroyGrass();
+            DestroyGpuParticles();
             _worldSpaceUIPass?.DestroyResources();
             _uiMsdfPass.DestroyResources();
             DestroySkinningResources();
@@ -560,6 +563,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             _vk.DestroyDevice(_device, null);
         }
         _meshBatches.Clear();
+        _softParticleBatchCount = 0;
         _deferredMeshBatches.Clear();
         _skinnedBatches.Clear();
         if (_surface.Handle != 0)

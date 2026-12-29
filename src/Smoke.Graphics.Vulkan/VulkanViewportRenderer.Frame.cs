@@ -321,8 +321,13 @@ public sealed unsafe partial class VulkanViewportRenderer
         uniforms.Ripple1 = Swell.Ripple1;
         uniforms.Ripple2 = Swell.Ripple2;
         uniforms.Ripple3 = Swell.Ripple3;
-        bool refract = Swell.Refraction || (_customMaterialPipelines?.HasOpaqueSceneReader == true) ||
-            HasVisibleTransmissiveMaterials(visibleCount, skinnedVisible);
+        var (gpuParticlesActive, gpuParticlesNeedOpaqueDepth) = QueryGpuParticlesState();
+        var hasGpuParticles = gpuParticlesActive && !_loadingFrame;
+        bool refract = Swell.Refraction
+            || (_customMaterialPipelines?.HasOpaqueSceneReader == true)
+            || (hasGpuParticles && gpuParticlesNeedOpaqueDepth)
+            || _primaryHasSoftParticles || _softParticleBatchCount != 0
+            || HasVisibleTransmissiveMaterials(visibleCount, skinnedVisible);
         bool newSnapshot = refract && _hdrSceneTarget.EnsureOpaqueScene(_hdrFormat, _depthFormat);
         _shadowDescriptors.BindOpaqueScene(
             refract ? _hdrSceneTarget.OpaqueColorView : _defaultTextures.BlackView,
@@ -532,6 +537,8 @@ public sealed unsafe partial class VulkanViewportRenderer
         var hasGrass = IsGrassActive && !_loadingFrame;
         if (hasGrass)
             PrepareAndRecordGrassPlacement(frameSlot, in worldToClip, worldEye);
+        if (hasGpuParticles)
+            PrepareAndRecordGpuParticleSimulation(frameSlot);
         var shadowDraws = 0;
         LastShadowSubmittedStaticTriangles = 0;
         var shadowFirstInstance = packedCount;
@@ -809,6 +816,8 @@ public sealed unsafe partial class VulkanViewportRenderer
             drawCount += RecordSkinnedCommands(sceneConstants, translucentPass: true, useDepthEqual: false,
                 ref unusedSkinnedTranslucent, ref drawnBatches, ref submittedTriangles);
         }
+        if (hasGpuParticles)
+            RecordGpuParticlesPass(frameSlot, in sceneConstants, ref drawCount);
         if (hasWorldSpaceUI)
         {
             EnsureWorldSpaceUIPipelines();
