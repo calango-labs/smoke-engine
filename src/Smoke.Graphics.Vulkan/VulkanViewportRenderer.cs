@@ -204,6 +204,8 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
     private bool _shaderDrawParametersEnabled;
     private bool _drawIndirectCountEnabled;
     private bool _bindlessDescriptorsEnabled;
+    private int _maxBindlessTextures = VulkanBindlessMaterialTable.MaxBindlessTextures;
+    private GraphicsHardwareAssessment? _hardwareAssessment;
     private uint _transferQueueFamily;
     private Queue _transferQueue;
     private bool _hasDedicatedTransferQueue;

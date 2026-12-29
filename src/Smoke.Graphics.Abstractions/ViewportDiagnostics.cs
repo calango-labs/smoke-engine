@@ -66,6 +66,7 @@ public interface IViewportRendererDiagnostics
     ViewportFrameStats LastPresentedFrameStats { get; }
     ViewportGpuFrameTiming? LastCompletedGpuTiming { get; }
     DynamicRenderScaleStats DynamicRenderScaleStats => default;
+    GraphicsHardwareAssessment? HardwareAssessment => null;
 
     ViewportGpuFrameTiming? CompleteGpuTiming();
     void EnableMemoryBudgetDiagnostics();
