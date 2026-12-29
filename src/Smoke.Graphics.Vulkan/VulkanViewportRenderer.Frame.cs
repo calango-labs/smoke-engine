@@ -94,6 +94,9 @@ public sealed unsafe partial class VulkanViewportRenderer
         }
         var overlayRectangleCount = _overlayPass.Prepare();
         var uiQuadCount = _loadingFrame ? 0u : _uiMsdfPass.Prepare();
+        var worldSpaceUIQuadCount = !_loadingFrame && _worldSpaceUIPass is { HasSurfaces: true }
+            ? _worldSpaceUIPass.Prepare()
+            : 0u;
         uint debugDepthVerts = 0;
         uint debugOverlayVerts = 0;
         if (!_loadingFrame)
@@ -164,7 +167,8 @@ public sealed unsafe partial class VulkanViewportRenderer
         var instancingEnabled = GpuInstancingEnabled;
         var useGpuCull = GpuDrivenCullingEnabled && instancingEnabled && !_loadingFrame && hasGeometry;
         var hasDebugLines = !_loadingFrame && (debugDepthVerts > 0 || debugOverlayVerts > 0);
-        var worldToClip = (hasGeometry && (FrustumCullingEnabled || (OcclusionCullingEnabled && _occluderCount > 0) || useGpuCull || IsGrassActive)) || hasDebugLines
+        var hasWorldSpaceUI = !_loadingFrame && worldSpaceUIQuadCount > 0;
+        var worldToClip = (hasGeometry && (FrustumCullingEnabled || (OcclusionCullingEnabled && _occluderCount > 0) || useGpuCull || IsGrassActive)) || hasDebugLines || hasWorldSpaceUI
             ? CreateWorldToClip(sceneConstants, eye)
             : default;
         ViewFrustum? frustum = FrustumCullingEnabled && hasGeometry ? new ViewFrustum(worldToClip) : null;
@@ -322,7 +326,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         bool refract = Swell.Refraction
             || (_customMaterialPipelines?.HasOpaqueSceneReader == true)
             || (hasGpuParticles && gpuParticlesNeedOpaqueDepth)
-            || HasSoftParticleSceneMaterials();
+            || _primaryHasSoftParticles || _softParticleBatchCount != 0;
         bool newSnapshot = refract && _hdrSceneTarget.EnsureOpaqueScene(_hdrFormat, _depthFormat);
         _shadowDescriptors.BindOpaqueScene(
             refract ? _hdrSceneTarget.OpaqueColorView : _defaultTextures.BlackView,
@@ -813,6 +817,12 @@ public sealed unsafe partial class VulkanViewportRenderer
         }
         if (hasGpuParticles)
             RecordGpuParticlesPass(frameSlot, in sceneConstants, ref drawCount);
+        if (hasWorldSpaceUI)
+        {
+            EnsureWorldSpaceUIPipelines();
+            var cameraUp = customCamera is { } activeCamera ? activeCamera.Up : Vector3.UnitY;
+            _worldSpaceUIPass!.Record(in worldToClip, worldEye, cameraUp);
+        }
         if (hasDebugLines)
         {
             EnsureDebugDrawPipelines();

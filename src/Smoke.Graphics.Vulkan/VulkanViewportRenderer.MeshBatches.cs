@@ -64,6 +64,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         _pendingMesh = null;
         _meshInstances = null;
         _meshMaterials = default;
+        _primaryHasSoftParticles = false;
         _meshPrimitives = default;
         _meshBounds = default;
         _followCamera = null;
@@ -113,7 +114,7 @@ public sealed unsafe partial class VulkanViewportRenderer
                     throw;
                 }
             }
-            _meshBatches.Add(handle, batch);
+            AddResidentBatch(handle, batch);
         }
         if (HasShadowCaster(instances))
             _shadowCascadeCache.InvalidateAll();
@@ -162,7 +163,7 @@ public sealed unsafe partial class VulkanViewportRenderer
                     throw;
                 }
             }
-            _meshBatches.Add(handle, batch);
+            AddResidentBatch(handle, batch);
         }
         if (HasShadowCaster(instances))
             _shadowCascadeCache.InvalidateAll();
@@ -289,7 +290,11 @@ public sealed unsafe partial class VulkanViewportRenderer
         RetireGeometry(batch.DistantShadowGeometry);
         if (hadShadowCaster)
             _shadowCascadeCache.InvalidateAll();
-        return _meshBatches.Remove(batchHandle) || _deferredMeshBatches.Remove(batchHandle);
+        if (!_meshBatches.Remove(batchHandle))
+            return _deferredMeshBatches.Remove(batchHandle);
+        if (batch.HasSoftParticleMaterial)
+            _softParticleBatchCount--;
+        return true;
     }
 
     private static bool HasShadowCaster(ReadOnlySpan<ViewportMeshInstance> instances)
@@ -560,7 +565,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             return false;
         }
 
-        private static bool HasSoftParticle(ReadOnlySpan<MeshMaterial> materials)
+        public static bool HasSoftParticle(ReadOnlySpan<MeshMaterial> materials)
         {
             foreach (ref readonly var material in materials)
             {
