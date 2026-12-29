@@ -376,87 +376,6 @@ internal static unsafe class VulkanTextureUploader
         }
     }
 
-    public static void UploadSingleImageStandalone(
-        Vk vk,
-        PhysicalDevice physicalDevice,
-        Device device,
-        in PhysicalDeviceMemoryProperties memoryProperties,
-        VulkanMeshUsageTracker meshUsage,
-        bool bcCompressionEnabled,
-        CommandPool commandPool,
-        Queue graphicsQueue,
-        ref Fence uploadFence,
-        VulkanHostImageCopy? hostImageCopy,
-        bool preferHostImageCopy,
-        in RgbaTextureImage source,
-        ref SampledImage image,
-        bool arrayView = false,
-        VulkanMemoryBlockPool? memoryBlocks = null)
-    {
-        if (preferHostImageCopy && hostImageCopy is { IsSupported: true } && hostImageCopy.CanUpload(in source, bcCompressionEnabled))
-        {
-            hostImageCopy.UploadImage(in memoryProperties, meshUsage, in source, ref image, arrayView, memoryBlocks);
-            return;
-        }
-
-        var staging = new List<GpuBuffer>(1);
-        CommandBuffer command = default;
-        var succeeded = false;
-        try
-        {
-            var allocateInfo = new CommandBufferAllocateInfo
-            {
-                SType = StructureType.CommandBufferAllocateInfo,
-                CommandPool = commandPool,
-                Level = CommandBufferLevel.Primary,
-                CommandBufferCount = 1
-            };
-            VulkanResult.EnsureSuccess(vk.AllocateCommandBuffers(device, &allocateInfo, out command), "vkAllocateCommandBuffers(mip upload)");
-            var beginInfo = new CommandBufferBeginInfo
-            {
-                SType = StructureType.CommandBufferBeginInfo,
-                Flags = CommandBufferUsageFlags.OneTimeSubmitBit
-            };
-            VulkanResult.EnsureSuccess(vk.BeginCommandBuffer(command, &beginInfo), "vkBeginCommandBuffer(mip upload)");
-
-            // RecordImageUpload records staging uploads into command; pass memoryBlocks via CreateStagingBuffer helper if needed,
-            // or let RecordImageUpload allocate staging directly.
-            RecordImageUpload(
-                vk, physicalDevice, device, in memoryProperties, meshUsage, bcCompressionEnabled,
-                command, in source, ref image, staging, arrayView, hostImageCopy, preferHostImageCopy: false, memoryBlocks);
-            hostImageCopy?.RecordStagingFallback((ulong)source.Pixels.Length);
-
-            VulkanResult.EnsureSuccess(vk.EndCommandBuffer(command), "vkEndCommandBuffer(mip upload)");
-            if (uploadFence.Handle == 0)
-            {
-                var fenceInfo = new FenceCreateInfo { SType = StructureType.FenceCreateInfo };
-                VulkanResult.EnsureSuccess(vk.CreateFence(device, &fenceInfo, null, out uploadFence), "vkCreateFence(mip upload)");
-            }
-            VulkanResult.EnsureSuccess(vk.ResetFences(device, 1, ref uploadFence), "vkResetFences(mip upload)");
-            var submitInfo = new SubmitInfo
-            {
-                SType = StructureType.SubmitInfo,
-                CommandBufferCount = 1,
-                PCommandBuffers = &command
-            };
-            VulkanResult.EnsureSuccess(vk.QueueSubmit(graphicsQueue, 1, &submitInfo, uploadFence), "vkQueueSubmit(mip upload)");
-            VulkanResult.EnsureSuccess(vk.WaitForFences(device, 1, ref uploadFence, true, ulong.MaxValue), "vkWaitForFences(mip upload)");
-            succeeded = true;
-        }
-        finally
-        {
-            if (command.Handle != 0)
-                vk.FreeCommandBuffers(device, commandPool, 1, &command);
-            foreach (var buffer in staging)
-                VulkanBufferAllocator.DestroyBuffer(vk, device, meshUsage, in buffer);
-            if (!succeeded)
-            {
-                DestroySampledImage(vk, device, meshUsage, in image);
-                image = default;
-            }
-        }
-    }
-
     public static void UpdateMaterialImageBindings(
         Vk vk,
         Device device,
@@ -465,7 +384,8 @@ internal static unsafe class VulkanTextureUploader
         DescriptorSet[] materialDescriptors,
         ReadOnlySpan<MeshMaterial> materials,
         ReadOnlySpan<MeshTexture> textures,
-        int updatedImageIndex)
+        int updatedImageIndex,
+        float minLod = 0f)
     {
         var newView = images[updatedImageIndex].View;
         var imageInfos = stackalloc DescriptorImageInfo[MaterialImageBindingCount];
@@ -480,14 +400,14 @@ internal static unsafe class VulkanTextureUploader
             ref readonly var mat = ref materials[m];
             var writeCount = 0;
 
-            TryAppendWrite(mat.BaseColorTextureIndex, 0u, textures, updatedImageIndex, newView, samplerCache, set, imageInfos, writes, ref writeCount);
-            TryAppendWrite(mat.NormalTextureIndex, 1u, textures, updatedImageIndex, newView, samplerCache, set, imageInfos, writes, ref writeCount);
-            TryAppendWrite(mat.MetallicRoughnessTextureIndex, 2u, textures, updatedImageIndex, newView, samplerCache, set, imageInfos, writes, ref writeCount);
-            TryAppendWrite(mat.OcclusionTextureIndex, 3u, textures, updatedImageIndex, newView, samplerCache, set, imageInfos, writes, ref writeCount);
-            TryAppendWrite(mat.EmissiveTextureIndex, 4u, textures, updatedImageIndex, newView, samplerCache, set, imageInfos, writes, ref writeCount);
-            TryAppendWrite(mat.SplatAlbedoTextureIndex, 6u, textures, updatedImageIndex, newView, samplerCache, set, imageInfos, writes, ref writeCount);
-            TryAppendWrite(mat.SplatNormalTextureIndex, 7u, textures, updatedImageIndex, newView, samplerCache, set, imageInfos, writes, ref writeCount);
-            TryAppendWrite(mat.SplatControlTextureIndex, 8u, textures, updatedImageIndex, newView, samplerCache, set, imageInfos, writes, ref writeCount);
+            TryAppendWrite(mat.BaseColorTextureIndex, 0u, textures, updatedImageIndex, newView, samplerCache, minLod, set, imageInfos, writes, ref writeCount);
+            TryAppendWrite(mat.NormalTextureIndex, 1u, textures, updatedImageIndex, newView, samplerCache, minLod, set, imageInfos, writes, ref writeCount);
+            TryAppendWrite(mat.MetallicRoughnessTextureIndex, 2u, textures, updatedImageIndex, newView, samplerCache, minLod, set, imageInfos, writes, ref writeCount);
+            TryAppendWrite(mat.OcclusionTextureIndex, 3u, textures, updatedImageIndex, newView, samplerCache, minLod, set, imageInfos, writes, ref writeCount);
+            TryAppendWrite(mat.EmissiveTextureIndex, 4u, textures, updatedImageIndex, newView, samplerCache, minLod, set, imageInfos, writes, ref writeCount);
+            TryAppendWrite(mat.SplatAlbedoTextureIndex, 6u, textures, updatedImageIndex, newView, samplerCache, minLod, set, imageInfos, writes, ref writeCount);
+            TryAppendWrite(mat.SplatNormalTextureIndex, 7u, textures, updatedImageIndex, newView, samplerCache, minLod, set, imageInfos, writes, ref writeCount);
+            TryAppendWrite(mat.SplatControlTextureIndex, 8u, textures, updatedImageIndex, newView, samplerCache, minLod, set, imageInfos, writes, ref writeCount);
 
             if (writeCount > 0)
                 vk.UpdateDescriptorSets(device, (uint)writeCount, writes, 0, null);
@@ -500,6 +420,7 @@ internal static unsafe class VulkanTextureUploader
             int targetImageIndex,
             ImageView newView,
             VulkanSamplerCache samplerCache,
+            float minLod,
             DescriptorSet set,
             DescriptorImageInfo* imageInfos,
             WriteDescriptorSet* writes,
@@ -513,7 +434,7 @@ internal static unsafe class VulkanTextureUploader
 
             imageInfos[writeCount] = new DescriptorImageInfo
             {
-                Sampler = samplerCache.GetOrCreate(tex.Sampler),
+                Sampler = samplerCache.GetOrCreate(tex.Sampler, minLod),
                 ImageView = newView,
                 ImageLayout = ImageLayout.ShaderReadOnlyOptimal
             };

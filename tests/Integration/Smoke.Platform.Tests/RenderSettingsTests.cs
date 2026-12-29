@@ -187,14 +187,17 @@ public sealed class RenderSettingsTests
         Assert.False(renderer.HasRainOcclusionAllocation);
         Assert.False(renderer.HasDeformationLatticeAllocation);
         Assert.False(renderer.HasFsrUpscaleAllocation);
+        Assert.False(renderer.HasMipStreamingAllocation);
 
         renderer.SetWaterRipples([], Vector2.Zero);
         renderer.SetRainOcclusion([], Vector3.Zero);
         renderer.ClearDeformationLattice(1);
+        renderer.MipStreaming = TextureMipStreamingSettings.Disabled;
         Assert.False(renderer.HasWaterRippleAllocation);
         Assert.False(renderer.HasRainOcclusionAllocation);
         Assert.False(renderer.HasDeformationLatticeAllocation);
         Assert.False(renderer.HasFsrUpscaleAllocation);
+        Assert.False(renderer.HasMipStreamingAllocation);
 
         renderer.SetWaterRipples(new uint[WaterRippleLayout.CellCount], Vector2.Zero);
         Assert.True(renderer.HasWaterRippleAllocation);
@@ -204,5 +207,8 @@ public sealed class RenderSettingsTests
 
         renderer.SetDeformationLattice(1, default);
         Assert.True(renderer.HasDeformationLatticeAllocation);
+
+        renderer.MipStreaming = TextureMipStreamingSettings.Default;
+        Assert.True(renderer.HasMipStreamingAllocation);
     }
 }
