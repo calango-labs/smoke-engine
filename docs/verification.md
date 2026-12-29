@@ -139,12 +139,15 @@ Multi-region worlds authored in GLB can be generated, edited by `semanticId`, in
 
 ```powershell
 dotnet run --project tools/Smoke.WorldTool -c Release -- generate --out "$run/v1-src" --seed 1337
-dotnet run --project tools/Smoke.WorldTool -c Release -- validate "$run/v1-src/world_index.glb" --require-ids
+dotnet run --project tools/Smoke.WorldTool -c Release -- validate "$run/v1-src/world_index.glb" --require-ids --report "$run/validation.json"
 dotnet run --project tools/Smoke.WorldTool -c Release -- cook "$run/v1-src/world_index.glb" --out "$run/v1-cooked" --require-ids
+dotnet run --project tools/Smoke.WorldTool -c Release -- validate "$run/v1-cooked/world.smworld.json" --report "$run/cooked-validation.json"
 dotnet run --project tools/Smoke.WorldTool -c Release -- simulate "$run/v1-cooked/world.smworld.json" --seed 1337 --max-resident 2 --block-gate
 dotnet run --project tools/Smoke.WorldTool -c Release -- edit --input "$run/v1-src/rampway.glb" --output "$run/v2-src/rampway.glb" --ops "$run/ops.json"
 dotnet run --project tools/Smoke.WorldTool -c Release -- optimize "$run/v1-cooked/world.smworld.json" --out "$run/v1-opt" --ratio 0.5 --max-error 0.05 --max-bounds-drift 0.05 --max-loss 0.75
 ```
+
+See [Automated 3D World Validation](world-validation.md) for validation groups (`structure`, `spatial`, `physics`, `navigation`), consumer rule configuration, deterministic CI reports, and documented exit codes (`0` passed, `1` failed/inconclusive, `2` invalid arguments/input, `3` operational failure).
 
 `CookedWorldIndex` and `CookedWorldRegion` live in `Smoke.Assets` without glTF importer dependencies. `WorldRegionStreamer<TPayload>` and `SharedAssetLeasePool<TKey, TResource>` in `Smoke.GameFramework` are opt-in and add no state or per-frame work to games that do not instantiate them.
 
