@@ -110,6 +110,8 @@ if [[ -d tools/Smoke.Graphics.Aot ]]; then
 fi
 compile "$viewport_dir/motion_blur.comp" -o "$viewport_dir/motion_blur.comp.spv"
 validate "$viewport_dir/motion_blur.comp.spv"
+compile "$viewport_dir/dof.comp" -o "$viewport_dir/dof.comp.spv"
+validate "$viewport_dir/dof.comp.spv"
 compile "$viewport_dir/lake_water.frag" -o "$viewport_dir/lake_water.frag.spv"
 validate "$viewport_dir/lake_water.frag.spv"
 compile "$viewport_dir/hiz_downsample.comp" -o "$viewport_dir/hiz_downsample.comp.spv"

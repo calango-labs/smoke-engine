@@ -382,6 +382,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         var shadowsActive = activeCascades != 0 || localShadowCount != 0;
         WriteSurfaceWetness(ref uniforms);
         WriteWaterRipples();
+        WriteLightProbeVolume();
         WriteReflectionHistory(ref uniforms);
         WriteSceneUniforms(in uniforms);
         var primaryCasters = 0;
@@ -522,7 +523,8 @@ public sealed unsafe partial class VulkanViewportRenderer
             needBloom: needPostAtmo && (BloomEnabled || BackdropBlur > 1e-3f),
             needTaa: _taa.Active,
             needAutoExposure: needPostAtmo && _autoExposure.Enabled,
-            needFsrEasu: needFsrEasu);
+            needFsrEasu: needFsrEasu,
+            needDof: needPostAtmo && _depthOfField.Enabled);
 
         var recordingStart = Stopwatch.GetTimestamp();
         EnsureSuccess(_vk.ResetCommandBuffer(_commandBuffer, 0), "vkResetCommandBuffer");

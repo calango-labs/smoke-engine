@@ -529,6 +529,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         SetFogSceneBuffers();
         CreateRainOcclusionBuffers();
         CreateWaterRippleBuffers();
+        _lightProbeSlotVersions?.AsSpan().Clear();
         var cloudShadowInfo = new DescriptorImageInfo(_iblResources.BrdfLutSampler, _defaultTextures.WhiteLinearView, ImageLayout.ShaderReadOnlyOptimal);
         GetCloudShadowDescriptor(ref cloudShadowInfo);
         _shadowDescriptors.WriteInitial(
@@ -586,6 +587,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         _clusterGridSsboRing.DestroyAll();
         _rainOcclusionRing.DestroyAll();
         _waterRippleRing.DestroyAll();
+        _lightProbeVolumeRing?.DestroyAll();
         _localShadowAtlas.Destroy();
         _iblResources.Destroy();
         _deformationLatticeBuffer.Destroy();

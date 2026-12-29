@@ -1,5 +1,6 @@
 using Silk.NET.Vulkan;
 using Smoke.Graphics.Abstractions;
+using System.Numerics;
 
 namespace Smoke.Graphics.Vulkan;
 
@@ -9,9 +10,9 @@ namespace Smoke.Graphics.Vulkan;
 /// </summary>
 internal sealed unsafe class VulkanShadowDescriptors(IVulkanPassHost host, int maxFramesInFlight)
 {
-    private const int BindingCount = 15;
+    private const int BindingCount = 16;
     // Bindings WriteInitial fills: all but reflection history (12) and the opaque scene (13).
-    private const int InitialWrites = 13;
+    private const int InitialWrites = 14;
 
     private Sampler _sampler;
     private Sampler _depthSampler;
@@ -172,6 +173,13 @@ internal sealed unsafe class VulkanShadowDescriptors(IVulkanPassHost host, int m
             DescriptorCount = 1,
             StageFlags = ShaderStageFlags.FragmentBit
         };
+        bindings[15] = new DescriptorSetLayoutBinding
+        {
+            Binding = 15,
+            DescriptorType = DescriptorType.StorageBuffer,
+            DescriptorCount = 1,
+            StageFlags = ShaderStageFlags.FragmentBit
+        };
         var layoutInfo = new DescriptorSetLayoutCreateInfo
         {
             SType = StructureType.DescriptorSetLayoutCreateInfo,
@@ -184,7 +192,7 @@ internal sealed unsafe class VulkanShadowDescriptors(IVulkanPassHost host, int m
         {
             new DescriptorPoolSize { Type = DescriptorType.CombinedImageSampler, DescriptorCount = (uint)(10 * maxFramesInFlight) },
             new DescriptorPoolSize { Type = DescriptorType.UniformBuffer, DescriptorCount = (uint)maxFramesInFlight },
-            new DescriptorPoolSize { Type = DescriptorType.StorageBuffer, DescriptorCount = (uint)(6 * maxFramesInFlight) }
+            new DescriptorPoolSize { Type = DescriptorType.StorageBuffer, DescriptorCount = (uint)(7 * maxFramesInFlight) }
         };
         var poolInfo = new DescriptorPoolCreateInfo
         {
@@ -258,6 +266,7 @@ internal sealed unsafe class VulkanShadowDescriptors(IVulkanPassHost host, int m
         var latticeInfos = stackalloc DescriptorBufferInfo[maxFramesInFlight];
         var rainInfos = stackalloc DescriptorBufferInfo[maxFramesInFlight];
         var rippleInfos = stackalloc DescriptorBufferInfo[maxFramesInFlight];
+        var lightProbeInfos = stackalloc DescriptorBufferInfo[maxFramesInFlight];
         for (var slot = 0; slot < maxFramesInFlight; slot++)
         {
             bufferInfos[slot] = uniformRing.GetBufferInfo(slot);
@@ -290,6 +299,13 @@ internal sealed unsafe class VulkanShadowDescriptors(IVulkanPassHost host, int m
                 Buffer = waterRippleRing.GetBuffer(slot).Handle,
                 Offset = 0,
                 Range = waterRippleRing.GetByteLength(slot)
+            };
+            lightProbeInfos[slot] = new DescriptorBufferInfo
+            {
+                // A header-only range yields an empty runtime array without allocating a probe buffer.
+                Buffer = clusterGridRing.GetBuffer(slot).Handle,
+                Offset = 0,
+                Range = 48
             };
             latticeInfos[slot] = new DescriptorBufferInfo
             {
@@ -414,6 +430,15 @@ internal sealed unsafe class VulkanShadowDescriptors(IVulkanPassHost host, int m
                 DescriptorCount = 1,
                 DescriptorType = DescriptorType.StorageBuffer,
                 PBufferInfo = &rippleInfos[slot]
+            };
+            writes[wBase + 13] = new WriteDescriptorSet
+            {
+                SType = StructureType.WriteDescriptorSet,
+                DstSet = _sets[slot],
+                DstBinding = 15,
+                DescriptorCount = 1,
+                DescriptorType = DescriptorType.StorageBuffer,
+                PBufferInfo = &lightProbeInfos[slot]
             };
         }
         host.Vk.UpdateDescriptorSets(host.Device, (uint)(InitialWrites * maxFramesInFlight), writes, 0, null);
