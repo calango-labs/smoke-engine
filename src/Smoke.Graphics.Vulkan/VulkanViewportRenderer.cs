@@ -124,6 +124,8 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
     private readonly VulkanFrameReadback _frameReadback;
     private readonly VulkanOverlayPass _overlayPass;
     private readonly VulkanUIMsdfPass _uiMsdfPass;
+    private VulkanWorldSpaceUIPass? _worldSpaceUIPass;
+    internal bool HasAllocatedWorldSpaceUIPass => _worldSpaceUIPass is not null;
     private readonly VulkanInstanceBuffer _instanceBufferStore;
     private readonly VulkanMappedBufferRing<GpuSkinnedInstance> _skinnedInstanceRing;
     private readonly VulkanMappedBufferRing<Matrix4x4> _paletteRing;
@@ -204,6 +206,8 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
     private bool _shaderDrawParametersEnabled;
     private bool _drawIndirectCountEnabled;
     private bool _bindlessDescriptorsEnabled;
+    private int _maxBindlessTextures = VulkanBindlessMaterialTable.MaxBindlessTextures;
+    private GraphicsHardwareAssessment? _hardwareAssessment;
     private uint _transferQueueFamily;
     private Queue _transferQueue;
     private bool _hasDedicatedTransferQueue;
@@ -677,6 +681,18 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         _uiMsdfPass.SetUIDrawList(drawList);
+    }
+
+    public void SetWorldSpaceUISurfaces(ReadOnlySpan<WorldSpaceUISurface> surfaces)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (surfaces.IsEmpty)
+        {
+            _worldSpaceUIPass?.SetSurfaces(surfaces);
+            return;
+        }
+        _worldSpaceUIPass ??= new VulkanWorldSpaceUIPass(this, _uiMsdfPass, MaxFramesInFlight);
+        _worldSpaceUIPass.SetSurfaces(surfaces);
     }
 
     public void SetDebugDrawList(DebugDrawList? debugDrawList)
