@@ -5,6 +5,7 @@ using Smoke.Diagnostics;
 using Smoke.Navigation;
 using Smoke.Physics;
 using Smoke.World;
+using Smoke.WorldTool.Validation;
 using System.Diagnostics;
 using System.Globalization;
 using System.Numerics;
@@ -20,8 +21,16 @@ public static class Program
         if (args.Length == 0 || args[0] is "-h" or "--help")
         {
             PrintUsage();
-            return 0;
+            return WorldValidationExitCodes.Success;
         }
+
+        using var cts = new CancellationTokenSource();
+        ConsoleCancelEventHandler cancelHandler = (_, e) =>
+        {
+            e.Cancel = true;
+            cts.Cancel();
+        };
+        Console.CancelKeyPress += cancelHandler;
 
         try
         {
@@ -31,8 +40,8 @@ public static class Program
             {
                 "generate" => RunGenerate(rest),
                 "edit" => RunEdit(rest),
-                "inspect" => RunInspectOrValidate(rest, failOnErrors: false),
-                "validate" => RunInspectOrValidate(rest, failOnErrors: true),
+                "inspect" => RunInspect(rest),
+                "validate" => RunValidate(rest, cts.Token),
                 "cook" => await RunCookAsync(rest).ConfigureAwait(false),
                 "diff" => RunDiff(rest),
                 "analyze" => RunAnalyze(rest),
@@ -41,10 +50,24 @@ public static class Program
                 _ => UnknownCommand(command)
             };
         }
+        catch (Exception ex) when (ex is ArgumentException or FileNotFoundException or DirectoryNotFoundException or InvalidDataException or JsonException)
+        {
+            Console.Error.WriteLine($"Input/argument error: {ex.Message}");
+            return WorldValidationExitCodes.InvalidArgumentsOrInput;
+        }
+        catch (OperationCanceledException)
+        {
+            Console.Error.WriteLine("Operation cancelled.");
+            return WorldValidationExitCodes.OperationalFailure;
+        }
         catch (Exception ex)
         {
             Console.Error.WriteLine($"Error: {ex.Message}");
-            return 3;
+            return WorldValidationExitCodes.OperationalFailure;
+        }
+        finally
+        {
+            Console.CancelKeyPress -= cancelHandler;
         }
     }
 
@@ -52,7 +75,7 @@ public static class Program
     {
         Console.Error.WriteLine($"Unknown command '{command}'.");
         PrintUsage();
-        return 3;
+        return WorldValidationExitCodes.InvalidArgumentsOrInput;
     }
 
     private static void PrintUsage()
@@ -64,13 +87,25 @@ public static class Program
               generate --out <glb_dir> [--seed <1337>] [--report <gen.json>]
               edit     --input <in.glb> --output <out.glb> --ops <ops.json> [--report <edit.json>]
               inspect  <glb_or_index> [--require-ids] [--out <report.json>]
-              validate <glb_or_index> [--require-ids] [--out <report.json>]
+              validate <world.glb|world_index.glb|world.smworld.json>
+                       [--report <validation.json>] [--out <validation.json>]
+                       [--groups <all|structure,spatial,physics,navigation>]
+                       [--no-structure] [--no-spatial] [--no-physics] [--no-navigation]
+                       [--config <rules.json>] [--require-ids] [--warnings-as-errors]
+                       [--max-diagnostics <256>] [--max-search-nodes <2048>]
+                       [--max-waypoints <256>] [--nav-tolerance <1.5>]
               cook     <glb_or_index> --out <cooked_dir> [--compress-textures] [--require-ids] [--report <summary.json>]
               diff     <before.smworld.json> <after.smworld.json> [--out <diff.json>]
               analyze  <glb_or_index> [--out <analysis.json>]
               optimize <ref.smworld.json> --out <candidate_dir> [--ratio <0.5>] [--max-error <0.05>]
                        [--max-bounds-drift <0.05>] [--max-loss <0.75>] [--compress-textures] [--report <opt.json>]
               simulate <world.smworld.json> [--seed <1337>] [--max-resident <2>] [--block-gate] [--out <sim.json>]
+
+            Exit codes (validate):
+              0  Validation passed
+              1  Validation failed (errors, warnings-as-errors, or inconclusive required check)
+              2  Invalid CLI arguments, invalid config, or missing/unsupported input
+              3  Unexpected operational failure or cancellation
             """);
     }
 
@@ -97,7 +132,7 @@ public static class Program
         return 0;
     }
 
-    private static int RunInspectOrValidate(string[] args, bool failOnErrors)
+    private static int RunInspect(string[] args)
     {
         if (args.Length < 1)
             throw new ArgumentException("Missing input GLB path.");
@@ -109,7 +144,147 @@ public static class Program
         var report = GlbWorldPipeline.InspectAndValidate(input, new WorldCookOptions { RequireSemanticIds = requireIds });
         var json = report.ToJson();
         WriteOutput(json, outPath);
-        return failOnErrors && report.HasErrors ? 1 : 0;
+        return 0;
+    }
+
+    private static int RunValidate(string[] args, CancellationToken cancellationToken)
+    {
+        if (args.Length < 1 || args[0].StartsWith("-", StringComparison.Ordinal))
+            throw new ArgumentException("Missing input world path (.glb or .smworld.json).");
+
+        var input = args[0];
+        string? reportPath = null;
+        string? configPath = null;
+        var groups = WorldValidationGroups.All;
+        var requireIds = false;
+        var warningsAsErrors = false;
+        var maxDiagnostics = 256;
+        int? maxSearchNodes = null;
+        int? maxWaypoints = null;
+        float? navTolerance = null;
+
+        for (var i = 1; i < args.Length; i++)
+        {
+            var token = args[i];
+            switch (token.ToLowerInvariant())
+            {
+                case "--report":
+                case "--out":
+                    reportPath = RequireNextValue(args, ref i, token);
+                    break;
+                case "--config":
+                    configPath = RequireNextValue(args, ref i, token);
+                    break;
+                case "--groups":
+                    groups = ParseValidationGroups(RequireNextValue(args, ref i, token));
+                    break;
+                case "--no-structure":
+                    groups &= ~WorldValidationGroups.Structure;
+                    break;
+                case "--no-spatial":
+                    groups &= ~WorldValidationGroups.Spatial;
+                    break;
+                case "--no-physics":
+                    groups &= ~WorldValidationGroups.Physics;
+                    break;
+                case "--no-navigation":
+                    groups &= ~WorldValidationGroups.Navigation;
+                    break;
+                case "--require-ids":
+                    requireIds = true;
+                    break;
+                case "--warnings-as-errors":
+                    warningsAsErrors = true;
+                    break;
+                case "--max-diagnostics":
+                    maxDiagnostics = ParseRequiredPositiveInt(RequireNextValue(args, ref i, token), token);
+                    break;
+                case "--max-search-nodes":
+                    maxSearchNodes = ParseRequiredNonNegativeInt(RequireNextValue(args, ref i, token), token);
+                    break;
+                case "--max-waypoints":
+                    maxWaypoints = ParseRequiredPositiveInt(RequireNextValue(args, ref i, token), token);
+                    break;
+                case "--nav-tolerance":
+                    navTolerance = ParseRequiredPositiveFloat(RequireNextValue(args, ref i, token), token);
+                    break;
+                default:
+                    throw new ArgumentException($"Unknown validate option '{token}'.");
+            }
+        }
+
+        if (groups == WorldValidationGroups.None)
+            throw new ArgumentException("At least one validation group must remain enabled.");
+
+        var config = configPath is not null ? WorldValidationConfig.Load(configPath) : new WorldValidationConfig();
+        var options = new WorldValidationRunOptions
+        {
+            Groups = groups,
+            WarningsAsErrors = warningsAsErrors,
+            MaxDiagnostics = maxDiagnostics,
+            MaxSearchNodesOverride = maxSearchNodes,
+            MaxWaypointsOverride = maxWaypoints,
+            NavToleranceOverride = navTolerance,
+            RequireSemanticIdsOverride = requireIds,
+            Config = config
+        };
+
+        var execution = WorldValidationRunner.Run(input, options, cancellationToken);
+        var json = execution.Report.ToJson();
+        WriteOutput(json, reportPath);
+        return execution.Report.Passed ? WorldValidationExitCodes.Success : WorldValidationExitCodes.ValidationFailed;
+    }
+
+    private static string RequireNextValue(string[] args, ref int index, string optionName)
+    {
+        if (index + 1 >= args.Length)
+            throw new ArgumentException($"Option '{optionName}' requires a value.");
+        return args[++index];
+    }
+
+    private static int ParseRequiredPositiveInt(string raw, string optionName)
+    {
+        if (!int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) || value <= 0)
+            throw new ArgumentException($"Option '{optionName}' expects a positive integer, got '{raw}'.");
+        return value;
+    }
+
+    private static int ParseRequiredNonNegativeInt(string raw, string optionName)
+    {
+        if (!int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) || value < 0)
+            throw new ArgumentException($"Option '{optionName}' expects a non-negative integer, got '{raw}'.");
+        return value;
+    }
+
+    private static float ParseRequiredPositiveFloat(string raw, string optionName)
+    {
+        if (!float.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) || !float.IsFinite(value) || value <= 0f)
+            throw new ArgumentException($"Option '{optionName}' expects a positive finite number, got '{raw}'.");
+        return value;
+    }
+
+    private static WorldValidationGroups ParseValidationGroups(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            throw new ArgumentException("Option '--groups' requires one or more group names.");
+
+        var groups = WorldValidationGroups.None;
+        foreach (var part in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            groups |= part.ToLowerInvariant() switch
+            {
+                "all" => WorldValidationGroups.All,
+                "structure" => WorldValidationGroups.Structure,
+                "spatial" => WorldValidationGroups.Spatial,
+                "physics" => WorldValidationGroups.Physics,
+                "navigation" => WorldValidationGroups.Navigation,
+                _ => throw new ArgumentException($"Unknown validation group '{part}'. Expected all, structure, spatial, physics, or navigation.")
+            };
+        }
+
+        if (groups == WorldValidationGroups.None)
+            throw new ArgumentException("At least one validation group must be specified.");
+        return groups;
     }
 
     private static async Task<int> RunCookAsync(string[] args)

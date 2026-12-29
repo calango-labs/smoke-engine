@@ -527,6 +527,42 @@ public sealed class SceneInspectionSnapshot
         return _entitiesById.TryGetValue(id, out entity);
     }
 
+    /// <summary>
+    /// Creates an immutable snapshot directly from pre-inspected entities (for example, offline world assets)
+    /// without instantiating a runtime <see cref="GameScene"/>.
+    /// </summary>
+    public static SceneInspectionSnapshot CreateFromEntities(
+        string scenario,
+        string checkpoint,
+        IReadOnlyList<EntityInspection> entities,
+        SubsystemInspectionBundle? subsystems = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(scenario);
+        ArgumentException.ThrowIfNullOrWhiteSpace(checkpoint);
+        ArgumentNullException.ThrowIfNull(entities);
+
+        var sorted = new EntityInspection[entities.Count];
+        for (var i = 0; i < entities.Count; i++)
+            sorted[i] = entities[i] ?? throw new ArgumentException("Entity entries must not be null.", nameof(entities));
+        Array.Sort(sorted, static (left, right) => StringComparer.Ordinal.Compare(left.Id, right.Id));
+
+        var counts = ComputeCounts(sorted.Length, sorted);
+        return new SceneInspectionSnapshot(
+            scenario,
+            checkpoint,
+            frameIndex: null,
+            simulationStep: null,
+            presentedFrameIndex: null,
+            InspectionStatus.Passed,
+            [],
+            sceneIsSealed: true,
+            InspectionCaptureMode.Full,
+            counts,
+            camera: null,
+            sorted,
+            subsystems);
+    }
+
     public EntityInspection GetRequiredEntity(string id)
     {
         ArgumentNullException.ThrowIfNull(id);
