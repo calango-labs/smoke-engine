@@ -274,5 +274,219 @@ public static class InspectionReportValidator
             issues.Add(new InspectionIssue("REPORT_MISSING_COORDINATE_SPACE", InspectionIssueSeverity.Error, "Inspection report must contain 'coordinateSpace'."));
         if (!root.TryGetProperty("entities", out var entities) || entities.ValueKind != JsonValueKind.Array)
             issues.Add(new InspectionIssue("REPORT_MISSING_ENTITIES", InspectionIssueSeverity.Error, "Inspection report must contain an 'entities' array."));
+
+        if (root.TryGetProperty("subsystems", out var subsystems))
+        {
+            if (subsystems.ValueKind != JsonValueKind.Object)
+            {
+                issues.Add(new InspectionIssue("REPORT_INVALID_SUBSYSTEMS", InspectionIssueSeverity.Error, "Inspection report 'subsystems' must be a JSON object."));
+                return;
+            }
+
+            if (subsystems.TryGetProperty("navigation", out var nav))
+                ValidateNavigationSubsystem(nav, issues);
+        }
+    }
+
+    private static void ValidateNavigationSubsystem(JsonElement nav, List<InspectionIssue> issues)
+    {
+        if (nav.ValueKind != JsonValueKind.Object)
+        {
+            issues.Add(new InspectionIssue("REPORT_INVALID_NAVIGATION", InspectionIssueSeverity.Error, "Inspection 'subsystems.navigation' must be an object."));
+            return;
+        }
+
+        if (!nav.TryGetProperty("available", out var available) || available.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            issues.Add(new InspectionIssue("REPORT_INVALID_NAVIGATION", InspectionIssueSeverity.Error, "Navigation subsystem must include boolean 'available'."));
+
+        if (!nav.TryGetProperty("routes", out var routes) || routes.ValueKind != JsonValueKind.Array)
+        {
+            issues.Add(new InspectionIssue("REPORT_INVALID_NAVIGATION", InspectionIssueSeverity.Error, "Navigation subsystem must include a 'routes' array."));
+            return;
+        }
+
+        var routeIndex = 0;
+        foreach (var route in routes.EnumerateArray())
+        {
+            ValidateNavigationRoute(route, routeIndex++, issues);
+        }
+    }
+
+    private static void ValidateNavigationRoute(JsonElement route, int index, List<InspectionIssue> issues)
+    {
+        if (route.ValueKind != JsonValueKind.Object)
+        {
+            issues.Add(new InspectionIssue("REPORT_INVALID_NAVIGATION_ROUTE", InspectionIssueSeverity.Error, $"Navigation route [{index}] must be an object."));
+            return;
+        }
+
+        var id = ReadRequiredString(route, "id", issues);
+        var status = ReadRequiredString(route, "status", issues);
+        var statusValid = status is "unavailable" or "empty_world" or "complete" or "partial" or "no_path"
+            or "truncated" or "budget_exhausted" or "start_projection_failed" or "goal_projection_failed";
+        if (!statusValid)
+            issues.Add(new InspectionIssue("REPORT_INVALID_NAVIGATION_ROUTE", InspectionIssueSeverity.Error, $"Navigation route '{id}' has invalid status '{status}'.", id));
+
+        if (!route.TryGetProperty("planStatus", out var planStatusProp))
+        {
+            issues.Add(new InspectionIssue("REPORT_MISSING_FIELD", InspectionIssueSeverity.Error, $"Navigation route '{id}' is missing 'planStatus'.", id));
+        }
+        else if (status == "unavailable")
+        {
+            if (planStatusProp.ValueKind != JsonValueKind.Null)
+                issues.Add(new InspectionIssue("REPORT_INVALID_NAVIGATION_ROUTE", InspectionIssueSeverity.Error, $"Unavailable navigation route '{id}' must have null 'planStatus'.", id));
+        }
+        else if (planStatusProp.ValueKind != JsonValueKind.String ||
+            planStatusProp.GetString() is not ("empty_world" or "destination_empty" or "start_projection_failed" or "goal_projection_failed" or "no_path" or "complete" or "partial"))
+        {
+            issues.Add(new InspectionIssue("REPORT_INVALID_NAVIGATION_ROUTE", InspectionIssueSeverity.Error, $"Navigation route '{id}' has invalid 'planStatus'.", id));
+        }
+
+        var flagSet = new HashSet<string>(StringComparer.Ordinal);
+        if (!route.TryGetProperty("planFlags", out var flagsProp) || flagsProp.ValueKind != JsonValueKind.Array)
+        {
+            issues.Add(new InspectionIssue("REPORT_MISSING_FIELD", InspectionIssueSeverity.Error, $"Navigation route '{id}' must include array 'planFlags'.", id));
+        }
+        else
+        {
+            foreach (var item in flagsProp.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.String ||
+                    item.GetString() is not ("corridor_partial" or "iteration_budget_exhausted" or "corridor_truncated"
+                        or "destination_buffer_too_small" or "internal_buffer_too_small" or "reached_goal_polygon" or "contains_terminal_point"))
+                {
+                    issues.Add(new InspectionIssue("REPORT_INVALID_NAVIGATION_ROUTE", InspectionIssueSeverity.Error, $"Navigation route '{id}' contains an invalid flag in 'planFlags'.", id));
+                }
+                else if (!flagSet.Add(item.GetString()!))
+                {
+                    issues.Add(new InspectionIssue("REPORT_INVALID_NAVIGATION_ROUTE", InspectionIssueSeverity.Error, $"Navigation route '{id}' contains duplicate flag '{item.GetString()}' in 'planFlags'.", id));
+                }
+            }
+        }
+
+        var tol = ReadRequiredPositiveDouble(route, "projectionTolerance", id, issues);
+        _ = tol;
+        ValidateVector3Field(route, "origin", nullable: false, id, issues);
+        ValidateVector3Field(route, "target", nullable: false, id, issues);
+        ValidateVector3Field(route, "projectedOrigin", nullable: true, id, issues);
+        ValidateVector3Field(route, "projectedTarget", nullable: true, id, issues);
+        ValidateNullableNonNegativeDouble(route, "originDeviation", id, issues);
+        ValidateNullableNonNegativeDouble(route, "targetDeviation", id, issues);
+
+        var waypointCount = ReadRequiredInt(route, "waypointCount", issues);
+        var maxWaypoints = ReadRequiredInt(route, "maxWaypoints", issues);
+        var visitedNodes = ReadRequiredInt(route, "visitedNodes", issues);
+        if (waypointCount < 0)
+            issues.Add(new InspectionIssue("REPORT_INVALID_NAVIGATION_ROUTE", InspectionIssueSeverity.Error, $"Navigation route '{id}' has negative 'waypointCount'.", id));
+        if (maxWaypoints <= 0)
+            issues.Add(new InspectionIssue("REPORT_INVALID_NAVIGATION_ROUTE", InspectionIssueSeverity.Error, $"Navigation route '{id}' must have positive 'maxWaypoints'.", id));
+        if (waypointCount >= 0 && maxWaypoints > 0 && waypointCount > maxWaypoints)
+            issues.Add(new InspectionIssue("REPORT_INVALID_NAVIGATION_ROUTE", InspectionIssueSeverity.Error, $"Navigation route '{id}' waypointCount ({waypointCount}) exceeds maxWaypoints ({maxWaypoints}).", id));
+        if (visitedNodes < 0)
+            issues.Add(new InspectionIssue("REPORT_INVALID_NAVIGATION_ROUTE", InspectionIssueSeverity.Error, $"Navigation route '{id}' has negative 'visitedNodes'.", id));
+
+        var reachedGoal = ReadRequiredBoolean(route, "reachedGoalPolygon", id, issues);
+        var containsTerminal = ReadRequiredBoolean(route, "containsTerminalPoint", id, issues);
+        if (reachedGoal != flagSet.Contains("reached_goal_polygon"))
+            issues.Add(new InspectionIssue("REPORT_INVALID_NAVIGATION_ROUTE", InspectionIssueSeverity.Error, $"Navigation route '{id}' 'reachedGoalPolygon' disagrees with 'planFlags'.", id));
+        if (containsTerminal != flagSet.Contains("contains_terminal_point"))
+            issues.Add(new InspectionIssue("REPORT_INVALID_NAVIGATION_ROUTE", InspectionIssueSeverity.Error, $"Navigation route '{id}' 'containsTerminalPoint' disagrees with 'planFlags'.", id));
+
+        var completeLen = ValidateNullableNonNegativeDouble(route, "completePathLengthMeters", id, issues);
+        var partialLen = ValidateNullableNonNegativeDouble(route, "partialPrefixLengthMeters", id, issues);
+        if (completeLen.HasValue && partialLen.HasValue)
+            issues.Add(new InspectionIssue("REPORT_INVALID_NAVIGATION_ROUTE", InspectionIssueSeverity.Error, $"Navigation route '{id}' cannot report both completePathLengthMeters and partialPrefixLengthMeters.", id));
+
+        if (!route.TryGetProperty("incompletenessReason", out var reasonProp))
+        {
+            issues.Add(new InspectionIssue("REPORT_MISSING_FIELD", InspectionIssueSeverity.Error, $"Navigation route '{id}' is missing 'incompletenessReason'.", id));
+        }
+        else if (status == "complete")
+        {
+            if (reasonProp.ValueKind != JsonValueKind.Null)
+                issues.Add(new InspectionIssue("REPORT_INVALID_NAVIGATION_ROUTE", InspectionIssueSeverity.Error, $"Complete navigation route '{id}' must have null 'incompletenessReason'.", id));
+            if (!completeLen.HasValue)
+                issues.Add(new InspectionIssue("REPORT_INVALID_NAVIGATION_ROUTE", InspectionIssueSeverity.Error, $"Complete navigation route '{id}' must report 'completePathLengthMeters'.", id));
+            if (partialLen.HasValue)
+                issues.Add(new InspectionIssue("REPORT_INVALID_NAVIGATION_ROUTE", InspectionIssueSeverity.Error, $"Complete navigation route '{id}' must not report 'partialPrefixLengthMeters'.", id));
+            if (!reachedGoal || !containsTerminal)
+                issues.Add(new InspectionIssue("REPORT_INVALID_NAVIGATION_ROUTE", InspectionIssueSeverity.Error, $"Complete navigation route '{id}' must report reachedGoalPolygon=true and containsTerminalPoint=true.", id));
+        }
+        else if (statusValid)
+        {
+            if (reasonProp.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(reasonProp.GetString()))
+                issues.Add(new InspectionIssue("REPORT_INVALID_NAVIGATION_ROUTE", InspectionIssueSeverity.Error, $"Non-complete navigation route '{id}' must include a non-empty 'incompletenessReason'.", id));
+            if (completeLen.HasValue)
+                issues.Add(new InspectionIssue("REPORT_INVALID_NAVIGATION_ROUTE", InspectionIssueSeverity.Error, $"Non-complete navigation route '{id}' must not report 'completePathLengthMeters'.", id));
+            if (waypointCount > 0 && !partialLen.HasValue)
+                issues.Add(new InspectionIssue("REPORT_INVALID_NAVIGATION_ROUTE", InspectionIssueSeverity.Error, $"Non-complete navigation route '{id}' with waypoints must report 'partialPrefixLengthMeters'.", id));
+            if (waypointCount == 0 && partialLen.HasValue)
+                issues.Add(new InspectionIssue("REPORT_INVALID_NAVIGATION_ROUTE", InspectionIssueSeverity.Error, $"Navigation route '{id}' with zero waypoints must not report 'partialPrefixLengthMeters'.", id));
+        }
+    }
+
+    private static bool ReadRequiredBoolean(JsonElement obj, string name, string? entityId, List<InspectionIssue> issues)
+    {
+        if (!obj.TryGetProperty(name, out var prop) || prop.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+        {
+            issues.Add(new InspectionIssue("REPORT_MISSING_FIELD", InspectionIssueSeverity.Error, $"Missing or non-boolean field '{name}'.", entityId));
+            return false;
+        }
+        return prop.GetBoolean();
+    }
+
+    private static double? ReadRequiredPositiveDouble(JsonElement obj, string name, string? entityId, List<InspectionIssue> issues)
+    {
+        if (!obj.TryGetProperty(name, out var prop) || prop.ValueKind != JsonValueKind.Number || !prop.TryGetDouble(out var value) || !double.IsFinite(value) || value <= 0d)
+        {
+            issues.Add(new InspectionIssue("REPORT_INVALID_NAVIGATION_ROUTE", InspectionIssueSeverity.Error, $"Field '{name}' must be a positive finite number.", entityId));
+            return null;
+        }
+        return value;
+    }
+
+    private static double? ValidateNullableNonNegativeDouble(JsonElement obj, string name, string? entityId, List<InspectionIssue> issues)
+    {
+        if (!obj.TryGetProperty(name, out var prop))
+        {
+            issues.Add(new InspectionIssue("REPORT_MISSING_FIELD", InspectionIssueSeverity.Error, $"Missing required field '{name}'.", entityId));
+            return null;
+        }
+        if (prop.ValueKind == JsonValueKind.Null)
+            return null;
+        if (prop.ValueKind != JsonValueKind.Number || !prop.TryGetDouble(out var value) || !double.IsFinite(value) || value < 0d)
+        {
+            issues.Add(new InspectionIssue("REPORT_INVALID_NAVIGATION_ROUTE", InspectionIssueSeverity.Error, $"Field '{name}' must be null or a non-negative finite number.", entityId));
+            return null;
+        }
+        return value;
+    }
+
+    private static void ValidateVector3Field(JsonElement obj, string name, bool nullable, string? entityId, List<InspectionIssue> issues)
+    {
+        if (!obj.TryGetProperty(name, out var prop))
+        {
+            issues.Add(new InspectionIssue("REPORT_MISSING_FIELD", InspectionIssueSeverity.Error, $"Missing required field '{name}'.", entityId));
+            return;
+        }
+        if (prop.ValueKind == JsonValueKind.Null)
+        {
+            if (!nullable)
+                issues.Add(new InspectionIssue("REPORT_INVALID_NAVIGATION_ROUTE", InspectionIssueSeverity.Error, $"Field '{name}' must be a 3-element numeric array.", entityId));
+            return;
+        }
+        if (prop.ValueKind != JsonValueKind.Array || prop.GetArrayLength() != 3)
+        {
+            issues.Add(new InspectionIssue("REPORT_INVALID_NAVIGATION_ROUTE", InspectionIssueSeverity.Error, $"Field '{name}' must be a 3-element numeric array.", entityId));
+            return;
+        }
+        foreach (var el in prop.EnumerateArray())
+        {
+            if (el.ValueKind != JsonValueKind.Number || !el.TryGetDouble(out var v) || !double.IsFinite(v))
+            {
+                issues.Add(new InspectionIssue("REPORT_INVALID_NAVIGATION_ROUTE", InspectionIssueSeverity.Error, $"Field '{name}' must contain finite numbers.", entityId));
+                return;
+            }
+        }
     }
 }

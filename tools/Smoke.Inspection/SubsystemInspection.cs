@@ -5,6 +5,7 @@ using Smoke.Mathematics;
 using Smoke.Navigation;
 using Smoke.Physics;
 using Smoke.UI;
+using System.Buffers;
 using System.Numerics;
 using System.Text.Json;
 
@@ -223,10 +224,12 @@ public static class CameraVisibilityInspector
 public enum NavigationInspectionStatus
 {
     Unavailable,
+    EmptyWorld,
     Complete,
     Partial,
-    Disconnected,
+    NoPath,
     Truncated,
+    BudgetExhausted,
     StartProjectionFailed,
     GoalProjectionFailed
 }
@@ -235,15 +238,63 @@ public sealed record NavigationRouteInspection(
     string Id,
     NavigationInspectionStatus Status,
     string? UnavailableReason,
+    NavMeshPathStatus? PlanStatus,
+    NavMeshPathFlags PlanFlags,
     Vector3 Origin,
     Vector3 Target,
+    float ProjectionTolerance,
     Vector3? ProjectedOrigin,
     Vector3? ProjectedTarget,
-    float? OriginDeviation,
-    float? TargetDeviation,
     int WaypointCount,
     int MaxWaypoints,
-    float? PathLengthMeters);
+    int VisitedNodes,
+    float? WaypointPathLengthMeters)
+{
+    /// <summary>Euclidean distance between <see cref="Origin"/> and <see cref="ProjectedOrigin"/>, when projected.</summary>
+    public float? OriginDeviation => ProjectedOrigin is { } projected ? Vector3.Distance(Origin, projected) : null;
+
+    /// <summary>Euclidean distance between <see cref="Target"/> and <see cref="ProjectedTarget"/>, when projected.</summary>
+    public float? TargetDeviation => ProjectedTarget is { } projected ? Vector3.Distance(Target, projected) : null;
+
+    /// <summary>True when the route satisfies both the navigation contract and the caller's projection tolerance.</summary>
+    public bool IsComplete => Status == NavigationInspectionStatus.Complete;
+
+    /// <summary>True when the polygon corridor reached the projected goal polygon.</summary>
+    public bool ReachedGoalPolygon => (PlanFlags & NavMeshPathFlags.ReachedGoalPolygon) != 0;
+
+    /// <summary>True when the last written waypoint is the terminal point of the planned corridor.</summary>
+    public bool ContainsTerminalPoint => (PlanFlags & NavMeshPathFlags.ContainsTerminalPoint) != 0;
+
+    /// <summary>True when the query terminated due to an iteration or buffer limit rather than proven unreachability.</summary>
+    public bool IsResourceLimited => Status is NavigationInspectionStatus.BudgetExhausted or NavigationInspectionStatus.Truncated;
+
+    /// <summary>Total path length in metres when <see cref="IsComplete"/> is true; otherwise <see langword="null"/>.</summary>
+    public float? CompletePathLengthMeters => IsComplete ? WaypointPathLengthMeters : null;
+
+    /// <summary>Prefix length in metres when waypoints were produced for a non-complete route; otherwise <see langword="null"/>.</summary>
+    public float? PartialPrefixLengthMeters => !IsComplete && WaypointCount > 0 ? WaypointPathLengthMeters : null;
+
+    /// <summary>Machine-readable reason explaining why the route is not complete, or <see langword="null"/> when complete.</summary>
+    public string? IncompletenessReason => Status switch
+    {
+        NavigationInspectionStatus.Complete => null,
+        NavigationInspectionStatus.Unavailable => "provider_unavailable",
+        NavigationInspectionStatus.EmptyWorld => "empty_world",
+        NavigationInspectionStatus.StartProjectionFailed =>
+            PlanStatus == NavMeshPathStatus.StartProjectionFailed ? "start_projection_failed" : "start_projection_out_of_tolerance",
+        NavigationInspectionStatus.GoalProjectionFailed =>
+            PlanStatus == NavMeshPathStatus.GoalProjectionFailed ? "goal_projection_failed" : "goal_projection_out_of_tolerance",
+        NavigationInspectionStatus.BudgetExhausted => "iteration_budget_exhausted",
+        NavigationInspectionStatus.Truncated =>
+            (PlanFlags & NavMeshPathFlags.CorridorTruncated) != 0 ? "corridor_truncated" :
+            (PlanFlags & NavMeshPathFlags.InternalBufferTooSmall) != 0 ? "internal_buffer_too_small" :
+            (PlanFlags & NavMeshPathFlags.DestinationBufferTooSmall) != 0 ? "destination_buffer_too_small" :
+            "truncated",
+        NavigationInspectionStatus.NoPath => "no_path",
+        NavigationInspectionStatus.Partial => "corridor_partial",
+        _ => "unknown"
+    };
+}
 
 public sealed record NavigationSubsystemInspection(
     bool Available,
@@ -252,6 +303,8 @@ public sealed record NavigationSubsystemInspection(
 
 public static class NavigationInspectionProvider
 {
+    private const int StackAllocWaypointLimit = 256;
+
     public static NavigationSubsystemInspection Unavailable(string reason) =>
         new(false, reason, []);
 
@@ -265,69 +318,173 @@ public static class NavigationInspectionProvider
         int maxWaypoints = 256)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        if (!float.IsFinite(projectionTolerance) || projectionTolerance <= 0f)
+            throw new ArgumentOutOfRangeException(nameof(projectionTolerance), projectionTolerance, "Projection tolerance must be finite and positive.");
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxWaypoints);
+        if (!float.IsFinite(origin.X) || !float.IsFinite(origin.Y) || !float.IsFinite(origin.Z))
+            throw new ArgumentOutOfRangeException(nameof(origin), "Origin coordinates must be finite.");
+        if (!float.IsFinite(target.X) || !float.IsFinite(target.Y) || !float.IsFinite(target.Z))
+            throw new ArgumentOutOfRangeException(nameof(target), "Target coordinates must be finite.");
 
         if (query is null)
         {
             return new NavigationRouteInspection(
-                id, NavigationInspectionStatus.Unavailable, "NavMeshQuery provider was not supplied.",
-                origin, target, null, null, null, null, 0, maxWaypoints, null);
+                Id: id,
+                Status: NavigationInspectionStatus.Unavailable,
+                UnavailableReason: "NavMeshQuery provider was not supplied.",
+                PlanStatus: null,
+                PlanFlags: NavMeshPathFlags.None,
+                Origin: origin,
+                Target: target,
+                ProjectionTolerance: projectionTolerance,
+                ProjectedOrigin: null,
+                ProjectedTarget: null,
+                WaypointCount: 0,
+                MaxWaypoints: maxWaypoints,
+                VisitedNodes: 0,
+                WaypointPathLengthMeters: null);
         }
 
         var extents = new Vector3(projectionTolerance);
-        if (!query.TryFindNearestPoint(origin, extents, out var projectedOrigin, filter) ||
+        Vector3[]? rented = null;
+        Span<Vector3> buffer = maxWaypoints <= StackAllocWaypointLimit
+            ? stackalloc Vector3[maxWaypoints]
+            : (rented = ArrayPool<Vector3>.Shared.Rent(maxWaypoints)).AsSpan(0, maxWaypoints);
+
+        try
+        {
+            var result = query.PlanPath(origin, target, buffer, extents, in filter);
+            float? length = null;
+            if (result.Count > 0)
+            {
+                var sum = 0f;
+                for (var i = 1; i < result.Count; i++)
+                    sum += Vector3.Distance(buffer[i - 1], buffer[i]);
+                length = sum;
+            }
+
+            var status = ClassifyStatus(result, origin, target, projectionTolerance);
+            string? unavailableReason = status == NavigationInspectionStatus.EmptyWorld
+                ? "Navigation world has no walkable polygons."
+                : null;
+
+            return new NavigationRouteInspection(
+                Id: id,
+                Status: status,
+                UnavailableReason: unavailableReason,
+                PlanStatus: result.Status,
+                PlanFlags: result.Flags,
+                Origin: origin,
+                Target: target,
+                ProjectionTolerance: projectionTolerance,
+                ProjectedOrigin: result.ProjectedStart,
+                ProjectedTarget: result.ProjectedGoal,
+                WaypointCount: result.Count,
+                MaxWaypoints: maxWaypoints,
+                VisitedNodes: result.VisitedNodes,
+                WaypointPathLengthMeters: length);
+        }
+        finally
+        {
+            if (rented is not null)
+                ArrayPool<Vector3>.Shared.Return(rented);
+        }
+    }
+
+    private static NavigationInspectionStatus ClassifyStatus(
+        in NavMeshPathResult result,
+        Vector3 origin,
+        Vector3 target,
+        float projectionTolerance)
+    {
+        if (result.Status == NavMeshPathStatus.EmptyWorld)
+            return NavigationInspectionStatus.EmptyWorld;
+
+        if (result.Status == NavMeshPathStatus.StartProjectionFailed ||
+            result.ProjectedStart is not { } projectedOrigin ||
             Vector3.Distance(origin, projectedOrigin) > projectionTolerance)
         {
-            return new NavigationRouteInspection(
-                id, NavigationInspectionStatus.StartProjectionFailed, null,
-                origin, target, null, null, null, null, 0, maxWaypoints, null);
+            return NavigationInspectionStatus.StartProjectionFailed;
         }
 
-        if (!query.TryFindNearestPoint(target, extents, out var projectedTarget, filter) ||
+        if (result.Status == NavMeshPathStatus.GoalProjectionFailed ||
+            result.ProjectedGoal is not { } projectedTarget ||
             Vector3.Distance(target, projectedTarget) > projectionTolerance)
         {
-            return new NavigationRouteInspection(
-                id, NavigationInspectionStatus.GoalProjectionFailed, null,
-                origin, target, projectedOrigin, null,
-                Vector3.Distance(origin, projectedOrigin), null, 0, maxWaypoints, null);
+            return NavigationInspectionStatus.GoalProjectionFailed;
         }
 
-        var originDev = Vector3.Distance(origin, projectedOrigin);
-        var targetDev = Vector3.Distance(target, projectedTarget);
+        if (result.IsComplete)
+            return NavigationInspectionStatus.Complete;
 
-        var buffer = new Vector3[maxWaypoints];
-        var count = query.FindPath(projectedOrigin, projectedTarget, buffer, extents, out var isPartial, filter);
-        float? length = null;
-        if (count > 0)
-        {
-            var sum = 0f;
-            for (var i = 1; i < count; i++)
-                sum += Vector3.Distance(buffer[i - 1], buffer[i]);
-            length = sum;
-        }
+        if (result.IterationBudgetExhausted)
+            return NavigationInspectionStatus.BudgetExhausted;
 
-        NavigationInspectionStatus status;
-        if (count == 0)
-        {
-            status = NavigationInspectionStatus.Disconnected;
-        }
-        else if (count >= maxWaypoints && Vector3.Distance(buffer[count - 1], projectedTarget) > projectionTolerance)
-        {
-            status = NavigationInspectionStatus.Truncated;
-        }
-        else if (isPartial || Vector3.Distance(buffer[count - 1], projectedTarget) > projectionTolerance)
-        {
-            status = NavigationInspectionStatus.Partial;
-        }
-        else
-        {
-            status = NavigationInspectionStatus.Complete;
-        }
+        if (result.CorridorTruncated)
+            return NavigationInspectionStatus.Truncated;
 
-        return new NavigationRouteInspection(
-            id, status, null,
-            origin, target, projectedOrigin, projectedTarget,
-            originDev, targetDev, count, maxWaypoints, length);
+        if (result.ReachedGoalPolygon && (result.DestinationBufferTooSmall || result.InternalBufferTooSmall))
+            return NavigationInspectionStatus.Truncated;
+
+        if (result.Status == NavMeshPathStatus.NoPath)
+            return NavigationInspectionStatus.NoPath;
+
+        return NavigationInspectionStatus.Partial;
+    }
+
+    internal static string FormatInspectionStatus(NavigationInspectionStatus status) => status switch
+    {
+        NavigationInspectionStatus.Unavailable => "unavailable",
+        NavigationInspectionStatus.EmptyWorld => "empty_world",
+        NavigationInspectionStatus.Complete => "complete",
+        NavigationInspectionStatus.Partial => "partial",
+        NavigationInspectionStatus.NoPath => "no_path",
+        NavigationInspectionStatus.Truncated => "truncated",
+        NavigationInspectionStatus.BudgetExhausted => "budget_exhausted",
+        NavigationInspectionStatus.StartProjectionFailed => "start_projection_failed",
+        NavigationInspectionStatus.GoalProjectionFailed => "goal_projection_failed",
+        _ => throw new InvalidOperationException($"Unsupported navigation inspection status: {status}.")
+    };
+
+    internal static string FormatPlanStatus(NavMeshPathStatus status) => status switch
+    {
+        NavMeshPathStatus.EmptyWorld => "empty_world",
+        NavMeshPathStatus.DestinationEmpty => "destination_empty",
+        NavMeshPathStatus.StartProjectionFailed => "start_projection_failed",
+        NavMeshPathStatus.GoalProjectionFailed => "goal_projection_failed",
+        NavMeshPathStatus.NoPath => "no_path",
+        NavMeshPathStatus.Complete => "complete",
+        NavMeshPathStatus.Partial => "partial",
+        _ => throw new InvalidOperationException($"Unsupported navigation path status: {status}.")
+    };
+
+    internal static void WritePlanFlagsArray(Utf8JsonWriter writer, NavMeshPathFlags flags)
+    {
+        writer.WriteStartArray("planFlags");
+        if ((flags & NavMeshPathFlags.CorridorPartial) != 0) writer.WriteStringValue("corridor_partial");
+        if ((flags & NavMeshPathFlags.IterationBudgetExhausted) != 0) writer.WriteStringValue("iteration_budget_exhausted");
+        if ((flags & NavMeshPathFlags.CorridorTruncated) != 0) writer.WriteStringValue("corridor_truncated");
+        if ((flags & NavMeshPathFlags.DestinationBufferTooSmall) != 0) writer.WriteStringValue("destination_buffer_too_small");
+        if ((flags & NavMeshPathFlags.InternalBufferTooSmall) != 0) writer.WriteStringValue("internal_buffer_too_small");
+        if ((flags & NavMeshPathFlags.ReachedGoalPolygon) != 0) writer.WriteStringValue("reached_goal_polygon");
+        if ((flags & NavMeshPathFlags.ContainsTerminalPoint) != 0) writer.WriteStringValue("contains_terminal_point");
+        writer.WriteEndArray();
+    }
+
+    internal static string FormatPlanFlagsString(NavMeshPathFlags flags)
+    {
+        if (flags == NavMeshPathFlags.None)
+            return "none";
+
+        var parts = new List<string>(7);
+        if ((flags & NavMeshPathFlags.CorridorPartial) != 0) parts.Add("corridor_partial");
+        if ((flags & NavMeshPathFlags.IterationBudgetExhausted) != 0) parts.Add("iteration_budget_exhausted");
+        if ((flags & NavMeshPathFlags.CorridorTruncated) != 0) parts.Add("corridor_truncated");
+        if ((flags & NavMeshPathFlags.DestinationBufferTooSmall) != 0) parts.Add("destination_buffer_too_small");
+        if ((flags & NavMeshPathFlags.InternalBufferTooSmall) != 0) parts.Add("internal_buffer_too_small");
+        if ((flags & NavMeshPathFlags.ReachedGoalPolygon) != 0) parts.Add("reached_goal_polygon");
+        if ((flags & NavMeshPathFlags.ContainsTerminalPoint) != 0) parts.Add("contains_terminal_point");
+        return string.Join(",", parts);
     }
 }
 
@@ -750,17 +907,28 @@ public sealed class SubsystemInspectionBundle
             {
                 writer.WriteStartObject();
                 writer.WriteString("id", r.Id);
-                writer.WriteString("status", r.Status.ToString().ToLowerInvariant());
+                writer.WriteString("status", NavigationInspectionProvider.FormatInspectionStatus(r.Status));
                 WriteNullableString(writer, "unavailableReason", r.UnavailableReason);
+                if (r.PlanStatus is { } ps)
+                    writer.WriteString("planStatus", NavigationInspectionProvider.FormatPlanStatus(ps));
+                else
+                    writer.WriteNull("planStatus");
+                NavigationInspectionProvider.WritePlanFlagsArray(writer, r.PlanFlags);
+                WriteFiniteFloatProperty(writer, "projectionTolerance", r.ProjectionTolerance);
                 WriteVector3Property(writer, "origin", r.Origin);
                 WriteVector3Property(writer, "target", r.Target);
                 WriteNullableVector3(writer, "projectedOrigin", r.ProjectedOrigin);
                 WriteNullableVector3(writer, "projectedTarget", r.ProjectedTarget);
-                if (r.OriginDeviation is { } od) writer.WriteNumber("originDeviation", od); else writer.WriteNull("originDeviation");
-                if (r.TargetDeviation is { } td) writer.WriteNumber("targetDeviation", td); else writer.WriteNull("targetDeviation");
+                WriteNullableFiniteFloat(writer, "originDeviation", r.OriginDeviation);
+                WriteNullableFiniteFloat(writer, "targetDeviation", r.TargetDeviation);
                 writer.WriteNumber("waypointCount", r.WaypointCount);
                 writer.WriteNumber("maxWaypoints", r.MaxWaypoints);
-                if (r.PathLengthMeters is { } len) writer.WriteNumber("pathLengthMeters", len); else writer.WriteNull("pathLengthMeters");
+                writer.WriteNumber("visitedNodes", r.VisitedNodes);
+                writer.WriteBoolean("reachedGoalPolygon", r.ReachedGoalPolygon);
+                writer.WriteBoolean("containsTerminalPoint", r.ContainsTerminalPoint);
+                WriteNullableFiniteFloat(writer, "completePathLengthMeters", r.CompletePathLengthMeters);
+                WriteNullableFiniteFloat(writer, "partialPrefixLengthMeters", r.PartialPrefixLengthMeters);
+                WriteNullableString(writer, "incompletenessReason", r.IncompletenessReason);
                 writer.WriteEndObject();
             }
             writer.WriteEndArray();
@@ -913,6 +1081,21 @@ public sealed class SubsystemInspectionBundle
         }
 
         writer.WriteEndObject();
+    }
+
+    private static void WriteFiniteFloatProperty(Utf8JsonWriter writer, string name, float value)
+    {
+        if (!float.IsFinite(value))
+            throw new InvalidOperationException($"Subsystem inspection property '{name}' contains a non-finite float value.");
+        writer.WriteNumber(name, value == 0f ? 0f : value);
+    }
+
+    private static void WriteNullableFiniteFloat(Utf8JsonWriter writer, string name, float? value)
+    {
+        if (value is { } number)
+            WriteFiniteFloatProperty(writer, name, number);
+        else
+            writer.WriteNull(name);
     }
 
     private static void WriteNullableString(Utf8JsonWriter writer, string name, string? value)

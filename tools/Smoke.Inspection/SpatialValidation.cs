@@ -57,11 +57,11 @@ public sealed partial class SpatialValidation
         ArgumentOutOfRangeException.ThrowIfNotFinite(value);
     }
 
-    private void Missing(string id, string reason, bool required)
+    private void Missing(string id, string reason, bool required, IReadOnlyList<InspectionDetail>? details = null)
     {
         if (required) _inconclusive++;
         else { _skipped++; _optionalMissing++; }
-        _issues.Add(new("SPATIAL_INCONCLUSIVE", required ? InspectionIssueSeverity.Error : InspectionIssueSeverity.Info, reason, id));
+        _issues.Add(new("SPATIAL_INCONCLUSIVE", required ? InspectionIssueSeverity.Error : InspectionIssueSeverity.Info, reason, id, details));
     }
 
     /// <summary>Tests the intersection lengths of visual bounds, not a physical penetration depth.</summary>
@@ -160,30 +160,105 @@ public sealed partial class SpatialValidation
         NonNegative(start.Length());
         NonNegative(goal.Length());
         Count("route");
-        if (query is null) { Missing(id, "Navigation query unavailable.", required); return; }
-        var extents = new Vector3(tolerance);
-        var reason = "";
-        var waypointCount = 0;
-        if (!query.TryFindNearestPoint(start, extents, out var from, filter) || Vector3.Distance(start, from) > tolerance)
-            reason = "start_projection";
-        else if (!query.TryFindNearestPoint(goal, extents, out var to, filter) || Vector3.Distance(goal, to) > tolerance)
-            reason = "goal_projection";
-        else
+        var route = NavigationInspectionProvider.QueryRoute(id, query, start, goal, tolerance, filter, maxWaypoints);
+        EvaluateNavigationRoute(id, route, unreachableCode: "SPATIAL_UNREACHABLE", required: required);
+    }
+
+    private void EvaluateNavigationRoute(
+        string id,
+        NavigationRouteInspection route,
+        string unreachableCode,
+        bool required,
+        IReadOnlyList<InspectionDetail>? extraDetails = null)
+    {
+        if (route.IsComplete)
+            return;
+
+        var details = BuildNavigationDetails(route, extraDetails);
+        var reason = route.IncompletenessReason ?? "unknown";
+
+        switch (route.Status)
         {
-            var path = maxWaypoints <= 256 ? stackalloc Vector3[maxWaypoints] : new Vector3[maxWaypoints];
-            waypointCount = query.FindPath(from, to, path, extents, out var partial, filter);
-            if (waypointCount == 0) reason = "no_path";
-            else if (waypointCount >= maxWaypoints && Vector3.Distance(path[waypointCount - 1], to) > tolerance) reason = "truncated";
-            else if (partial) reason = "partial";
-            else if (Vector3.Distance(path[waypointCount - 1], to) > tolerance) reason = "incomplete";
-            else return;
+            case NavigationInspectionStatus.Unavailable:
+                Missing(id, route.UnavailableReason ?? "Navigation query unavailable.", required, details);
+                return;
+
+            case NavigationInspectionStatus.EmptyWorld:
+                Missing(id, route.UnavailableReason ?? "Navigation world has no walkable polygons.", required, details);
+                return;
+
+            case NavigationInspectionStatus.BudgetExhausted:
+            case NavigationInspectionStatus.Truncated:
+                _inconclusive++;
+                _issues.Add(new(
+                    "SPATIAL_INCONCLUSIVE",
+                    InspectionIssueSeverity.Error,
+                    $"Navigation result is inconclusive due to resource limit ({reason}).",
+                    id,
+                    details));
+                return;
+
+            case NavigationInspectionStatus.StartProjectionFailed:
+            case NavigationInspectionStatus.GoalProjectionFailed:
+                _issues.Add(new(
+                    "SPATIAL_PROJECTION_FAILED",
+                    InspectionIssueSeverity.Error,
+                    $"Navigation projection failed ({reason}).",
+                    id,
+                    details));
+                return;
+
+            default:
+                _issues.Add(new(
+                    unreachableCode,
+                    InspectionIssueSeverity.Error,
+                    $"Navigation failed ({reason}).",
+                    id,
+                    details));
+                return;
         }
-        _issues.Add(new("SPATIAL_UNREACHABLE", InspectionIssueSeverity.Error, $"Navigation failed ({reason}).", id,
-            [Text("reason", reason), Number("tolerance", tolerance),
-             new("waypointCount", InspectionDetailValue.FromInt64(waypointCount)),
-             new("maxWaypoints", InspectionDetailValue.FromInt64(maxWaypoints)),
-             new("start", InspectionDetailValue.FromVector3(start)),
-             new("goal", InspectionDetailValue.FromVector3(goal))]));
+    }
+
+    private static List<InspectionDetail> BuildNavigationDetails(
+        NavigationRouteInspection route,
+        IReadOnlyList<InspectionDetail>? extraDetails)
+    {
+        var details = new List<InspectionDetail>(16 + (extraDetails?.Count ?? 0))
+        {
+            Text("navigationStatus", NavigationInspectionProvider.FormatInspectionStatus(route.Status)),
+            Text("reason", route.IncompletenessReason ?? "complete"),
+            new("planStatus", route.PlanStatus is { } ps
+                ? InspectionDetailValue.FromString(NavigationInspectionProvider.FormatPlanStatus(ps))
+                : InspectionDetailValue.Null),
+            Text("planFlags", NavigationInspectionProvider.FormatPlanFlagsString(route.PlanFlags)),
+            new("reachedGoalPolygon", InspectionDetailValue.FromBoolean(route.ReachedGoalPolygon)),
+            new("containsTerminalPoint", InspectionDetailValue.FromBoolean(route.ContainsTerminalPoint)),
+            Number("tolerance", route.ProjectionTolerance),
+            new("waypointCount", InspectionDetailValue.FromInt64(route.WaypointCount)),
+            new("maxWaypoints", InspectionDetailValue.FromInt64(route.MaxWaypoints)),
+            new("visitedNodes", InspectionDetailValue.FromInt64(route.VisitedNodes)),
+            new("start", InspectionDetailValue.FromVector3(route.Origin)),
+            new("goal", InspectionDetailValue.FromVector3(route.Target))
+        };
+
+        if (route.ProjectedOrigin is { } projectedOrigin)
+            details.Add(new("projectedStart", InspectionDetailValue.FromVector3(projectedOrigin)));
+        if (route.ProjectedTarget is { } projectedTarget)
+            details.Add(new("projectedGoal", InspectionDetailValue.FromVector3(projectedTarget)));
+        if (route.OriginDeviation is { } originDev)
+            details.Add(Number("originDeviation", originDev));
+        if (route.TargetDeviation is { } targetDev)
+            details.Add(Number("targetDeviation", targetDev));
+        if (route.PartialPrefixLengthMeters is { } prefixLen)
+            details.Add(Number("partialPrefixLengthMeters", prefixLen));
+
+        if (extraDetails is not null)
+        {
+            for (var i = 0; i < extraDetails.Count; i++)
+                details.Add(extraDetails[i]);
+        }
+
+        return details;
     }
 
     public string WriteToRunDirectory(string runDirectory)
