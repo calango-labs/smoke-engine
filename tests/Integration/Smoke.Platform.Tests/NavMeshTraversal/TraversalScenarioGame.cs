@@ -1,6 +1,7 @@
 using Smoke.Diagnostics;
 using Smoke.Hosting;
 using Smoke.Inspection;
+using Smoke.Mathematics;
 using Smoke.Navigation;
 using Smoke.Physics;
 using System.Diagnostics;
@@ -12,14 +13,22 @@ internal enum WorldMutationKind
 {
     CloseDoorSynced,
     CloseDoorPhysicalOnly,
-    OpenDoorSynced
+    OpenDoorSynced,
+    SpawnUnexpectedPhysicalBarrier
 }
 
 internal readonly record struct ScheduledWorldMutation(
     string DoorId,
     WorldMutationKind Kind,
     int? TriggerAtStep = null,
-    float? TriggerWhenAgentZLessOrEqual = null);
+    float? TriggerWhenAgentZLessOrEqual = null,
+    Vector3? BarrierCenter = null,
+    Vector3? BarrierSize = null);
+
+internal readonly record struct DiscoveredPhysicalObstacle(
+    BoundingBox3 ColliderBounds,
+    string? MatchedSemanticEntityId,
+    NavMeshObstacleId RegisteredNavObstacleId);
 
 internal enum PlanTriggerReason
 {
@@ -176,6 +185,7 @@ internal sealed class TraversalScenarioGame : Game
     private int _planQueryCount;
     private int _replanCount;
     private int _consecutivePhysicalBlockSteps;
+    private Vector3 _lastDesiredHorizontalDirection;
     private float _minEuclideanDistanceObserved = float.PositiveInfinity;
     private float _maxEuclideanIncreaseAfterMin;
     private string _currentPhase = "load";
@@ -640,6 +650,87 @@ internal sealed class TraversalScenarioGame : Game
         }
     }
 
+    /// <summary>
+    /// Discovers the physical collider currently blocking the character via
+    /// <see cref="CharacterController.TryGetPathObstacle"/>, correlates it against inspected scene
+    /// bounds when a semantic entity matches, and registers a matching NavMesh box obstacle without
+    /// requiring the caller to know which door or barrier caused the stall.
+    /// </summary>
+    public bool TryDiscoverAndSynchronizeBlockingObstacle(
+        out DiscoveredPhysicalObstacle discovered,
+        float probeDistanceMeters = 1.5f)
+    {
+        discovered = default;
+        if (_character is null || _navMesh is null)
+            return false;
+
+        var probeDir = _lastDesiredHorizontalDirection;
+        if (probeDir.LengthSquared() <= 1e-6f && _follower.HasActivePlan)
+        {
+            var sample = _follower.Evaluate(AgentFeetPosition);
+            probeDir = sample.DesiredHorizontalDirection;
+        }
+        if (probeDir.LengthSquared() <= 1e-6f)
+            return false;
+
+        probeDir = Vector3.Normalize(new Vector3(probeDir.X, 0f, probeDir.Z));
+        var fromFeet = AgentFeetPosition;
+        var toFeet = fromFeet + probeDir * probeDistanceMeters;
+
+        if (!_character.TryGetPathObstacle(fromFeet, toFeet, out var rawBounds))
+            return false;
+
+        var colliderBounds = new BoundingBox3(rawBounds.Min, rawBounds.Max);
+        var center = (rawBounds.Min + rawBounds.Max) * 0.5f;
+        var halfExtents = (rawBounds.Max - rawBounds.Min) * 0.5f;
+
+        // Correlate physical collider AABB with visible semantic entities via SceneInspector (optional).
+        string? matchedId = null;
+        var snapshot = SceneInspector.Capture(Scene, new SceneInspectionRequest
+        {
+            Scenario = Layout.Name,
+            Checkpoint = "discover-obstacle",
+            SimulationStep = FixedStepCount,
+            Bindings = _bindings
+        });
+
+        if (snapshot.Status == InspectionStatus.Passed)
+        {
+            var bestScore = 0.35f;
+            for (var i = 0; i < snapshot.Entities.Count; i++)
+            {
+                var entity = snapshot.Entities[i];
+                if (!entity.Visible || entity.BoundsWorld is not { } entityBounds)
+                    continue;
+                if (string.Equals(entity.Id, "agent", StringComparison.Ordinal) ||
+                    entity.Id.StartsWith("floor.", StringComparison.Ordinal))
+                    continue;
+
+                var entityCenter = (entityBounds.Min + entityBounds.Max) * 0.5f;
+                var entityHalf = (entityBounds.Max - entityBounds.Min) * 0.5f;
+                var score = Vector3.Distance(center, entityCenter) + Vector3.Distance(halfExtents, entityHalf);
+                if (score < bestScore)
+                {
+                    bestScore = score;
+                    matchedId = entity.Id;
+                }
+            }
+        }
+
+        var obstacleId = _navMesh.AddBoxObstacle(center, halfExtents);
+        if (matchedId is not null && _doors.TryGetValue(matchedId, out var matchedDoor) && !matchedDoor.IsNavBlocked)
+            matchedDoor.NavObstacleId = obstacleId;
+
+        _navMeshUpdatePending = true;
+        _knownWorldMutationRevision++;
+        HasPendingWorldInvalidation = true;
+
+        discovered = new DiscoveredPhysicalObstacle(colliderBounds, matchedId, obstacleId);
+        RecordTransition(_currentPhase, "obstacle_discovered_and_synced",
+            $"entity={matchedId ?? "<anonymous>"}, center={center}, halfExtents={halfExtents}");
+        return true;
+    }
+
     protected override void Update(float deltaTime)
     {
         FixedStepCount++;
@@ -694,6 +785,7 @@ internal sealed class TraversalScenarioGame : Game
 
                 if (sample.DesiredHorizontalDirection != Vector3.Zero)
                 {
+                    _lastDesiredHorizontalDirection = sample.DesiredHorizontalDirection;
                     desiredHorizontal = new Vector2(
                         sample.DesiredHorizontalDirection.X * _options.MoveSpeedMetersPerSecond,
                         sample.DesiredHorizontalDirection.Z * _options.MoveSpeedMetersPerSecond);
@@ -774,16 +866,29 @@ internal sealed class TraversalScenarioGame : Game
                 continue;
 
             _executedMutations[i] = true;
-            ApplyDoorMutation(mutation.DoorId, mutation.Kind);
+            ApplyDoorMutation(mutation);
         }
     }
 
-    private void ApplyDoorMutation(string doorId, WorldMutationKind kind)
+    private void ApplyDoorMutation(in ScheduledWorldMutation mutation)
     {
-        if (_physics is null || _navMesh is null || !_doors.TryGetValue(doorId, out var door))
+        if (_physics is null || _navMesh is null)
             return;
 
-        switch (kind)
+        if (mutation.Kind == WorldMutationKind.SpawnUnexpectedPhysicalBarrier)
+        {
+            var center = mutation.BarrierCenter ?? throw new InvalidOperationException("BarrierCenter is required for SpawnUnexpectedPhysicalBarrier.");
+            var size = mutation.BarrierSize ?? throw new InvalidOperationException("BarrierSize is required for SpawnUnexpectedPhysicalBarrier.");
+            _physics.AddStaticBox(size, center);
+            RecordTransition(_currentPhase, "unexpected_physical_barrier_spawned", $"id={mutation.DoorId}, center={center}, size={size}");
+            return;
+        }
+
+        if (!_doors.TryGetValue(mutation.DoorId, out var door))
+            return;
+
+        var doorId = mutation.DoorId;
+        switch (mutation.Kind)
         {
             case WorldMutationKind.CloseDoorSynced:
                 if (!door.IsPhysicallyClosed)
