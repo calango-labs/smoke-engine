@@ -9,7 +9,9 @@ namespace Smoke.Platform.Tests;
 
 public sealed class SimulationReplayTests : IDisposable
 {
-    private readonly string _root = Directory.CreateTempSubdirectory().FullName;
+    // The macOS temporary directory can have a symlink ancestor, which replay evidence rejects.
+    private readonly string _root = Directory.CreateDirectory(
+        Path.Combine(AppContext.BaseDirectory, $"smoke-replay-{Guid.NewGuid():N}")).FullName;
     private static CancellationToken Token => TestContext.Current.CancellationToken;
     private string FilePath(string name = "replay.json") => Path.Combine(_root, "edges", "end", "simulation", name);
     public void Dispose() => Directory.Delete(_root, true);
