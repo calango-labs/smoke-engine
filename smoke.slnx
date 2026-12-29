@@ -1,5 +1,6 @@
 <Solution>
   <Folder Name="/Engine/">
+    <Project Path="src/Smoke/Smoke.csproj" />
     <Project Path="src/Smoke.Animation/Smoke.Animation.csproj" />
     <Project Path="src/Smoke.Assets/Smoke.Assets.csproj" />
     <Project Path="src/Smoke.Assets.Authoring/Smoke.Assets.Authoring.csproj" />
@@ -8,7 +9,6 @@
     <Project Path="src/Smoke.Diagnostics/Smoke.Diagnostics.csproj" />
     <Project Path="src/Smoke.Extensions/Smoke.Extensions.csproj" />
     <Project Path="src/Smoke.GameFramework/Smoke.GameFramework.csproj" />
-    <Project Path="src/Smoke.GameFramework.Runtime/Smoke.GameFramework.Runtime.csproj" />
     <Project Path="src/Smoke.Graphics.Abstractions/Smoke.Graphics.Abstractions.csproj" />
     <Project Path="src/Smoke.Graphics.Vulkan/Smoke.Graphics.Vulkan.csproj" />
     <Project Path="src/Smoke.Mathematics/Smoke.Mathematics.csproj" />

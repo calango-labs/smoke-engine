@@ -13,7 +13,7 @@
     <ProjectReference Include="../../../src/Smoke.Platform/Smoke.Platform.csproj" />
     <ProjectReference Include="../../../src/Smoke.Platform.Windows/Smoke.Platform.Windows.csproj" />
     <ProjectReference Include="../../../src/Smoke.Platform.Sdl/Smoke.Platform.Sdl.csproj" />
-    <ProjectReference Include="../../../src/Smoke.GameFramework.Runtime/Smoke.GameFramework.Runtime.csproj" />
+    <ProjectReference Include="../../../src/Smoke/Smoke.csproj" />
     <ProjectReference Include="../../../src/Smoke.Runtime/Smoke.Runtime.csproj" />
     <ProjectReference Include="../../../tools/Smoke.Inspection/Smoke.Inspection.csproj" />
     <ProjectReference Include="../../../tools/Smoke.Perf/Smoke.Perf.csproj" />

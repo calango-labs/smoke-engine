@@ -4,7 +4,7 @@ Smoke is a modular 3D engine designed for building games with AI coding agents. 
 
 ## Create a game
 
-In a .NET 11 console project, reference [Smoke.GameFramework.Runtime](src/Smoke.GameFramework.Runtime) and replace `Program.cs` with the code below. Use **WASD** to move the cube and collect the gold sphere.
+In a .NET 11 console project, reference [Smoke](src/Smoke) and replace `Program.cs` with the code below. Use **WASD** to move the cube and collect the gold sphere.
 
 ```csharp
 using Smoke;
