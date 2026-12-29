@@ -112,7 +112,7 @@ public sealed class ArchitectureModularityTests
             "Smoke.Platform.Windows",
             "Smoke.Platform.Sdl",
             "Smoke.Runtime",
-            "Smoke.GameFramework.Runtime"
+            "Smoke"
         };
 
         var dependencies = Dependencies(graph, "Smoke.GameFramework");
@@ -138,7 +138,7 @@ public sealed class ArchitectureModularityTests
             "Smoke.Platform.Sdl",
             "Smoke.Runtime",
             "Smoke.GameFramework",
-            "Smoke.GameFramework.Runtime"
+            "Smoke"
         };
 
         var dependencies = Dependencies(graph, projectName);

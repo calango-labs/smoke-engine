@@ -8,6 +8,6 @@
     <ProjectReference Include="../Smoke.Extensions/Smoke.Extensions.csproj" />
     <ProjectReference Include="../Smoke.Platform/Smoke.Platform.csproj" />
     <ProjectReference Include="../Smoke.GameFramework/Smoke.GameFramework.csproj" />
-    <ProjectReference Include="../Smoke.GameFramework.Runtime/Smoke.GameFramework.Runtime.csproj" />
+    <ProjectReference Include="../Smoke/Smoke.csproj" />
   </ItemGroup>
 </Project>

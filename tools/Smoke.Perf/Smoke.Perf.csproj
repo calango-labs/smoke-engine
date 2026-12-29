@@ -9,7 +9,7 @@
     <ProjectReference Include="../../src/Smoke.Core/Smoke.Core.csproj" />
     <ProjectReference Include="../../src/Smoke.Diagnostics/Smoke.Diagnostics.csproj" />
     <ProjectReference Include="../../src/Smoke.GameFramework/Smoke.GameFramework.csproj" />
-    <ProjectReference Include="../../src/Smoke.GameFramework.Runtime/Smoke.GameFramework.Runtime.csproj" />
+    <ProjectReference Include="../../src/Smoke/Smoke.csproj" />
     <ProjectReference Include="../../src/Smoke.Graphics.Abstractions/Smoke.Graphics.Abstractions.csproj" />
     <ProjectReference Include="../../src/Smoke.Graphics.Vulkan/Smoke.Graphics.Vulkan.csproj" />
     <ProjectReference Include="../../src/Smoke.Mathematics/Smoke.Mathematics.csproj" />

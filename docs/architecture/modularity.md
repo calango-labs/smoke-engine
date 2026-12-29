@@ -48,9 +48,9 @@ flowchart TD
     RT --> GfxVk
     RT --> PlatWin
     RT --> PlatSdl
-    GFRT[Smoke.GameFramework.Runtime] --> GF
-    GFRT --> RT
-    Beacon[samples/BeaconRun] --> GFRT
+    Smoke[Smoke] --> GF
+    Smoke --> RT
+    Beacon[samples/BeaconRun] --> Smoke
 ```
 
 ## Before vs After Internal Coupling
@@ -85,7 +85,7 @@ Enforced by `tests/Integration/Smoke.Platform.Tests/ArchitectureModularityTests.
 
 - **No circular dependencies** across `src/*.csproj`.
 - **No engine → sample/test references**.
-- **`Smoke.GameFramework`** stays portable: no references to `Smoke.Graphics.Vulkan`, `Smoke.Platform.Windows`, `Smoke.Platform.Sdl`, `Smoke.Runtime`, or `Smoke.GameFramework.Runtime`.
+- **`Smoke.GameFramework`** stays portable: no references to `Smoke.Graphics.Vulkan`, `Smoke.Platform.Windows`, `Smoke.Platform.Sdl`, `Smoke.Runtime`, or `Smoke`.
 - **Core subsystems** (`Smoke.Core`, `Smoke.Mathematics`, `Smoke.Physics`, `Smoke.Audio`, `Smoke.Animation`, `Smoke.Navigation`) stay free of graphics and platform backends.
 
 ## Adding an Optional Feature Without Native AOT Retention

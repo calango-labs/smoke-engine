@@ -18,7 +18,7 @@ Before adding an API, trace one existing caller to its implementation and tests.
 
 - Put reusable algorithms and data in the subsystem that owns them. Keep subsystem code usable without starting a game.
 - Put portable gameplay features such as scenes, input and UI in Smoke.GameFramework. Preserve headless use. Keep window creation and concrete graphics backends out of this assembly.
-- Put the Game lifecycle and game-facing window integration in Smoke.GameFramework.Runtime. Smoke.Runtime connects the lower-level engine services to platform and graphics backends.
+- Put the Game lifecycle and game-facing window integration in Smoke. Smoke.Runtime connects the lower-level engine services to platform and graphics backends.
 - Keep shared graphics contracts in Smoke.Graphics.Abstractions and Vulkan details in Smoke.Graphics.Vulkan. Keep native platform calls in the corresponding platform backend.
 - Keep sample rules and tuning in samples/BeaconRun. For example, changing beacon order or flight speed should only require sample code.
 
