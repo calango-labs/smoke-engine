@@ -1,6 +1,5 @@
 using Silk.NET.Vulkan;
 using Smoke.Graphics.Abstractions;
-using System.Runtime.InteropServices;
 
 namespace Smoke.Graphics.Vulkan;
 
@@ -17,7 +16,8 @@ public sealed unsafe class VulkanDeviceProbe : IGraphicsDeviceProbe
             var flags = VulkanInstanceExtensions.AddPortability(vk, extensionNames);
             using var extensions = new Utf8NameList(extensionNames);
             // Request the same version as the renderer. Device properties report each device's own version.
-            var requested = VulkanApiVersion.SelectInstanceVersion(VulkanApiVersion.GetLoaderVersion(vk));
+            var loaderVersion = VulkanApiVersion.GetLoaderVersion(vk);
+            var requested = VulkanApiVersion.SelectInstanceVersion(loaderVersion);
             var appInfo = new ApplicationInfo { SType = StructureType.ApplicationInfo, ApiVersion = VulkanApiVersion.Pack(requested) };
             var createInfo = new InstanceCreateInfo
             {
@@ -50,19 +50,7 @@ public sealed unsafe class VulkanDeviceProbe : IGraphicsDeviceProbe
 
             var output = new GraphicsDeviceInfo[count];
             for (var index = 0; index < count; index++)
-            {
-                var properties = vk.GetPhysicalDeviceProperties(devices[index]);
-                byte* namePointer = properties.DeviceName;
-                var name = Marshal.PtrToStringUTF8((nint)namePointer) ?? "Unknown Vulkan device";
-                var apiMajor = (properties.ApiVersion >> 22) & 0x7f;
-                var apiMinor = (properties.ApiVersion >> 12) & 0x3ff;
-                var apiPatch = properties.ApiVersion & 0xfff;
-
-                output[index] = new GraphicsDeviceInfo(
-                    name,
-                    $"{apiMajor}.{apiMinor}.{apiPatch}",
-                    properties.DeviceType == PhysicalDeviceType.DiscreteGpu);
-            }
+                output[index] = VulkanPhysicalDeviceSelector.ProbeDeviceInfo(vk, devices[index], requested, loaderVersion);
 
             return output;
         }
