@@ -11,11 +11,13 @@ internal sealed unsafe class VulkanPostProcessDescriptors(IVulkanPassHost host)
     private DescriptorPool _pool;
     private DescriptorSet _postSet;
     private DescriptorSet _postFsrSet;
+    private DescriptorSet _postDofSet;
     // The TAA-resolved post sets read the resolved history image k, or its motion-blurred copy.
     private readonly DescriptorSet[] _postTaaSets = new DescriptorSet[VulkanTaaTargets.Count];
 
     public DescriptorSet PostSet => _postSet;
     public DescriptorSet PostFsrSet => _postFsrSet;
+    public DescriptorSet PostDofSet => _postDofSet;
     public DescriptorSet GetPostTaaSet(int resolved) => _postTaaSets[resolved];
 
     public void Create(
@@ -29,12 +31,14 @@ internal sealed unsafe class VulkanPostProcessDescriptors(IVulkanPassHost host)
         Sampler colorLut3DSampler,
         VkBuffer exposureBuffer,
         ulong exposureBufferBytes,
-        ImageView fsrEasuView = default)
+        ImageView fsrEasuView = default,
+        ImageView dofView = default)
     {
         var vk = host.Vk;
         var device = host.Device;
         var hasFsr = fsrEasuView.Handle != 0;
-        var setCount = 1u + VulkanTaaTargets.Count + (hasFsr ? 1u : 0u);
+        var hasDof = dofView.Handle != 0;
+        var setCount = 1u + VulkanTaaTargets.Count + (hasFsr ? 1u : 0u) + (hasDof ? 1u : 0u);
         var samplerCount = setCount * 6u;
         var poolSizes = stackalloc DescriptorPoolSize[2]
         {
@@ -76,6 +80,15 @@ internal sealed unsafe class VulkanPostProcessDescriptors(IVulkanPassHost host)
                 [nearest, linear, linear, nearest, colorLut3DSampler],
                 exposureBuffer, exposureBufferBytes, ssaoTargets.ViewB, linear);
         }
+
+        if (hasDof)
+        {
+            _postDofSet = AllocateSet(layouts.PostSetLayout);
+            WritePostSet(_postDofSet,
+                [dofView, bloomPyramid.GetMipView(0), ssaoTargets.ViewA, sceneDepthSampledView, colorLut3DView],
+                [linear, linear, linear, nearest, colorLut3DSampler],
+                exposureBuffer, exposureBufferBytes, ssaoTargets.ViewB, linear);
+        }
     }
 
     public void Destroy()
@@ -85,6 +98,7 @@ internal sealed unsafe class VulkanPostProcessDescriptors(IVulkanPassHost host)
         _pool = default;
         _postSet = default;
         _postFsrSet = default;
+        _postDofSet = default;
         _postTaaSets.AsSpan().Clear();
     }
 

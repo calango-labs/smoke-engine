@@ -1,0 +1,118 @@
+#version 450
+
+// Single-pass golden-angle bokeh-disc Depth of Field in linear HDR space.
+// Reads the resolved scene color (HDR, TAA, or motion-blurred) and scene depth,
+// computes a thin-lens signed Circle of Confusion (CoC), and performs a depth-aware
+// bokeh gather that preserves crisp foreground silhouettes over blurred backgrounds
+// while allowing out-of-focus foregrounds to halo softly over what lies behind them.
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D srcColor;
+layout(set = 0, binding = 1) uniform sampler2D sceneDepth;
+layout(rgba16f, set = 0, binding = 2) uniform writeonly image2D dstColor;
+
+layout(push_constant) uniform DofComputeConstants {
+    // Same projection vector as ssao.comp and taa.comp (z, w reconstruct view depth).
+    vec4 projection;
+    // x: focusDistance (scene units), y: focalRange (scene units), z: maxBlurRadiusPixels, w: nearFieldScale
+    vec4 dofParams;
+    // xy: active render extent in pixels, zw: active scene UV scale (renderExtent / maxRenderExtent)
+    vec4 extents;
+} pc;
+
+const float SKY_DEPTH = 60000.0;
+const float GOLDEN_ANGLE = 2.39996323;
+const int SAMPLE_COUNT = 16;
+
+float viewDepthAt(ivec2 pixel) {
+    float zNdc = texelFetch(sceneDepth, pixel, 0).r;
+    return zNdc >= 0.99999 ? SKY_DEPTH : pc.projection.w / min(zNdc - pc.projection.z, -1e-7);
+}
+
+// Signed Circle of Confusion in pixels: negative = near field, positive = far field, 0 = in focus.
+float signedCoC(float depth) {
+    float safeDepth = max(depth, 1e-4);
+    float coc = (safeDepth - pc.dofParams.x) * pc.dofParams.x / (safeDepth * max(pc.dofParams.y, 1e-4));
+    if (coc < 0.0)
+        coc *= pc.dofParams.w;
+    return clamp(coc, -1.0, 1.0) * pc.dofParams.z;
+}
+
+vec4 sampleColorClamped(vec2 pixelCoord, vec2 texSize) {
+    vec2 clamped = clamp(pixelCoord, vec2(0.5), pc.extents.xy - 0.5);
+    return textureLod(srcColor, clamped / texSize, 0.0);
+}
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = ivec2(pc.extents.xy);
+    if (any(greaterThanEqual(pixel, size)))
+        return;
+
+    vec4 centerSample = texelFetch(srcColor, pixel, 0);
+    float maxRadius = pc.dofParams.z;
+    if (maxRadius <= 0.25) {
+        imageStore(dstColor, pixel, centerSample);
+        return;
+    }
+
+    float centerDepth = viewDepthAt(pixel);
+    float centerCoC = signedCoC(centerDepth);
+    float centerRadius = abs(centerCoC);
+
+    vec2 at = vec2(pixel) + 0.5;
+    float noise = fract(52.9829189 * fract(dot(at, vec2(0.06711056, 0.00583715))));
+
+    // Probe a small ring when near-field blur is enabled so blurred foreground objects can halo over sharp backgrounds.
+    float gatherRadius = centerRadius;
+    if (pc.dofParams.w > 0.0 && gatherRadius < maxRadius * 0.5) {
+        for (int i = 0; i < 4; i++) {
+            float angle = (float(i) + noise) * 1.57079633;
+            ivec2 probe = clamp(ivec2(at + vec2(cos(angle), sin(angle)) * maxRadius * 0.6), ivec2(0), size - 1);
+            float probeCoC = signedCoC(viewDepthAt(probe));
+            if (probeCoC < 0.0)
+                gatherRadius = max(gatherRadius, -probeCoC);
+        }
+    }
+
+    if (gatherRadius < 0.25) {
+        imageStore(dstColor, pixel, centerSample);
+        return;
+    }
+
+    vec2 texSize = vec2(textureSize(srcColor, 0));
+    float baseAngle = noise * 6.28318531;
+    vec3 sum = centerSample.rgb;
+    float totalWeight = 1.0;
+
+    for (int i = 0; i < SAMPLE_COUNT; i++) {
+        float t = (float(i) + 0.5) / float(SAMPLE_COUNT);
+        float dist = sqrt(t) * gatherRadius;
+        float angle = baseAngle + float(i) * GOLDEN_ANGLE;
+        vec2 offset = vec2(cos(angle), sin(angle)) * dist;
+        ivec2 tapPixel = clamp(ivec2(at + offset), ivec2(0), size - 1);
+
+        float tapDepth = viewDepthAt(tapPixel);
+        float tapCoC = signedCoC(tapDepth);
+        float tapRadius = abs(tapCoC);
+
+        // Prevent sharp foreground pixels from bleeding into a blurred background, while allowing
+        // blurred foreground (tapCoC < 0) to spread over farther surfaces.
+        float effectiveRadius;
+        if (tapDepth < centerDepth) {
+            effectiveRadius = tapCoC < 0.0 ? tapRadius : min(tapRadius, centerRadius);
+        } else {
+            effectiveRadius = min(tapRadius, centerRadius);
+        }
+
+        float coverage = smoothstep(dist - 0.5, dist + 0.5, effectiveRadius);
+        if (coverage > 0.0) {
+            // Normalize by disc area so small sharp regions do not overpower wide bokeh discs.
+            float weight = coverage / max(effectiveRadius * effectiveRadius * 0.125 + 1.0, 1.0);
+            sum += sampleColorClamped(at + offset, texSize).rgb * weight;
+            totalWeight += weight;
+        }
+    }
+
+    imageStore(dstColor, pixel, vec4(sum / totalWeight, centerSample.a));
+}
