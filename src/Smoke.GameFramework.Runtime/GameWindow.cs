@@ -29,6 +29,12 @@ public class GameWindow : IRuntimeApplication<IViewportRenderer>, IDisposable, I
     {
     }
 
+    /// <summary>Defers loading to the runtime's cancellable PrepareAsync when requested by a derived window.</summary>
+    protected GameWindow(Game game, GameOptions options, bool deferLoad)
+        : this(game, options.ValidateAndFreeze(), initialize: !deferLoad, configureHost: null)
+    {
+    }
+
     private GameWindow(Game game, GameConfiguration configuration, bool initialize, Action<GameHostBuilder>? configureHost)
     {
         ArgumentNullException.ThrowIfNull(game);

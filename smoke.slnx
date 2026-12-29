@@ -36,6 +36,7 @@
     <Project Path="tools/Smoke.Modularity.Bench/Bench.OptionalGameplay/Bench.OptionalGameplay.csproj" />
     <Project Path="tools/Smoke.Generators/Smoke.Generators.csproj" />
     <Project Path="tools/Smoke.Inspection/Smoke.Inspection.csproj" />
+    <Project Path="tools/Smoke.Perf/Smoke.Perf.csproj" />
     <Project Path="tools/Smoke.Audio.Aot/Smoke.Audio.Aot.csproj" />
     <Project Path="tools/Smoke.Physics.Aot/Smoke.Physics.Aot.csproj" />
     <Project Path="tools/Smoke.Platform.Aot/Smoke.Platform.Aot.csproj" />

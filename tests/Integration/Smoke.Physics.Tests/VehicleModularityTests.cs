@@ -217,13 +217,20 @@ public sealed class VehicleModularityTests
         for (var i = 0; i < boxes.Length; i++)
             boxes[i] = world.AddDynamicBox(Vector3.One, Start(i), Quaternion.Identity, 10f);
 
-        // Warm up the full collision workload, then replay the drop with all bodies awake.
+        // The first drop starts with fresh bodies. Replaying after SetBodyPose also
+        // exercises cached contacts and island transitions before measurement.
+        void ResetAndStep(int steps)
+        {
+            for (var i = 0; i < boxes.Length; i++)
+                world.SetBodyPose(boxes[i], Start(i), Quaternion.Identity, resetVelocity: true);
+            for (var i = 0; i < steps; i++)
+                world.Step(Dt);
+        }
+
         for (var i = 0; i < 90; i++)
             world.Step(Dt);
-        for (var i = 0; i < boxes.Length; i++)
-            world.SetBodyPose(boxes[i], Start(i), Quaternion.Identity, resetVelocity: true);
-        for (var i = 0; i < 30; i++)
-            world.Step(Dt);
+        ResetAndStep(90);
+        ResetAndStep(30);
         Assert.True(world.IsBodyAwake(boxes[^1]));
 
         var before = GC.GetAllocatedBytesForCurrentThread();
