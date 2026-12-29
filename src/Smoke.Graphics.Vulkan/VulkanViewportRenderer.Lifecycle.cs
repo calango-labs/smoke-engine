@@ -484,6 +484,8 @@ public sealed unsafe partial class VulkanViewportRenderer
         if (_device.Handle != 0)
         {
             _vk!.DeviceWaitIdle(_device);
+            for (var slot = 0; slot < MaxFramesInFlight; slot++)
+                ReleaseMipStaging(slot);
             ReleaseMeshUploadGroup(_recordingUploads);
             ReleaseMeshUploadGroup(_submittedUploads);
             if (_meshGroupFence.Handle != 0)
@@ -557,6 +559,9 @@ public sealed unsafe partial class VulkanViewportRenderer
             _asyncTransferQueue = null;
             _hostImageCopy?.Dispose();
             _hostImageCopy = null;
+            _mipStreamingOrchestrator?.Reset();
+            if (_streamableBindings is { } streamBindings)
+                Array.Clear(streamBindings);
             _vk.DestroyDevice(_device, null);
         }
         _meshBatches.Clear();

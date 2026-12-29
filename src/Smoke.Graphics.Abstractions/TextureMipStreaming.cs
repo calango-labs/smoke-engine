@@ -2,8 +2,37 @@ using Smoke.Extensions;
 
 namespace Smoke.Graphics.Abstractions;
 
+/// <summary>Point-in-time snapshot of GPU device-local VRAM budget and usage reported by the graphics backend.</summary>
+public readonly record struct VramBudgetSnapshot(ulong BudgetBytes, ulong UsageBytes, bool IsAvailable)
+{
+    public static VramBudgetSnapshot Unavailable => default;
+    public ulong AvailableBytes => IsAvailable && BudgetBytes > UsageBytes ? BudgetBytes - UsageBytes : 0UL;
+    public ulong OverBudgetBytes => IsAvailable && UsageBytes > BudgetBytes ? UsageBytes - BudgetBytes : 0UL;
+    public float UsageRatio => IsAvailable && BudgetBytes > 0UL ? (float)((double)UsageBytes / BudgetBytes) : 0f;
+}
+
+/// <summary>Backend-agnostic provider of live device-local VRAM budget snapshots for headless-testable mip streaming.</summary>
+public interface IVramBudgetProvider
+{
+    VramBudgetSnapshot QueryVramBudget();
+}
+
+/// <summary>Current residency and priority snapshot of a tracked texture slot.</summary>
+public readonly record struct TextureMipResidencyState(
+    int Width,
+    int Height,
+    int MipCount,
+    int LayerCount,
+    TexturePixelFormat Format,
+    int ResidentTopMip,
+    int TailTopMip,
+    int DesiredTopMip,
+    float Priority,
+    ulong ResidentBytes,
+    ulong FullChainBytes);
+
 /// <summary>
-/// Hard-VRAM-ceiling dynamic mip-streaming policy paired with Vulkan Host Image Copy uploads.
+/// Hard-VRAM-ceiling dynamic mip-streaming policy paired with Vulkan Host Image Copy and staging uploads.
 /// </summary>
 public readonly record struct TextureMipStreamingSettings
 {
@@ -13,6 +42,13 @@ public readonly record struct TextureMipStreamingSettings
     public ulong MaxUploadBytesPerFrame { get; init; } = 4UL * 1024 * 1024;
     public int MinResidentTailDimension { get; init; } = 64;
     public int HysteresisFrames { get; init; } = 4;
+    /// <summary>
+    /// When true and the graphics backend reports live device-local VRAM usage and budget, tightens the effective
+    /// streaming ceiling so total VRAM usage stays within <see cref="DriverBudgetHeadroomFraction"/> of the driver budget.
+    /// </summary>
+    public bool UseDriverMemoryBudget { get; init; } = true;
+    /// <summary>Fraction of driver-reported device-local VRAM budget to target as a ceiling (in (0, 1]).</summary>
+    public float DriverBudgetHeadroomFraction { get; init; } = 0.85f;
 
     public TextureMipStreamingSettings()
     {
@@ -30,6 +66,14 @@ public readonly record struct TextureMipStreamingSettings
         ArgumentOutOfRangeException.ThrowIfZero(MaxUploadBytesPerFrame);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MinResidentTailDimension);
         ArgumentOutOfRangeException.ThrowIfNegative(HysteresisFrames);
+        if (UseDriverMemoryBudget &&
+            (!float.IsFinite(DriverBudgetHeadroomFraction) || DriverBudgetHeadroomFraction <= 0f || DriverBudgetHeadroomFraction > 1f))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(DriverBudgetHeadroomFraction),
+                DriverBudgetHeadroomFraction,
+                "DriverBudgetHeadroomFraction must be finite and in (0, 1].");
+        }
     }
 }
 
@@ -98,11 +142,19 @@ public sealed class TextureMipStreamingOrchestrator
         _slots = new TrackedTextureSlot[capacity];
     }
 
+    public TextureMipStreamingOrchestrator(int capacity, IVramBudgetProvider? budgetProvider)
+        : this(capacity)
+    {
+        BudgetProvider = budgetProvider;
+    }
+
+    public IVramBudgetProvider? BudgetProvider { get; set; }
     public TextureMipStreamingSettings Settings { get; private set; } = TextureMipStreamingSettings.Disabled;
     public int Capacity => _slots.Length;
     public int TrackedCount { get; private set; }
     public ulong ResidentMipBytes { get; private set; }
     public ulong VramBudgetBytes => Settings.Enabled ? Settings.VramBudgetBytes : 0UL;
+    public ulong EffectiveVramBudgetBytes { get; private set; }
     public long PromotionCount { get; private set; }
     public long DemotionCount { get; private set; }
 
@@ -111,6 +163,7 @@ public sealed class TextureMipStreamingOrchestrator
         if (settings.Enabled)
             settings.Validate();
         Settings = settings;
+        EffectiveVramBudgetBytes = settings.Enabled ? settings.VramBudgetBytes : 0UL;
         if (!settings.Enabled)
             return;
 
@@ -128,8 +181,57 @@ public sealed class TextureMipStreamingOrchestrator
         Array.Clear(_slots);
         TrackedCount = 0;
         ResidentMipBytes = 0;
+        EffectiveVramBudgetBytes = Settings.Enabled ? Settings.VramBudgetBytes : 0UL;
         PromotionCount = 0;
         DemotionCount = 0;
+    }
+
+    public bool TryGetResidency(int slotId, out TextureMipResidencyState state)
+    {
+        if ((uint)slotId >= (uint)_slots.Length)
+        {
+            state = default;
+            return false;
+        }
+        ref readonly var slot = ref _slots[slotId];
+        if (!slot.Active)
+        {
+            state = default;
+            return false;
+        }
+
+        var fullChainBytes = ComputeResidentBytes(
+            slot.Width, slot.Height, slot.MipCount, slot.LayerCount, slot.Format, topMip: 0);
+        state = new TextureMipResidencyState(
+            slot.Width,
+            slot.Height,
+            slot.MipCount,
+            slot.LayerCount,
+            slot.Format,
+            slot.ResidentTopMip,
+            slot.TailTopMip,
+            slot.DesiredTopMip,
+            slot.Priority,
+            slot.ResidentBytes,
+            fullChainBytes);
+        return true;
+    }
+
+    public ulong ComputeEffectiveVramBudget(in VramBudgetSnapshot driverBudget)
+    {
+        if (!Settings.Enabled)
+            return 0UL;
+        if (!Settings.UseDriverMemoryBudget || !driverBudget.IsAvailable)
+            return Settings.VramBudgetBytes;
+
+        var targetDriverCeiling = (ulong)(driverBudget.BudgetBytes * (double)Settings.DriverBudgetHeadroomFraction);
+        var otherUsage = driverBudget.UsageBytes > ResidentMipBytes
+            ? driverBudget.UsageBytes - ResidentMipBytes
+            : 0UL;
+        var driverAllowedForTextures = targetDriverCeiling > otherUsage
+            ? targetDriverCeiling - otherUsage
+            : 0UL;
+        return Math.Min(Settings.VramBudgetBytes, driverAllowedForTextures);
     }
 
     public int Register(
@@ -204,13 +306,23 @@ public sealed class TextureMipStreamingOrchestrator
         float distanceMeters,
         float screenHeightPixels,
         float verticalFovRadians,
-        ulong frameIndex)
+        ulong frameIndex) =>
+        UpdateObservation(slotId, distanceMeters, screenHeightPixels, verticalFovRadians, frameIndex, priorityWeight: 1f);
+
+    public void UpdateObservation(
+        int slotId,
+        float distanceMeters,
+        float screenHeightPixels,
+        float verticalFovRadians,
+        ulong frameIndex,
+        float priorityWeight)
     {
         if ((uint)slotId >= (uint)_slots.Length)
             throw new ArgumentOutOfRangeException(nameof(slotId));
         ArgumentOutOfRangeException.ThrowIfNotFiniteNonNegative(distanceMeters);
         ArgumentOutOfRangeException.ThrowIfNotFinitePositive(screenHeightPixels);
         ArgumentOutOfRangeException.ThrowIfNotFinitePositive(verticalFovRadians);
+        ArgumentOutOfRangeException.ThrowIfNotFinitePositive(priorityWeight);
 
         ref var slot = ref _slots[slotId];
         if (!slot.Active)
@@ -228,7 +340,7 @@ public sealed class TextureMipStreamingOrchestrator
 
         var distanceScore = 1f / (1f + distanceMeters * 0.05f);
         var deficitBias = desired < slot.ResidentTopMip ? (slot.ResidentTopMip - desired) * 0.5f : 0f;
-        slot.Priority = distanceScore + deficitBias;
+        slot.Priority = (distanceScore + deficitBias) * priorityWeight;
         slot.DesiredTopMip = desired;
         slot.LastTouchedFrame = frameIndex;
 
@@ -246,19 +358,30 @@ public sealed class TextureMipStreamingOrchestrator
 
     public int Evaluate(ulong frameIndex, Span<MipStreamingOperation> destination)
     {
-        if (!Settings.Enabled || TrackedCount == 0 || destination.IsEmpty)
-            return 0;
+        var driverBudget = BudgetProvider?.QueryVramBudget() ?? VramBudgetSnapshot.Unavailable;
+        return Evaluate(frameIndex, destination, in driverBudget);
+    }
 
+    public int Evaluate(ulong frameIndex, Span<MipStreamingOperation> destination, in VramBudgetSnapshot driverBudget)
+    {
+        if (!Settings.Enabled || TrackedCount == 0 || destination.IsEmpty)
+        {
+            EffectiveVramBudgetBytes = Settings.Enabled ? ComputeEffectiveVramBudget(in driverBudget) : 0UL;
+            return 0;
+        }
+
+        var effectiveBudget = ComputeEffectiveVramBudget(in driverBudget);
+        EffectiveVramBudgetBytes = effectiveBudget;
         var written = 0;
 
         // 1. Enforce hard VRAM budget ceiling by demoting lowest-priority textures first.
-        while (ResidentMipBytes > Settings.VramBudgetBytes && written < destination.Length)
+        while (ResidentMipBytes > effectiveBudget && written < destination.Length)
         {
             var victimIndex = FindLowestPriorityDemotableSlot(excludeSlot: -1, maxPriorityExclusive: float.PositiveInfinity);
             if (victimIndex < 0)
                 break;
 
-            var deficit = ResidentMipBytes - Settings.VramBudgetBytes;
+            var deficit = ResidentMipBytes - effectiveBudget;
             written += EmitDemotionToCoverDeficit(victimIndex, deficit, frameIndex, destination[written..]);
         }
 
@@ -282,17 +405,27 @@ public sealed class TextureMipStreamingOrchestrator
             if (uploadsThisFrame > 0 && uploadBytesThisFrame + nextBytes > Settings.MaxUploadBytesPerFrame)
                 continue;
 
-            while (ResidentMipBytes + addedBytes > Settings.VramBudgetBytes && written + 1 < destination.Length)
+            if (ResidentMipBytes > effectiveBudget || addedBytes > effectiveBudget - ResidentMipBytes)
             {
-                var victimIndex = FindLowestPriorityDemotableSlot(excludeSlot: bestIndex, maxPriorityExclusive: candidate.Priority);
-                if (victimIndex < 0)
-                    break;
+                // Avoid evicting lower-priority textures unless their combined reclaimable footprint can fit this promotion.
+                var reclaimable = ComputeReclaimableBytes(excludeSlot: bestIndex, maxPriorityExclusive: candidate.Priority);
+                var postReclaim = ResidentMipBytes - reclaimable;
+                if (postReclaim > effectiveBudget || addedBytes > effectiveBudget - postReclaim)
+                    continue;
 
-                var deficit = ResidentMipBytes + addedBytes - Settings.VramBudgetBytes;
-                written += EmitDemotionToCoverDeficit(victimIndex, deficit, frameIndex, destination[written..]);
+                while ((ResidentMipBytes > effectiveBudget || addedBytes > effectiveBudget - ResidentMipBytes) &&
+                       written + 1 < destination.Length)
+                {
+                    var victimIndex = FindLowestPriorityDemotableSlot(excludeSlot: bestIndex, maxPriorityExclusive: candidate.Priority);
+                    if (victimIndex < 0)
+                        break;
+
+                    var deficit = ResidentMipBytes + addedBytes - effectiveBudget;
+                    written += EmitDemotionToCoverDeficit(victimIndex, deficit, frameIndex, destination[written..]);
+                }
             }
 
-            if (ResidentMipBytes + addedBytes > Settings.VramBudgetBytes)
+            if (ResidentMipBytes > effectiveBudget || addedBytes > effectiveBudget - ResidentMipBytes)
                 continue;
 
             var prevTopMip = candidate.ResidentTopMip;
@@ -428,6 +561,26 @@ public sealed class TextureMipStreamingOrchestrator
         }
 
         return total;
+    }
+
+    private ulong ComputeReclaimableBytes(int excludeSlot, float maxPriorityExclusive)
+    {
+        var reclaimable = 0UL;
+        for (var i = 0; i < _slots.Length; i++)
+        {
+            if (i == excludeSlot)
+                continue;
+            ref readonly var slot = ref _slots[i];
+            if (!slot.Active || slot.ResidentTopMip >= slot.TailTopMip || slot.Priority >= maxPriorityExclusive)
+                continue;
+
+            var tailBytes = ComputeResidentBytes(
+                slot.Width, slot.Height, slot.MipCount, slot.LayerCount, slot.Format, slot.TailTopMip);
+            if (slot.ResidentBytes > tailBytes)
+                reclaimable += slot.ResidentBytes - tailBytes;
+        }
+
+        return reclaimable;
     }
 
     private int FindLowestPriorityDemotableSlot(int excludeSlot, float maxPriorityExclusive)

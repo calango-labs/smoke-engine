@@ -9,14 +9,19 @@ namespace Smoke.Graphics.Vulkan;
 /// </summary>
 internal sealed unsafe class VulkanSamplerCache(IVulkanPassHost host)
 {
-    private readonly Dictionary<MeshSampler, Sampler> _cache = [];
+    private readonly record struct SamplerKey(MeshSampler Sampler, int MinLodQuarter);
+
+    private readonly Dictionary<SamplerKey, Sampler> _cache = [];
 
     public bool AnisotropyEnabled { get; set; }
     public float MaxAnisotropy { get; set; } = 1f;
 
-    public Sampler GetOrCreate(MeshSampler sampler)
+    public Sampler GetOrCreate(MeshSampler sampler, float minLod = 0f)
     {
-        if (_cache.TryGetValue(sampler, out var cached))
+        var clampedMinLod = Math.Clamp(minLod, 0f, 16f);
+        var minLodQuarter = (int)MathF.Round(clampedMinLod * 4f);
+        var key = new SamplerKey(sampler, minLodQuarter);
+        if (_cache.TryGetValue(key, out var cached))
             return cached;
 
         var samplerInfo = new SamplerCreateInfo
@@ -30,13 +35,13 @@ internal sealed unsafe class VulkanSamplerCache(IVulkanPassHost host)
             AddressModeW = SamplerAddressMode.Repeat,
             AnisotropyEnable = AnisotropyEnabled && sampler.MinFilter == TextureFilter.Linear,
             MaxAnisotropy = AnisotropyEnabled ? MathF.Min(8f, MaxAnisotropy) : 1f,
-            MinLod = 0f,
+            MinLod = minLodQuarter * 0.25f,
             MaxLod = 16f
         };
         VulkanResult.EnsureSuccess(
             host.Vk.CreateSampler(host.Device, &samplerInfo, null, out var created),
             "vkCreateSampler(cached)");
-        _cache.Add(sampler, created);
+        _cache.Add(key, created);
         return created;
     }
 

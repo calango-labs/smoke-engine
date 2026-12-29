@@ -217,10 +217,10 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
     private bool _hostImageCopyUseCore14;
     private ImageLayout _hostImageCopyDstLayout;
     private VulkanHostImageCopy? _hostImageCopy;
-    private readonly TextureMipStreamingOrchestrator _mipStreamingOrchestrator = new();
+    private TextureMipStreamingOrchestrator? _mipStreamingOrchestrator;
     private TextureMipStreamingSettings _mipStreaming = TextureMipStreamingSettings.Disabled;
-    private readonly StreamableImageBinding[] _streamableBindings =
-        new StreamableImageBinding[TextureMipStreamingOrchestrator.DefaultMaxCapacity];
+    private StreamableImageBinding[]? _streamableBindings;
+    internal bool HasMipStreamingAllocation => _mipStreamingOrchestrator is not null || _streamableBindings is not null;
 
     /// <param name="validation">
     /// Whether to enable <c>VK_LAYER_KHRONOS_validation</c>. Null defers to <see cref="ValidationEnvironmentVariable"/>,
@@ -333,9 +333,15 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
         set
         {
             if (value.Enabled)
+            {
                 value.Validate();
+                _mipStreamingOrchestrator ??= new TextureMipStreamingOrchestrator();
+                _streamableBindings ??= new StreamableImageBinding[TextureMipStreamingOrchestrator.DefaultMaxCapacity];
+                if (value.UseDriverMemoryBudget && _device.Handle == 0)
+                    _memoryBudget.RequestEnable(_device);
+            }
             _mipStreaming = value;
-            _mipStreamingOrchestrator.Configure(in value);
+            _mipStreamingOrchestrator?.Configure(in value);
         }
     }
     public bool OcclusionCullingEnabled { get; set; } = false;
@@ -352,11 +358,11 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
         _hostImageCopy?.HostImageCopyBytes ?? 0,
         _hostImageCopy?.StagingFallbackUploads ?? 0,
         _hostImageCopy?.StagingFallbackBytes ?? 0,
-        _mipStreamingOrchestrator.TrackedCount,
-        _mipStreamingOrchestrator.ResidentMipBytes,
-        _mipStreamingOrchestrator.VramBudgetBytes,
-        _mipStreamingOrchestrator.PromotionCount,
-        _mipStreamingOrchestrator.DemotionCount);
+        _mipStreamingOrchestrator?.TrackedCount ?? 0,
+        _mipStreamingOrchestrator?.ResidentMipBytes ?? 0,
+        _mipStreamingOrchestrator?.EffectiveVramBudgetBytes ?? 0,
+        _mipStreamingOrchestrator?.PromotionCount ?? 0,
+        _mipStreamingOrchestrator?.DemotionCount ?? 0);
 
     public AsyncPipelineCompilationStats AsyncPipelineStats =>
         _asyncPipelineCompiler.GetStats(_pipelineCreationCacheControlEnabled);

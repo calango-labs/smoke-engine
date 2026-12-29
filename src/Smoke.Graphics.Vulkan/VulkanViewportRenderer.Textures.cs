@@ -189,7 +189,9 @@ public sealed unsafe partial class VulkanViewportRenderer
 #endif
         var packed = PackMeshImages(images, staging);
         ulong offset = 0;
-        var streamEnabled = _mipStreaming.Enabled && images.Length > 0;
+        var streamOrchestrator = _mipStreaming.Enabled ? _mipStreamingOrchestrator : null;
+        var streamBindings = _mipStreaming.Enabled ? _streamableBindings : null;
+        var streamEnabled = streamOrchestrator is not null && streamBindings is not null && images.Length > 0;
         var streamableCount = 0;
         if (streamEnabled)
         {
@@ -215,7 +217,7 @@ public sealed unsafe partial class VulkanViewportRenderer
                 RecordMeshImageUpload(command, in initialSlice, ref resources.Images[index], staging, packed, offset);
                 offset += ImageStride(initialSlice.Pixels.Length);
 
-                var slotId = _mipStreamingOrchestrator.Register(
+                var slotId = streamOrchestrator!.Register(
                     source.Width,
                     source.Height,
                     source.MipCount,
@@ -235,7 +237,7 @@ public sealed unsafe partial class VulkanViewportRenderer
                         CurrentTopMip = tailTopMip,
                         ArrayView = false
                     };
-                    _streamableBindings[slotId] = new StreamableImageBinding
+                    streamBindings![slotId] = new StreamableImageBinding
                     {
                         Resources = resources,
                         EntryIndex = entryIdx,
@@ -563,9 +565,9 @@ public sealed unsafe partial class VulkanViewportRenderer
 
     private void UnregisterStreamableSlot(int slotId)
     {
-        if ((uint)slotId < (uint)_streamableBindings.Length)
-            _streamableBindings[slotId] = default;
-        _mipStreamingOrchestrator.Unregister(slotId);
+        if (_streamableBindings is { } bindings && (uint)slotId < (uint)bindings.Length)
+            bindings[slotId] = default;
+        _mipStreamingOrchestrator?.Unregister(slotId);
     }
 
     private float ComputeWorldRadius(in BoundingBox3 bounds, MeshBatch? batch, SkinnedBatch? skinnedBatch)
@@ -583,58 +585,81 @@ public sealed unsafe partial class VulkanViewportRenderer
         return MathF.Max(0.5f, (bounds.Max - bounds.Min).Length() * 0.5f);
     }
 
+    private List<GpuBuffer>?[]? _mipStaging;
+
+    private void ReleaseMipStaging(int slot)
+    {
+        if (_mipStaging?[slot] is not { Count: > 0 } buffers)
+            return;
+        foreach (var buffer in buffers)
+            DestroyBuffer(in buffer);
+        buffers.Clear();
+    }
+
     private void UpdateMipStreaming(Vector3 worldEye, float verticalFovRadians)
     {
-        if (!_mipStreaming.Enabled || _mipStreamingOrchestrator.TrackedCount == 0)
+        if (!_mipStreaming.Enabled ||
+            _mipStreamingOrchestrator is not { TrackedCount: > 0 } orchestrator ||
+            _streamableBindings is not { } bindings)
             return;
 
         var screenHeight = MathF.Max(1f, _renderExtent.Height);
         var clampedFov = Math.Clamp(verticalFovRadians, 0.05f, MathF.PI - 0.05f);
 
-        for (var i = 0; i < _streamableBindings.Length; i++)
+        for (var i = 0; i < bindings.Length; i++)
         {
-            ref readonly var binding = ref _streamableBindings[i];
+            ref readonly var binding = ref bindings[i];
             if (binding.Resources is null || binding.Resources.StreamingReleased)
                 continue;
 
             var distance = ComputeBindingDistance(worldEye, in binding);
-            _mipStreamingOrchestrator.UpdateObservation(i, distance, screenHeight, clampedFov, _submittedFrameCounter);
+            orchestrator.UpdateObservation(i, distance, screenHeight, clampedFov, _submittedFrameCounter);
         }
 
+        // Material sets are shared by frame slots. Do not advance the residency
+        // model until all prior readers have finished using the old bindings.
+        for (var slot = 0; slot < MaxFramesInFlight; slot++)
+        {
+            if (slot == _frameIndex)
+                continue;
+            var status = _vk!.GetFenceStatus(_device, _frameSync.GetInFlightFence(slot));
+            if (status == Result.NotReady)
+                return;
+            EnsureSuccess(status, "vkGetFenceStatus(mip streaming)");
+        }
+
+        var driverBudget = _memoryBudget.QueryDeviceLocalVramBudget(_vk!, _physicalDevice);
         Span<MipStreamingOperation> ops = stackalloc MipStreamingOperation[16];
-        var opCount = _mipStreamingOrchestrator.Evaluate(_submittedFrameCounter, ops);
+        var opCount = orchestrator.Evaluate(_submittedFrameCounter, ops, in driverBudget);
         if (opCount == 0)
             return;
 
-        WaitAllInFlightFences("vkWaitForFences(mip-streaming)");
+        _mipStaging ??= new List<GpuBuffer>?[MaxFramesInFlight];
+        var staging = _mipStaging[_frameIndex] ??= new List<GpuBuffer>(16);
         for (var i = 0; i < opCount; i++)
         {
             ref readonly var op = ref ops[i];
-            if ((uint)op.SlotId >= (uint)_streamableBindings.Length)
+            if ((uint)op.SlotId >= (uint)bindings.Length)
                 continue;
-            ref readonly var binding = ref _streamableBindings[op.SlotId];
+            ref readonly var binding = ref bindings[op.SlotId];
             if (binding.Resources is not { } res || res.StreamingReleased || res.StreamableImages is null)
                 continue;
 
             ref var entry = ref res.StreamableImages[binding.EntryIndex];
             var sliced = entry.SourceImage.SliceFromMip(op.TargetTopMip);
             SampledImage nextImage = default;
-            VulkanTextureUploader.UploadSingleImageStandalone(
-                _vk!,
-                _physicalDevice,
-                _device,
-                in _memoryProperties,
-                _meshUsage,
-                _bcCompressionEnabled,
-                _commandPool,
-                _graphicsQueue,
-                ref _uploadFence,
-                _hostImageCopy,
-                HostImageCopyEnabled,
-                in sliced,
-                ref nextImage,
-                entry.ArrayView,
-                _memoryBlocks);
+            try
+            {
+                VulkanTextureUploader.RecordImageUpload(
+                    _vk!, _physicalDevice, _device, in _memoryProperties, _meshUsage,
+                    _bcCompressionEnabled, _commandBuffer, in sliced, ref nextImage, staging,
+                    entry.ArrayView, _hostImageCopy, HostImageCopyEnabled, _memoryBlocks);
+            }
+            catch
+            {
+                DestroySampledImage(in nextImage);
+                throw;
+            }
 
             var oldImage = res.Images[entry.ImageIndex];
             res.Images[entry.ImageIndex] = nextImage;
