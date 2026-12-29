@@ -9,6 +9,36 @@ public sealed class SimulationTimelineEventTests
     private readonly record struct SyntheticTask(int Kind, int TargetId);
 
     [Fact]
+    public void RepeatedRestoresPreserveFractionalAdvances()
+    {
+        var continuous = new SimulationTimeline();
+        var resumed = new SimulationTimeline();
+        for (var i = 0; i < 120; i++)
+        {
+            var snapshot = resumed.CaptureSnapshot();
+            resumed = new SimulationTimeline();
+            resumed.Restore(snapshot);
+            Assert.Equal(continuous.AdvanceSeconds(0.0000006), resumed.AdvanceSeconds(0.0000006));
+            Assert.Equal(continuous.CaptureSnapshot(), resumed.CaptureSnapshot());
+        }
+    }
+
+    [Theory]
+    [InlineData(-0.1)]
+    [InlineData(1d)]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    public void InvalidRemainderDoesNotMutateTimeline(double remainder)
+    {
+        var timeline = new SimulationTimeline();
+        timeline.AdvanceSeconds(1.0000006);
+        var before = timeline.CaptureSnapshot();
+        var invalid = new SimulationTimelineSnapshot(SimulationTime.Zero, true, remainder);
+        Assert.Throws<ArgumentOutOfRangeException>(() => timeline.Restore(invalid));
+        Assert.Equal(before, timeline.CaptureSnapshot());
+    }
+
+    [Fact]
     public void ExactDeadlineFiresOnlyAtOrAfterDueTimeWithoutDuplicates()
     {
         var timeline = new SimulationTimeline();
@@ -368,6 +398,7 @@ public sealed class SimulationTimelineEventTests
         Assert.Equal(recurringId, beforeSave[1].Id);
 
         // Capture delegate-free snapshots and round-trip through raw binary storage.
+        timeline.AdvanceSeconds(0.0000006);
         var timelineSnap = timeline.CaptureSnapshot();
         var schedulerSnap = scheduler.CaptureSnapshot();
         var bytes = SerializeState(in timelineSnap, in schedulerSnap);
@@ -382,8 +413,7 @@ public sealed class SimulationTimelineEventTests
         var restoredScheduler = new SimulationEventScheduler<SyntheticTask>();
         restoredScheduler.Restore(restoredNextId, restoredEvents);
 
-        Assert.Equal(timeline.CurrentTime, restoredTimeline.CurrentTime);
-        Assert.Equal(timeline.IsPaused, restoredTimeline.IsPaused);
+        Assert.Equal(timelineSnap, restoredTimeline.CaptureSnapshot());
         Assert.Equal(scheduler.NextEventId, restoredScheduler.NextEventId);
         Assert.False(restoredScheduler.Contains(firedBeforeSaveId));
         Assert.True(restoredScheduler.TryGetPending(pendingOneShotId, out var pendingOneShot));
@@ -479,6 +509,7 @@ public sealed class SimulationTimelineEventTests
         {
             writer.Write(timeline.CurrentTime.Microseconds);
             writer.Write(timeline.IsPaused);
+            writer.Write(timeline.FractionalMicroseconds);
             writer.Write(scheduler.NextEventId);
             writer.Write(scheduler.PendingCount);
             foreach (var item in scheduler.PendingEvents)
@@ -500,7 +531,8 @@ public sealed class SimulationTimelineEventTests
         using var reader = new BinaryReader(stream);
         var timeline = new SimulationTimelineSnapshot(
             SimulationTime.FromMicroseconds(reader.ReadInt64()),
-            reader.ReadBoolean());
+            reader.ReadBoolean(),
+            reader.ReadDouble());
         var nextEventId = reader.ReadUInt64();
         var count = reader.ReadInt32();
         var events = new ScheduledSimulationEvent<SyntheticTask>[count];

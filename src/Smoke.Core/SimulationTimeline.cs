@@ -3,7 +3,8 @@ using Smoke.Extensions;
 namespace Smoke.Core;
 
 /// <summary>Serializable point-in-time state of a <see cref="SimulationTimeline"/>.</summary>
-public readonly record struct SimulationTimelineSnapshot(SimulationTime CurrentTime, bool IsPaused);
+public readonly record struct SimulationTimelineSnapshot(
+    SimulationTime CurrentTime, bool IsPaused, double FractionalMicroseconds = 0d);
 
 /// <summary>
 /// Monotonic simulation timeline with explicit microsecond units, pause control, drift-free fractional
@@ -91,10 +92,15 @@ public sealed class SimulationTimeline
         return delta;
     }
 
-    public SimulationTimelineSnapshot CaptureSnapshot() => new(CurrentTime, IsPaused);
+    public SimulationTimelineSnapshot CaptureSnapshot() => new(CurrentTime, IsPaused, _fractionalMicroseconds);
 
-    public void Restore(in SimulationTimelineSnapshot snapshot) =>
+    public void Restore(in SimulationTimelineSnapshot snapshot)
+    {
+        ArgumentOutOfRangeException.ThrowIfNotFiniteNonNegative(snapshot.FractionalMicroseconds);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(snapshot.FractionalMicroseconds, 1d);
         Restore(snapshot.CurrentTime, snapshot.IsPaused);
+        _fractionalMicroseconds = snapshot.FractionalMicroseconds;
+    }
 
     public void Restore(SimulationTime currentTime, bool isPaused = false)
     {
