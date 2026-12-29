@@ -21,6 +21,7 @@
   </Folder>
   <Folder Name="/Samples/">
     <Project Path="samples/BeaconRun/BeaconRun.csproj" />
+    <Project Path="samples/ThirdPerson/ThirdPerson.csproj" />
   </Folder>
   <Folder Name="/Tests/">
     <Project Path="tests/Integration/Smoke.Audio.Tests/Smoke.Audio.Tests.csproj" />

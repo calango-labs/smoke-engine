@@ -45,6 +45,15 @@ public sealed partial class PhysicsWorld
         }
     }
 
+    internal void ResizeCharacterProxy(BodyHandle handle, Capsule capsule, Vector3 center)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        // AddCharacterProxy owns a unique shape for the lifetime of this body.
+        var shape = _simulation.Bodies.GetBodyReference(handle).Collidable.Shape;
+        _simulation.Shapes.GetShape<Capsule>(shape.Index) = capsule;
+        MoveCharacterProxy(handle, center);
+    }
+
     internal void MoveCharacterProxy(BodyHandle handle, Vector3 center)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
