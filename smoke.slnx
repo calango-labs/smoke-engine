@@ -41,5 +41,6 @@
     <Project Path="tools/Smoke.Physics.Aot/Smoke.Physics.Aot.csproj" />
     <Project Path="tools/Smoke.Platform.Aot/Smoke.Platform.Aot.csproj" />
     <Project Path="tools/Smoke.ShaderTool/Smoke.ShaderTool.csproj" />
+    <Project Path="tools/Smoke.WorldTool/Smoke.WorldTool.csproj" />
   </Folder>
 </Solution>

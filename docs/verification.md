@@ -133,6 +133,22 @@ The patrol summary orders CPU regions by median of per-run means. Compare the sa
 
 Games and tools can reference `Smoke.Diagnostics` directly. Record CPU regions with PerformanceRegionRecorder, correlate GPU timestamps with GpuTimingCorrelator, and use PerformanceReportSerializer and PerformanceComparator for native reports. Consumers own any conversion to or from other formats.
 
+## GLB world authoring, streaming, and optimization
+
+Multi-region worlds authored in GLB can be inspected, validated, cooked incrementally, diffed semantically by `semanticId`, analyzed, optimized under quality gates, and simulated headlessly from cooked outputs using [Smoke.WorldTool](../tools/Smoke.WorldTool) and [world_author.py](../tools/glb-world/world_author.py) (optional headless Blender 5.3+ generator/editor).
+
+```powershell
+$blender = (Get-Command blender -ErrorAction Stop).Source
+& $blender --background --factory-startup --disable-autoexec --python-exit-code 1 --python tools/glb-world/world_author.py -- generate --out "$run/v1-src" --seed 1337
+dotnet run --project tools/Smoke.WorldTool -c Release -- validate "$run/v1-src/world_index.glb" --require-ids
+dotnet run --project tools/Smoke.WorldTool -c Release -- cook "$run/v1-src/world_index.glb" --out "$run/v1-cooked" --require-ids
+dotnet run --project tools/Smoke.WorldTool -c Release -- simulate "$run/v1-cooked/world.smworld.json" --seed 1337 --max-resident 2 --block-gate
+dotnet run --project tools/Smoke.WorldTool -c Release -- optimize "$run/v1-cooked/world.smworld.json" --out "$run/v1-opt" --ratio 0.5 --max-error 0.05 --max-bounds-drift 0.05 --max-loss 0.75
+```
+
+`CookedWorldIndex` and `CookedWorldRegion` live in `Smoke.Assets` without glTF importer dependencies. `WorldRegionStreamer<TPayload>` and `SharedAssetLeasePool<TKey, TResource>` in `Smoke.GameFramework` are opt-in and add no state or per-frame work to games that do not instantiate them.
+
+
 
 ## Windows x64 Native AOT
 
