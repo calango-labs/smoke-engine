@@ -97,7 +97,7 @@ public static class SceneInspectionJsonWriter
         writer.WriteEndObject();
     }
 
-    private static void WriteIssues(Utf8JsonWriter writer, IReadOnlyList<InspectionIssue> issues)
+    internal static void WriteIssues(Utf8JsonWriter writer, IReadOnlyList<InspectionIssue> issues)
     {
         writer.WriteStartArray("issues");
         for (var i = 0; i < issues.Count; i++)

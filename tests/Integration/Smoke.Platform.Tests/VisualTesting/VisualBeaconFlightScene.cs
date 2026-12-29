@@ -1,4 +1,4 @@
-using Smoke.Core;
+using Smoke.Testing;
 using Smoke.Graphics.Abstractions;
 using Smoke.Hosting;
 using Smoke.Mathematics;
@@ -6,11 +6,8 @@ using System.Numerics;
 
 namespace Smoke.Platform.Tests.VisualTesting;
 
-/// <summary>
-/// Asymmetric 3D test fixture implementing interoperability contract v1 scenario <c>beacon-flight</c>.
-/// Independent of simulation, inspection, and spatial deliverables (02, 03, 05).
-/// </summary>
-public sealed class VisualBeaconFlightScene : GameSubsystem
+/// <summary>Shared flight scenario for simulation, spatial queries and Vulkan readback.</summary>
+public sealed class VisualBeaconFlightScene : Game
 {
     public const string ScenarioId = "beacon-flight";
     public const string CheckpointApproach = "approach";
@@ -23,7 +20,6 @@ public sealed class VisualBeaconFlightScene : GameSubsystem
     public const int DefaultSeed = 42;
     public const int DefaultWarmupFrames = 4;
     public const int ApproachSteps = 60;
-    public const double FixedDeltaSeconds = 1.0 / 60.0;
     public const float ShipSpeedUnitsPerSecond = 8f;
 
     public static readonly Vector3 ShipStartPosition = new(0f, 2f, 0f);
@@ -49,12 +45,23 @@ public sealed class VisualBeaconFlightScene : GameSubsystem
     private Entity _beacon;
     private Entity _mutationSlab;
 
-    public GameScene Scene { get; } = new();
+    public Entity Ship => _ship;
+    public Entity Beacon => _beacon;
+    public GameScene World => Scene;
+    public Vector3 CurrentMovement => Movement;
+    public int UpdateCalls { get; private set; }
+    public int RestartCalls { get; private set; }
+    public int LoadCalls { get; private set; }
+    public int DrawCallCount { get; private set; }
+    public int UnloadCalls { get; private set; }
+    public ApplicationWindow HostWindow => Window;
+    public float Speed { get; init; } = ShipSpeedUnitsPerSecond;
     public Vector3 ShipPosition => _ship.Position;
     public Vector3 BeaconPosition => _beacon.Position;
 
-    protected override void OnInitialize()
+    protected override void Load()
     {
+        LoadCalls++;
         // High-contrast dark slate floor providing depth separation for all asymmetric markers.
         Scene.Add(Primitives.Box(new Vector3(40f, 0.4f, 40f)), new Vector3(0f, -0.2f, -8f), new Vector3(0.06f, 0.09f, 0.14f));
 
@@ -80,13 +87,25 @@ public sealed class VisualBeaconFlightScene : GameSubsystem
         _mutationSlab = Scene.Add(Primitives.Box(new Vector3(3.6f, 2.4f, 0.8f)), new Vector3(0.4f, 2.1f, -5.5f), new Vector3(0.98f, 0.18f, 0.82f));
         _mutationSlab.Visible = false;
 
-        Scene.Seal();
+        Camera.Follow(_ship);
     }
 
-    protected override void OnFixedUpdate(in FixedStepContext step)
+    protected override void Update(float deltaTime)
     {
-        _ship.Position += new Vector3(0f, 0f, -ShipSpeedUnitsPerSecond * step.StepSecondsF);
+        UpdateCalls++;
+        _ship.Position += Movement * (Speed * deltaTime);
     }
+
+    protected override void Restart()
+    {
+        RestartCalls++;
+        _ship.Position = ShipStartPosition;
+        _beacon.Visible = true;
+        _mutationSlab.Visible = false;
+    }
+
+    protected override void Unload() => UnloadCalls++;
+    protected override void Draw(IViewportRenderer renderer) => DrawCallCount++;
 
     /// <summary>Applies an unmistakable visual mutation to prove readback does not reuse a stale frame.</summary>
     public void ApplyUnambiguousMutation()
@@ -96,18 +115,29 @@ public sealed class VisualBeaconFlightScene : GameSubsystem
         _ship.Position = new Vector3(-2.5f, 3.2f, -10.5f);
     }
 
-    /// <summary>Creates and deterministically advances a headless <see cref="GameHost"/> to the <c>approach</c> checkpoint.</summary>
-    public static (GameHost Host, VisualBeaconFlightScene Scene, int FrameIndex, int SimulationStep) CreateAtApproachCheckpoint()
+    public static async ValueTask<GameTestSession<VisualBeaconFlightScene>> ApproachAsync(CancellationToken token)
     {
-        using var builder = new GameHostBuilder();
-        var fixture = new VisualBeaconFlightScene();
-        var host = builder.AddSubsystem(fixture).Build();
-        host.Initialize();
-
-        for (var i = 0; i < ApproachSteps; i++)
-            host.StepFrame(FixedDeltaSeconds);
-
-        return (host, fixture, checked((int)host.FrameIndex), checked((int)host.Clock.SimulationTick));
+        var session = await GameTestSession<VisualBeaconFlightScene>.CreateAsync(
+            () => new VisualBeaconFlightScene(), options =>
+            {
+                options.Window.Width = DefaultWidth;
+                options.Window.Height = DefaultHeight;
+            }, token);
+        try
+        {
+            session.SetMovement(-Vector3.UnitZ);
+            session.AdvanceBy(1, cancellationToken: token);
+            if (session.SimulationStep != ApproachSteps ||
+                Vector3.Distance(session.Game.ShipPosition, new(0, 2, -8)) > .0001f ||
+                session.Game.BeaconPosition != BeaconWorldPosition)
+                throw new InvalidOperationException($"Unexpected approach at tick {session.SimulationStep}, ship {session.Game.ShipPosition}.");
+            return session;
+        }
+        catch
+        {
+            await session.DisposeAsync();
+            throw;
+        }
     }
 
     /// <summary>Applies a graphics quality preset with temporal effects explicitly stabilized for repeatable captures.</summary>

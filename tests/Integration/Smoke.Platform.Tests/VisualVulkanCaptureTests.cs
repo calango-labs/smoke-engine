@@ -200,21 +200,26 @@ public sealed class VisualVulkanCaptureTests
     }
 
     [Fact]
-    [Trait("Category", "VisualCandidate")]
-    public async Task GenerateBeaconFlightVisualCandidates()
+    [Trait("Category", "VisualReference")]
+    public async Task CheckOrGenerateBeaconFlightReferences()
     {
-        if (!string.Equals(Environment.GetEnvironmentVariable(ModeEnv), "candidate", StringComparison.OrdinalIgnoreCase))
-            Assert.Skip($"Set {ModeEnv}=candidate and {RunDirEnv}=<path> to generate visual reference candidates.");
-
+        var mode = Environment.GetEnvironmentVariable(ModeEnv);
+        if (string.IsNullOrEmpty(mode))
+            Assert.Skip($"Set {ModeEnv}=candidate or compare and {RunDirEnv}=<path>.");
+        Assert.True(mode is "candidate" or "compare", $"Unknown visual mode: {mode}");
+        var candidate = mode == "candidate";
         var runRoot = Environment.GetEnvironmentVariable(RunDirEnv);
-        if (string.IsNullOrWhiteSpace(runRoot))
-            Assert.Fail($"{RunDirEnv} must be set explicitly when generating candidates.");
+        Assert.False(string.IsNullOrWhiteSpace(runRoot), $"Set {RunDirEnv} to a new run directory.");
+        var approved = Environment.GetEnvironmentVariable("SMOKE_VISUAL_REFERENCES");
+        if (!candidate)
+            Assert.False(string.IsNullOrWhiteSpace(approved), "Set SMOKE_VISUAL_REFERENCES to an approved reference directory.");
 
         EnsureVulkanOrSkipOrFail();
 
         var fullRunRoot = Path.GetFullPath(runRoot);
-        var refsRoot = Path.Combine(fullRunRoot, "references-preview");
-        var stagingDir = Path.Combine(fullRunRoot, "_staging");
+        Assert.False(Directory.Exists(fullRunRoot), "Use a new visual run directory.");
+        var refsRoot = candidate ? Path.Combine(fullRunRoot, "references-preview") : Path.GetFullPath(approved!);
+        var stagingDir = Path.Combine(fullRunRoot, $"_staging-{Guid.NewGuid():N}");
         Directory.CreateDirectory(stagingDir);
 
         VisualCaptureStage[] stages =
@@ -241,6 +246,8 @@ public sealed class VisualVulkanCaptureTests
             AlphaMode = VisualAlphaComparisonMode.Compare
         };
 
+        Assert.Equal(stages.Length, session.Captures.Count);
+        var failures = new List<string>();
         for (var i = 0; i < stages.Length; i++)
         {
             var outcome = session.Captures[i];
@@ -260,12 +267,14 @@ public sealed class VisualVulkanCaptureTests
                 outcome.SimulationStep,
                 outcome.PresentedFrameIndex,
                 stages[i].View,
-                candidateMode: true);
-            Assert.Equal("passed", eval.Report.Status);
-            TestContext.Current.SendDiagnosticMessage($"Candidate written: {eval.ActualPath} (report: {eval.ReportPath}, targetRefProfile: {profile})");
+                candidateMode: candidate);
+            if (eval.Report.Status != "passed")
+                failures.Add($"See {eval.ReportPath} (reference: {refPath})");
+            TestContext.Current.SendDiagnosticMessage($"Visual output: {eval.ActualPath} (report: {eval.ReportPath}, targetRefProfile: {profile})");
         }
 
         if (Directory.Exists(stagingDir))
             Directory.Delete(stagingDir, recursive: true);
+        Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
     }
 }

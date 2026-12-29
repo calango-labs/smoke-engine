@@ -437,20 +437,16 @@ public sealed class VisualComparisonTests
     }
 
     [Fact]
-    public void BeaconFlightSceneAdvancesDeterministicallyToApproachCheckpoint()
+    public async Task BeaconFlightSceneAdvancesDeterministicallyToApproachCheckpoint()
     {
-        var (host, fixture, frameIndex, simulationStep) = VisualBeaconFlightScene.CreateAtApproachCheckpoint();
-        using (host)
-        {
-            Assert.Equal(60, frameIndex);
-            Assert.Equal(60, simulationStep);
-            Assert.True(Vector3.Distance(new Vector3(0f, 2f, -8f), fixture.ShipPosition) < 1e-4f,
-                $"Expected ship near (0, 2, -8) after 60 fixed steps, got {fixture.ShipPosition}.");
-            Assert.Equal(new Vector3(0f, 2f, -12f), fixture.BeaconPosition);
-
-            fixture.ApplyUnambiguousMutation();
-            Assert.NotEqual(new Vector3(0f, 2f, -8f), fixture.ShipPosition);
-        }
+        await using var session = await VisualBeaconFlightScene.ApproachAsync(TestContext.Current.CancellationToken);
+        var fixture = session.Game;
+        Assert.Equal(60UL, session.FrameIndex);
+        Assert.Equal(60UL, session.SimulationStep);
+        Assert.True(Vector3.Distance(new Vector3(0f, 2f, -8f), fixture.ShipPosition) < 1e-4f);
+        Assert.Equal(new Vector3(0f, 2f, -12f), fixture.BeaconPosition);
+        fixture.ApplyUnambiguousMutation();
+        Assert.NotEqual(new Vector3(0f, 2f, -8f), fixture.ShipPosition);
     }
 
     [Fact]

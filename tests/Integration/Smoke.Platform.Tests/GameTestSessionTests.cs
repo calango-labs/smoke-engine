@@ -1,3 +1,4 @@
+using Smoke.Platform.Tests.VisualTesting;
 using Smoke.Hosting;
 using Smoke.Platform;
 using Smoke.Testing;
@@ -9,45 +10,6 @@ namespace Smoke.Platform.Tests;
 
 public sealed class GameTestSessionTests
 {
-    private sealed class BeaconFlightFixture : Game
-    {
-        private Entity _ship;
-        private Entity _beacon;
-
-        public Vector3 ShipPosition => _ship.Position;
-        public Vector3 BeaconPosition => _beacon.Position;
-        public Vector3 CurrentMovement => Movement;
-        public int UpdateCalls { get; private set; }
-        public int RestartCalls { get; private set; }
-        public int LoadCalls { get; private set; }
-        public int UnloadCalls { get; private set; }
-        public GameScene World => Scene;
-        public ApplicationWindow HostWindow => Window;
-        public float Speed { get; init; } = 8f;
-
-        protected override void Load()
-        {
-            LoadCalls++;
-            _ship = Scene.Add(Primitives.Box(new(1f, 0.5f, 1.5f)), new(0f, 2f, 0f), new(0.1f, 0.8f, 1f));
-            _beacon = Scene.Add(Primitives.Box(new(0.85f, 1.8f, 0.85f)), new(0f, 2f, -12f), new(1f, 0.65f, 0.05f));
-            Camera.Follow(_ship);
-        }
-
-        protected override void Update(float deltaTime)
-        {
-            UpdateCalls++;
-            _ship.Position += Movement * (Speed * deltaTime);
-        }
-
-        protected override void Restart()
-        {
-            RestartCalls++;
-            _ship.Position = new(0f, 2f, 0f);
-        }
-
-        protected override void Unload() => UnloadCalls++;
-    }
-
     private sealed class EdgeTrackingGame : Game
     {
         public KeyboardState? ObservedKeyboard { get; set; }
@@ -111,8 +73,8 @@ public sealed class GameTestSessionTests
             Vector3 firstRunPosition;
             Vector3 afterRestartRunPosition;
 
-            await using (var session = await GameTestSession<BeaconFlightFixture>.CreateAsync(
-                () => new BeaconFlightFixture(),
+            await using (var session = await GameTestSession<VisualBeaconFlightScene>.CreateAsync(
+                () => new VisualBeaconFlightScene(),
                 options =>
                 {
                     options.Window.Title = "Beacon Flight Fixture";
@@ -125,7 +87,7 @@ public sealed class GameTestSessionTests
                 Assert.Equal("Beacon Flight Fixture", session.Window.Title);
                 Assert.Throws<InvalidOperationException>(() => session.Game.World.Add(Primitives.Cube()));
 
-                GameTestObservation<BeaconFlightFixture>? observedAtCheckpoint = null;
+                GameTestObservation<VisualBeaconFlightScene>? observedAtCheckpoint = null;
                 session.SetMovement(new Vector3(0f, 0f, -1f));
                 var advance = session.AdvanceBy(1.0, onCompleted: obs => observedAtCheckpoint = obs, cancellationToken: ct);
 
@@ -181,8 +143,8 @@ public sealed class GameTestSessionTests
             }
 
             // Second independent session produces the exact same observed position.
-            await using var secondSession = await GameTestSession<BeaconFlightFixture>.CreateAsync(
-                () => new BeaconFlightFixture(),
+            await using var secondSession = await GameTestSession<VisualBeaconFlightScene>.CreateAsync(
+                () => new VisualBeaconFlightScene(),
                 cancellationToken: ct);
             secondSession.SetMovement(new Vector3(0f, 0f, -1f));
             secondSession.AdvanceBy(1.0, cancellationToken: ct);
@@ -202,8 +164,8 @@ public sealed class GameTestSessionTests
     public async Task TimeAdvancementCoversZeroOneMultiStepIrregularFractionalPauseSaturationAndValidation()
     {
         var ct = TestContext.Current.CancellationToken;
-        await using var session = await GameTestSession<BeaconFlightFixture>.CreateAsync(
-            () => new BeaconFlightFixture(),
+        await using var session = await GameTestSession<VisualBeaconFlightScene>.CreateAsync(
+            () => new VisualBeaconFlightScene(),
             cancellationToken: ct);
 
         // Zero-duration advance runs 0 frames; zero-delta StepFrame runs 1 frame and 0 fixed steps.
@@ -291,7 +253,7 @@ public sealed class GameTestSessionTests
         var ct = TestContext.Current.CancellationToken;
 
         // 1. Diagonal keyboard movement is normalized by Game.Move, and releasing keys leaves zero residual movement.
-        await using (var flight = await GameTestSession<BeaconFlightFixture>.CreateAsync(() => new BeaconFlightFixture(), cancellationToken: ct))
+        await using (var flight = await GameTestSession<VisualBeaconFlightScene>.CreateAsync(() => new VisualBeaconFlightScene(), cancellationToken: ct))
         {
             flight.KeyDown(KeyCode.W);
             flight.KeyDown(KeyCode.D);
@@ -370,6 +332,22 @@ public sealed class GameTestSessionTests
     }
 
     [Fact]
+    public async Task RecordedErrorsFailTheReportWhileWarningsKeepItPassing()
+    {
+        await using var session = await GameTestSession<VisualBeaconFlightScene>.CreateAsync(
+            () => new VisualBeaconFlightScene(), cancellationToken: TestContext.Current.CancellationToken);
+        session.RecordIssue(new SimulationIssue("warning", SimulationIssueSeverity.Warning, "Near limit"));
+        Assert.Equal(SimulationReportStatus.Passed, session.Status);
+        Assert.Null(session.FirstDivergence);
+
+        var error = new SimulationIssue("limit", SimulationIssueSeverity.Error, "Exceeded limit");
+        session.RecordIssue(error);
+        var report = session.BuildReport("flight", "approach");
+        Assert.Equal(SimulationReportStatus.Failed, report.Status);
+        Assert.Same(error, report.FirstDivergence);
+    }
+
+    [Fact]
     public async Task LifecycleCancellationLoadFailureRepeatedDisposeAndEvidenceSafetyWork()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -424,6 +402,7 @@ public sealed class GameTestSessionTests
             var blockedPath = Path.Combine(runDirectory, "not-a-directory");
             await File.WriteAllTextAsync(blockedPath, "occupied", ct);
             Exception? capturedExportError = null;
+            var notifications = 0;
             var failingGame = new AsyncLifecycleGame
             {
                 OnLoadAsync = _ => throw new InvalidOperationException("load boom")
@@ -437,11 +416,17 @@ public sealed class GameTestSessionTests
                         Scenario = "load-error",
                         DefaultCheckpoint = "startup",
                         EvidenceRunDirectory = blockedPath,
-                        OnEvidenceExportError = ex => capturedExportError = ex
+                        OnEvidenceExportError = ex =>
+                        {
+                            notifications++;
+                            capturedExportError = ex;
+                            throw new ApplicationException("diagnostic callback failed");
+                        }
                     },
                     ct));
 
             Assert.Equal("load boom", loadError.Message);
+            Assert.Equal(1, notifications);
             Assert.NotNull(capturedExportError);
             Assert.Equal(["LoadAsync", "UnloadAsync", "Unload"], failingGame.Log);
 
@@ -468,8 +453,8 @@ public sealed class GameTestSessionTests
         try
         {
             // 1. Wait timeout reports condition, last value, delta, indices, and limit.
-            await using (var waitSession = await GameTestSession<BeaconFlightFixture>.CreateAsync(
-                () => new BeaconFlightFixture(),
+            await using (var waitSession = await GameTestSession<VisualBeaconFlightScene>.CreateAsync(
+                () => new VisualBeaconFlightScene(),
                 new GameTestSessionOptions { RecordCommandHistory = true, MaxCommandHistoryEntries = 3 },
                 ct))
             {
@@ -499,8 +484,8 @@ public sealed class GameTestSessionTests
             }
 
             // 2. Wrong expectation caught as regression verifies xUnit message, firstDivergence, bounded history, and safe evidence failure.
-            await using var session = await GameTestSession<BeaconFlightFixture>.CreateAsync(
-                () => new BeaconFlightFixture(),
+            await using var session = await GameTestSession<VisualBeaconFlightScene>.CreateAsync(
+                () => new VisualBeaconFlightScene(),
                 new GameTestSessionOptions { RecordCommandHistory = true, MaxCommandHistoryEntries = 2 },
                 ct);
 

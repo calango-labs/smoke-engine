@@ -32,6 +32,77 @@ dotnet test smoke.slnx -c Release --no-build -m:1 --logger trx --results-directo
 
 Serial runs reduce interference between allocation measurements. Investigate failures before changing a budget. CI retains TRX results, the native map and the JSON report for seven days.
 
+## Game tests
+
+Run commands from the repository root. Test projects can reference [Smoke.Testing](../src/Smoke.Testing) and [Smoke.Inspection](../tools/Smoke.Inspection). Keep both out of shipping projects. The [flight scene](../tests/Integration/Smoke.Platform.Tests/VisualTesting/VisualBeaconFlightScene.cs) is shared by headless and Vulkan tests. It advances a real game for one second at 8 m/s along -Z. The checkpoint expects the ship at (0, 2, -8) and the beacon at (0, 2, -12).
+
+### Reproduce a checkpoint
+
+```powershell
+$tests = 'tests/Integration/Smoke.Platform.Tests'
+$env:SMOKE_CHECKPOINT_RUN_DIR = "$PWD/work/check-$([guid]::NewGuid())"
+dotnet test $tests -c Release --filter FullyQualifiedName~BeaconFlightUsesOneCheckpoint
+Remove-Item Env:SMOKE_CHECKPOINT_RUN_DIR
+```
+
+Omit the environment variable to use disposable test storage. The retained run contains simulation, inspection and spatial JSON under `beacon-flight/approach/<kind>/<kind>.json`. The separate `negative-control` directory intentionally records a failing overlap followed by an assertion that restoring the target clears it. Compare scenario, checkpoint, frameIndex and simulationStep before correlating reports. A frame can contain zero or multiple fixed steps. The presented frame index is independent.
+
+Use [GameTestSessionTests](../tests/Integration/Smoke.Platform.Tests/GameTestSessionTests.cs) for input, time and failure examples. The session owns the headless window adapter and host. Dispose it with `await using`. It never opens a native window or calls Draw. Games that require a native handle during loading need a platform test.
+
+```csharp
+await using var session = await GameTestSession<VisualBeaconFlightScene>.CreateAsync(
+    () => new VisualBeaconFlightScene(), cancellationToken: token);
+session.SetMovement(-Vector3.UnitZ);
+session.AdvanceBy(1, cancellationToken: token);
+session.Expect("ship Z", game => game.ShipPosition.Z,
+    z => Assert.InRange(z, -8.001f, -7.999f), entityId: "ship");
+session.Restart();
+```
+
+Use StepFrame for a particular delta, StepFrames for a fixed number of frames and a bounded wait for a condition. Inspect discarded time and actual fixed steps when a large delta is clamped. Report the first divergent expectation before retrying.
+
+### Inspect and validate a scene
+
+[SceneInspectionTests](../tests/Integration/Smoke.Platform.Tests/SceneInspectionTests.cs) captures the scene on its owning thread after advancing. Bind semantic IDs explicitly. Local IDs depend on creation order. Set EntityIds to restrict output. Attachments contribute to their parent's world bounds. Draw enabled, frustum intersection and actual pixel visibility are different observations. Without visibility evidence occlusion remains unknown.
+
+Create a SpatialValidation per snapshot and opt into rules by calling them. Distances are metres. The tool schedules no game work.
+
+- Overlap checks selected unordered pairs once, using the first call's tolerance or explicit exclusion. Each intersection length must exceed tolerance. Containment measures the smaller interval. Visual overlap is a warning unless warningsAsErrors is enabled.
+- Spawn takes axis-aligned collision boxes selected by the caller. Exclude triggers and use the same ID for self. Touching the floor is allowed. Do not substitute a visual bound for a capsule.
+- Ground compares each supplied support point to a sampled height along +Y. Provide a height from a plane, terrain or raycast. A missing sample is inconclusive.
+- Clearance compares available width and height to the agent plus total margins. Route projects endpoints and checks for a complete NavMesh path with the supplied filter. An opening alone cannot establish reachability.
+- Check Status before accepting results. A required missing provider fails. Optional checks with no evaluated rules return Skipped. WriteToRunDirectory creates a fresh spatial report and refuses to overwrite it.
+
+### Compare rendered frames
+
+The portable comparer runs without hardware. The Vulkan test verifies repeatability and a deliberate change. To check for regressions between builds, keep approved PNGs outside the run directory. Use a separate reference root for each device and driver configuration. Run this PowerShell example on Windows with Vulkan 1.3 or newer.
+
+```powershell
+$tests = 'tests/Integration/Smoke.Platform.Tests'
+$env:SMOKE_VISUAL_REQUIRE_VULKAN = '1'
+$env:SMOKE_VISUAL_MODE = 'candidate'
+$env:SMOKE_VISUAL_RUN_DIR = "$PWD/work/candidate-$([guid]::NewGuid())"
+dotnet test $tests -c Release --filter FullyQualifiedName~CheckOrGenerateBeaconFlightReferences
+```
+
+Review both actual.png files under the run's beacon-flight directory. If approved, copy each to an independent reference root at `beacon-flight/<checkpoint>/vulkan-high-640x360.png` for checkpoints `approach` and `approach-lateral`. Candidate generation never updates the approved images. Use a new run directory for each comparison.
+
+```powershell
+$env:SMOKE_VISUAL_MODE = 'compare'
+$env:SMOKE_VISUAL_REFERENCES = "$PWD/work/approved"
+$env:SMOKE_VISUAL_RUN_DIR = "$PWD/work/compare-$([guid]::NewGuid())"
+dotnet test $tests -c Release --filter FullyQualifiedName~CheckOrGenerateBeaconFlightReferences
+Remove-Item Env:SMOKE_VISUAL_MODE, Env:SMOKE_VISUAL_REFERENCES, Env:SMOKE_VISUAL_RUN_DIR, Env:SMOKE_VISUAL_REQUIRE_VULKAN
+```
+
+Read visual.json for capture metadata, issue codes and metrics. Inspect actual.png and diff.png on mismatch. The flight test counts pixels where any RGBA channel differs by more than one level and fails above 0.1% divergent pixels. A missing reference fails separately. Hardware unavailability skips optional tests and fails a required run. The reference workflow skips when no mode is set.
+
+### Third-person course
+
+Run `dotnet run --project samples/ThirdPerson -c Release`. Use WASD to move, arrows to orbit, F to swap shoulders, Page Up and Page Down for zoom, C to crouch, Space to jump and R to reset. Release C under the low roof and check that the character stands only after leaving it. Back up to the wall and change shoulders. Jump in open space and look for one landing burst.
+
+[Walk](../samples/ThirdPerson/Walk.cs) buffers jump edges until a fixed step and changes capsule height while keeping the feet fixed. [Orbit](../samples/ThirdPerson/Orbit.cs) sweeps the final offset including shoulder and shake. [Impact](../samples/ThirdPerson/Impact.cs) combines dust and optional camera impulses. [ThirdPersonTests](../tests/Integration/Smoke.Platform.Tests/ThirdPersonTests.cs) exercises the course at multiple frame rates. Moving supports do not automatically carry idle characters. Apply authored motion only once and handle collision refusal.
+
 ## Windows x64 Native AOT
 
 Install the Visual Studio C++ build tools and Windows SDK. Run from the engine root with PowerShell 7.

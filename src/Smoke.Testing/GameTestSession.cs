@@ -736,6 +736,8 @@ public sealed class GameTestSession<TGame> : IAsyncDisposable
     public void RecordIssue(SimulationIssue issue, SimulationReportStatus? statusOverride = null)
     {
         ArgumentNullException.ThrowIfNull(issue);
+        if (issue.Severity == SimulationIssueSeverity.Error)
+            statusOverride ??= SimulationReportStatus.Failed;
         RecordFailure(issue, statusOverride);
     }
 
@@ -975,14 +977,19 @@ public sealed class GameTestSession<TGame> : IAsyncDisposable
         {
             var checkpoint = options.DefaultCheckpoint ?? "load";
             var report = SimulationReport.FromLoadFailure(options.Scenario, checkpoint, exception);
-            var (_, _, writeError) = await report.TryWriteToRunDirectoryAsync(options.EvidenceRunDirectory, CancellationToken.None)
+            await report.WriteToRunDirectoryAsync(options.EvidenceRunDirectory, CancellationToken.None)
                 .ConfigureAwait(false);
-            if (writeError is not null)
-                options.OnEvidenceExportError?.Invoke(writeError);
         }
         catch (Exception exportError)
         {
-            options.OnEvidenceExportError?.Invoke(exportError);
+            try
+            {
+                options.OnEvidenceExportError?.Invoke(exportError);
+            }
+            catch (Exception)
+            {
+                // A diagnostic callback must never replace the original load exception.
+            }
         }
     }
 

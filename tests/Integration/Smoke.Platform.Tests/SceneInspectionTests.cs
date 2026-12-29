@@ -1,3 +1,6 @@
+using Smoke.Platform.Tests.VisualTesting;
+using Smoke.Navigation;
+using Smoke.Physics;
 using Smoke.Camera;
 using Smoke.Graphics.Abstractions;
 using Smoke.Hosting;
@@ -13,37 +16,6 @@ namespace Smoke.Platform.Tests;
 
 public sealed class SceneInspectionTests
 {
-    private sealed class BeaconFlightFixtureGame : Game
-    {
-        private Entity _ship;
-        private Entity _beacon;
-        public Entity Ship => _ship;
-        public Entity Beacon => _beacon;
-        public int FixedStepCount { get; private set; }
-        public int DrawCallCount { get; private set; }
-        public GameScene ActiveScene => Scene;
-        public FollowCameraController ActiveCamera => Camera;
-
-        protected override void Load()
-        {
-            _ship = Scene.Add(Primitives.Box(new(1.8f, 0.4f, 0.8f)), new(0f, 2f, 0f), new(0f, 0.7f, 1f));
-            Scene.Attach(_ship, Primitives.Box(new(0.6f, 0.1f, 1.4f)), new(0f, 0.15f, 0.3f), new(0.2f, 0.9f, 1f));
-            _beacon = Scene.Add(Primitives.Box(new(0.85f, 1.8f, 0.85f)), new(0f, 2f, -12f), new(1f, 0.65f, 0.05f));
-
-            Camera.Follow(_ship);
-            Camera.TargetOffset = new(0f, 0f, -4f);
-            Camera.Distance = MathF.Sqrt(137f);
-        }
-
-        protected override void Update(float deltaTime)
-        {
-            _ship.Position += Movement * (8f * deltaTime);
-            FixedStepCount++;
-        }
-
-        protected override void Draw(IViewportRenderer renderer) => DrawCallCount++;
-    }
-
     private sealed class SideEffectProbeGame : Game
     {
         public Entity Target { get; private set; }
@@ -624,51 +596,80 @@ public sealed class SceneInspectionTests
     }
 
     [Fact]
-    public void BeaconFlightCommonScenarioFullFilteredAndSpatialConsumerExample()
+    public async Task BeaconFlightUsesOneCheckpointForSimulationInspectionAndSpatialRules()
     {
-        var tempRoot = Path.Combine(Path.GetTempPath(), $"smoke-beacon-flight-{Guid.NewGuid():N}");
-        var options = new GameOptions();
-        options.Window.Width = 1280;
-        options.Window.Height = 720;
-
-        var game = new BeaconFlightFixtureGame();
-        using var window = new GameWindow(game, options);
+        var output = Environment.GetEnvironmentVariable("SMOKE_CHECKPOINT_RUN_DIR");
+        var temporary = string.IsNullOrWhiteSpace(output);
+        var tempRoot = temporary ? Path.Combine(Path.GetTempPath(), $"smoke-beacon-flight-{Guid.NewGuid():N}") : Path.GetFullPath(output!);
+        if (!temporary)
+            Assert.False(Directory.Exists(tempRoot), "Use a new checkpoint output directory.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var session = await VisualBeaconFlightScene.ApproachAsync(ct);
+        var game = session.Game;
         try
         {
-            // Advance 1.0 s in 60 fixed steps moving forward (-Z) at 8 units/s.
-            for (var frame = 0; frame < 60; frame++)
-                window.Step(1.0 / 60.0, new Vector3(0f, 0f, -1f));
-
-            Assert.Equal(60, game.FixedStepCount);
-
+            Assert.Equal(60, game.UpdateCalls);
             var bindings = new[]
             {
                 new EntityBinding("ship", game.Ship),
                 new EntityBinding("beacon", game.Beacon)
             };
 
-            var viewport = new InspectionViewport(window.Window.FramebufferWidth, window.Window.FramebufferHeight);
-            var fullRequest = new SceneInspectionRequest
+            var viewport = new InspectionViewport(session.Window.FramebufferWidth, session.Window.FramebufferHeight);
+            var request = new SceneInspectionRequest
             {
-                Scenario = "beacon-flight",
-                Checkpoint = "approach",
-                FrameIndex = 60,
-                SimulationStep = game.FixedStepCount,
+                Scenario = VisualBeaconFlightScene.ScenarioId,
+                Checkpoint = VisualBeaconFlightScene.CheckpointApproach,
+                FrameIndex = checked((long)session.FrameIndex),
+                SimulationStep = checked((long)session.SimulationStep),
                 PresentedFrameIndex = null,
                 Bindings = bindings,
-                Camera = InspectionCameraInput.FromFollowCamera(game.ActiveCamera, viewport)
+                EntityIds = ["ship", "beacon"],
+                Camera = new InspectionCameraInput(VisualBeaconFlightScene.GameplayCamera, viewport)
             };
 
-            // Full snapshot.
-            var snapshot = SceneInspector.Capture(game.ActiveScene, fullRequest);
+            // Restrict the report to gameplay entities.
+            var snapshot = SceneInspector.Capture(game.World, request);
             Assert.Equal(InspectionStatus.Passed, snapshot.Status);
             Assert.Equal(0, game.DrawCallCount);
-            Assert.Equal(2, snapshot.Counts.TotalEntities);
+            Assert.Equal(10, snapshot.Counts.TotalEntities);
             Assert.Equal(2, snapshot.Counts.ReportedEntities);
-            Assert.Equal(3, snapshot.Counts.TotalParts);
+            Assert.Equal(6, snapshot.Counts.TotalParts);
             Assert.Equal(["beacon", "ship"], snapshot.Entities.Select(e => e.Id).ToArray());
 
-            // In-memory C# consumption pattern that 05 (spatial validator) adapts without disk I/O.
+            var simulationPath = await session.ExportReportAsync(tempRoot, snapshot.Scenario, snapshot.Checkpoint, ct);
+            var spatial = new SpatialValidation(snapshot, warningsAsErrors: true);
+            spatial.Overlap("ship", "beacon");
+            Assert.True(spatial.Passed);
+            var spatialPath = spatial.WriteToRunDirectory(tempRoot);
+            foreach (var path in new[] { simulationPath, spatialPath })
+            {
+                using var report = JsonDocument.Parse(File.ReadAllBytes(path));
+                var data = report.RootElement;
+                Assert.Equal(snapshot.Scenario, data.GetProperty("scenario").GetString());
+                Assert.Equal(snapshot.Checkpoint, data.GetProperty("checkpoint").GetString());
+                Assert.Equal(snapshot.FrameIndex, data.GetProperty("frameIndex").GetInt64());
+                Assert.Equal(snapshot.SimulationStep, data.GetProperty("simulationStep").GetInt64());
+                Assert.Equal("passed", data.GetProperty("status").GetString());
+            }
+
+            var marker = game.Beacon;
+            var target = marker.Position;
+            marker.Position = game.Ship.Position;
+            var blocked = new SpatialValidation(SceneInspector.Capture(game.World, request), warningsAsErrors: true);
+            blocked.Overlap("ship", "beacon");
+            blocked.Overlap("beacon", "ship");
+            Assert.False(blocked.Passed);
+            Assert.Equal("SPATIAL_OVERLAP", Assert.Single(blocked.Issues).Code);
+            var invalidPath = blocked.WriteToRunDirectory(Path.Combine(tempRoot, "negative-control"));
+            using var failure = JsonDocument.Parse(File.ReadAllBytes(invalidPath));
+            Assert.Equal("failed", failure.RootElement.GetProperty("status").GetString());
+            Assert.Equal("SPATIAL_OVERLAP", failure.RootElement.GetProperty("issues")[0].GetProperty("code").GetString());
+            marker.Position = target;
+            var restored = new SpatialValidation(SceneInspector.Capture(game.World, request), warningsAsErrors: true);
+            restored.Overlap("ship", "beacon");
+            Assert.True(restored.Passed);
+
             var evaluation = EvaluateApproachFromSnapshot(snapshot);
             Assert.True(evaluation.ShipFound);
             Assert.True(evaluation.BeaconFound);
@@ -702,19 +703,73 @@ public sealed class SceneInspectionTests
             Assert.InRange(MathF.Abs(entities[1].GetProperty("position")[2].GetSingle() - (-8f)), 0f, 1e-3f);
 
             // Filtered query by semantic id.
-            var filtered = SceneInspector.CaptureEntity(game.ActiveScene, "ship", fullRequest);
+            var filtered = SceneInspector.CaptureEntity(game.World, "ship", request);
             Assert.Equal(InspectionStatus.Passed, filtered.Status);
             Assert.Equal(InspectionCaptureMode.Filtered, filtered.CaptureMode);
-            Assert.Equal(2, filtered.Counts.TotalEntities);
+            Assert.Equal(10, filtered.Counts.TotalEntities);
             Assert.Equal(1, filtered.Counts.ReportedEntities);
             Assert.Single(filtered.Entities);
             Assert.Equal("ship", filtered.Entities[0].Id);
         }
         finally
         {
-            if (Directory.Exists(tempRoot))
+            if (temporary && Directory.Exists(tempRoot))
                 Directory.Delete(tempRoot, recursive: true);
         }
+    }
+
+    [Fact]
+    public void SpatialRulesCheckContactsContainmentGroundAndClearance()
+    {
+        var scene = new GameScene();
+        var snapshot = SceneInspector.Capture(scene, new SceneInspectionRequest { Scenario = "room", Checkpoint = "entry" });
+        var checks = new SpatialValidation(snapshot);
+        var body = new BoundingBox3(new(-1, 0, -1), new(1, 2, 1));
+        checks.Spawn("player", body, "floor", new(new(-2, -1, -2), new(2, 0, 2)));
+        checks.Spawn("player", body, "player", body);
+        checks.Spawn("player", body, "plane", new(Vector3.One, Vector3.One));
+        checks.Spawn("player", body, "lip", new(new(-1), new(.5f, .01f, .5f)), .02f);
+        checks.Clearance("door", new(1, 2), new(.75f, 2), new(.25f, 0));
+        using var world = new PhysicsWorld(Vector3.Zero);
+        world.AddStaticBox(new(8, 1, 8), new(0, -.5f, 0));
+        Assert.True(world.Raycast(Vector3.UnitY, -Vector3.UnitY, 2, CollisionLayer.WorldStatic, out var hit));
+        checks.Ground("player", Vector3.Zero, hit.Position.Y, .001f, .001f);
+        checks.Ground("slope", new(1, .5f, 0), .5f, 0, 0);
+        Assert.Empty(checks.Issues);
+        checks.Spawn("player", body, "post", new(new(-.1f, .5f, -.1f), new(.1f, 1, .1f)));
+        checks.Ground("low", new(0, -.3f, 0), 0, .1f, .1f);
+        checks.Ground("high", Vector3.UnitY, 0, .1f, .1f);
+        checks.Clearance("door", new(1, 2), new(1, 2.1f), default);
+        Assert.False(checks.Passed);
+        Assert.Equal(["SPATIAL_CLEARANCE", "SPATIAL_EMBEDDED", "SPATIAL_GROUND_GAP", "SPATIAL_SPAWN_BLOCKED"],
+            checks.Issues.Select(issue => issue.Code).ToArray());
+        Assert.Throws<ArgumentOutOfRangeException>(() => checks.Ground("bad", default, float.NaN, 0, 0));
+        var unavailable = new SpatialValidation(snapshot);
+        unavailable.Ground("floor", default, null, 0, 0, required: false);
+        unavailable.Overlap("a", "b", excludeReason: "Nested visual parts");
+        Assert.Equal(InspectionStatus.Skipped, unavailable.Status);
+        unavailable.Ground("floor", default, null, 0, 0);
+        Assert.False(unavailable.Passed);
+    }
+
+    [Fact]
+    public void SpatialRoutesRequireProjectionAndACompleteNavigationPath()
+    {
+        var snapshot = SceneInspector.Capture(new GameScene(), new SceneInspectionRequest { Scenario = "islands", Checkpoint = "start" });
+        var geometry = new NavMeshGeometryBuilder();
+        geometry.AddBox(new(0, -.5f, 0), new(10, 1, 10), Quaternion.Identity);
+        geometry.AddBox(new(20, -.5f, 0), new(10, 1, 10), Quaternion.Identity);
+        var query = NavMeshWorld.BuildSolo(geometry, NavMeshBuildSettings.HumanoidDefault).CreateQuery();
+        var checks = new SpatialValidation(snapshot);
+        checks.Route("local", query, default, new(2, 0, 2), 1);
+        Assert.Empty(checks.Issues);
+        checks.Route("island", query, default, new(20, 0, 0), 1);
+        Assert.Equal("SPATIAL_UNREACHABLE", Assert.Single(checks.Issues).Code);
+        checks.Route("outside", query, default, new(10, 0, 0), 1);
+        Assert.Contains(checks.Issues, i => i.Message.Contains("goal_projection", StringComparison.Ordinal));
+        checks.Route("missing", null, default, Vector3.One, 1);
+        Assert.Contains(checks.Issues, i => i.Code == "SPATIAL_INCONCLUSIVE");
+        Assert.False(checks.Passed);
     }
 
     private readonly record struct SpatialSnapshotReadout(

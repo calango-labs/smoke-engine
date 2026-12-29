@@ -22,8 +22,6 @@ public class GameWindow : IRuntimeApplication<IViewportRenderer>, IDisposable, I
     public virtual bool MeasureFrameAllocations => false;
     public ApplicationWindow Window { get; }
     internal GameHost Host => _host;
-    internal Game Game => _game;
-    internal Vector3 CurrentDirection => _direction;
 
     /// <summary>Calls Load synchronously. For LoadAsync and UnloadAsync, use CreateAsync and await using.</summary>
     public GameWindow(Game game, GameOptions? options = null)

@@ -94,7 +94,9 @@ public static class VisualVulkanCaptureSession
         if (stages.Count == 0)
             throw new ArgumentException("At least one capture stage is required.", nameof(stages));
 
-        var app = new CaptureSessionApplication(stages, width, height, preset, warmupFrames, perStageTimeout ?? TimeSpan.FromSeconds(15), cancellationToken);
+        await using var session = await VisualBeaconFlightScene.ApproachAsync(cancellationToken);
+        var app = new CaptureSessionApplication(session.Game, checked((int)session.FrameIndex),
+            checked((int)session.SimulationStep), stages, width, height, preset, warmupFrames, perStageTimeout ?? TimeSpan.FromSeconds(15), cancellationToken);
         try
         {
             await SmokeRuntime.RunAsync(
@@ -120,6 +122,9 @@ public static class VisualVulkanCaptureSession
     }
 
     private sealed class CaptureSessionApplication(
+        VisualBeaconFlightScene scene,
+        int frameIndex,
+        int simulationStep,
         IReadOnlyList<VisualCaptureStage> stages,
         uint width,
         uint height,
@@ -131,10 +136,6 @@ public static class VisualVulkanCaptureSession
         private readonly VisualCaptureOutcome?[] _outcomes = new VisualCaptureOutcome?[stages.Count];
         private readonly List<VisualCaptureController> _controllers = [];
         private readonly List<Task> _pendingSaves = [];
-        private GameHost? _host;
-        private VisualBeaconFlightScene? _scene;
-        private int _frameIndex;
-        private int _simulationStep;
         private int _stageIndex;
         private bool _readbackSupported;
         private bool _previousReadbackEnabled;
@@ -144,15 +145,7 @@ public static class VisualVulkanCaptureSession
         private VisualTemporalStabilizationInfo? _temporalStabilization;
         private VisualCaptureController? _activeController;
 
-        public void Prepare(Action<float> reportProgress)
-        {
-            var (host, scene, frameIndex, simulationStep) = VisualBeaconFlightScene.CreateAtApproachCheckpoint();
-            _host = host;
-            _scene = scene;
-            _frameIndex = frameIndex;
-            _simulationStep = simulationStep;
-            reportProgress(1f);
-        }
+        public void Prepare(Action<float> reportProgress) => reportProgress(1f);
 
         public void Initialize(IViewportRenderer renderer)
         {
@@ -163,14 +156,14 @@ public static class VisualVulkanCaptureSession
             _readbackSupported = renderer.FrameReadbackSupported;
             _previousReadbackEnabled = renderer.FrameReadbackEnabled;
             _temporalStabilization = VisualBeaconFlightScene.ConfigureDeterministicRenderer(renderer, preset);
-            _scene!.Scene.Initialize(renderer);
+            scene.World.Initialize(renderer);
 
             if (!_readbackSupported)
             {
                 _outcomes[0] = new VisualCaptureOutcome(
                     false, "error", VisualCaptureController.UnsupportedCode,
                     "Vulkan surface does not support transferable RGBA8/BGRA8 readback.",
-                    null, stages[0].OutputPath, _frameIndex, _simulationStep, null);
+                    null, stages[0].OutputPath, frameIndex, simulationStep, null);
                 return;
             }
 
@@ -181,10 +174,10 @@ public static class VisualVulkanCaptureSession
 
         public void Update(IViewportRenderer renderer, bool drawable)
         {
-            if (!drawable || _scene is null)
+            if (!drawable)
                 return;
 
-            _scene.Scene.Draw(renderer);
+            scene.World.Draw(renderer);
             if (_stageIndex < stages.Count)
                 renderer.SetCamera(stages[_stageIndex].Camera);
         }
@@ -201,8 +194,8 @@ public static class VisualVulkanCaptureSession
                 renderer,
                 renderer.Width,
                 renderer.Height,
-                _frameIndex,
-                _simulationStep);
+                frameIndex,
+                simulationStep);
             if (needsMoreFrames)
                 return true;
 
@@ -237,8 +230,8 @@ public static class VisualVulkanCaptureSession
         private bool StartStage(IViewportRenderer renderer, int index)
         {
             var stage = stages[index];
-            stage.BeforeStage?.Invoke(_scene!);
-            _scene!.Scene.Draw(renderer);
+            stage.BeforeStage?.Invoke(scene);
+            scene.World.Draw(renderer);
             renderer.SetCamera(stage.Camera);
 
             var controller = new VisualCaptureController();
@@ -279,8 +272,6 @@ public static class VisualVulkanCaptureSession
             {
                 foreach (var controller in _controllers)
                     controller.Dispose();
-                _host?.Dispose();
-                _host = null;
             }
         }
 
