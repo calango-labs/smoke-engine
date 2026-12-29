@@ -456,7 +456,10 @@ public sealed class ParticleSystem
     }
 
     /// <summary>Creates a unit alpha-blended billboard quad mesh in the XY plane facing +Z.</summary>
-    public static MeshData CreateBillboardQuadMesh(string name = "VfxBillboardQuad", bool emissive = false, float softParticleDistance = 0f)
+    public static MeshData CreateBillboardQuadMesh(string name = "VfxBillboardQuad", bool emissive = false)
+        => CreateBillboardQuadMesh(0f, name, emissive);
+
+    public static MeshData CreateBillboardQuadMesh(float softParticleDistance, string name = "VfxBillboardQuad", bool emissive = false)
     {
         MeshVertex[] vertices =
         [
@@ -480,7 +483,11 @@ public sealed class ParticleSystem
 
     /// <summary>Creates a multi-lobe organic billowy alpha-blended billboard quad mesh with an embedded RGBA cloud-puff texture.</summary>
     public static (MeshData Mesh, RgbaTextureImage[] Images, MeshTexture[] Textures) CreateSoftBillboardQuadMesh(
-        string name = "VfxSoftBillboardQuad", bool emissive = false, int size = 64, float softParticleDistance = 0f)
+        string name = "VfxSoftBillboardQuad", bool emissive = false, int size = 64)
+        => CreateSoftBillboardQuadMesh(0f, name, emissive, size);
+
+    public static (MeshData Mesh, RgbaTextureImage[] Images, MeshTexture[] Textures) CreateSoftBillboardQuadMesh(float softParticleDistance,
+        string name = "VfxSoftBillboardQuad", bool emissive = false, int size = 64)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(size, 4);
         ReadOnlySpan<(float X, float Y, float R, float W)> lobes =

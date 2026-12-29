@@ -138,14 +138,14 @@ public sealed class ExpressiveParticleTests
         var defaultQuad = ParticleSystem.CreateBillboardQuadMesh();
         Assert.Equal(0f, defaultQuad.Materials.Span[0].SoftParticleDistance);
 
-        var softQuad = ParticleSystem.CreateBillboardQuadMesh("SoftSmoke", emissive: false, softParticleDistance: 0.75f);
+        var softQuad = ParticleSystem.CreateBillboardQuadMesh(name: "SoftSmoke", emissive: false, softParticleDistance: 0.75f);
         Assert.Equal(MaterialAlphaMode.Blend, softQuad.Materials.Span[0].AlphaMode);
         Assert.Equal(0.75f, softQuad.Materials.Span[0].SoftParticleDistance);
 
-        var clampedQuad = ParticleSystem.CreateBillboardQuadMesh("Clamped", softParticleDistance: -3f);
+        var clampedQuad = ParticleSystem.CreateBillboardQuadMesh(name: "Clamped", softParticleDistance: -3f);
         Assert.Equal(0f, clampedQuad.Materials.Span[0].SoftParticleDistance);
 
-        var (softPuff, images, textures) = ParticleSystem.CreateSoftBillboardQuadMesh("SoftPuff", size: 16, softParticleDistance: 0.5f);
+        var (softPuff, images, textures) = ParticleSystem.CreateSoftBillboardQuadMesh(name: "SoftPuff", size: 16, softParticleDistance: 0.5f);
         Assert.Equal(0.5f, softPuff.Materials.Span[0].SoftParticleDistance);
         Assert.Single(images);
         Assert.Single(textures);
