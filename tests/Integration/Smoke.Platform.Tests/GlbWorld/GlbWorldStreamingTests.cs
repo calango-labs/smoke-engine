@@ -361,9 +361,10 @@ public sealed class GlbWorldStreamingTests
         Assert.Equal(3, attempts);
         Assert.True(streamer.IsResident("Flaky"));
 
-        // Owner-thread check from background thread
+        // A pool worker can resume its own queued work after yielding. Require a distinct thread.
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            Task.Run(() => streamer.Update(Vector3.Zero), TestContext.Current.CancellationToken));
+            Task.Factory.StartNew(() => streamer.Update(Vector3.Zero), TestContext.Current.CancellationToken,
+                TaskCreationOptions.LongRunning, TaskScheduler.Default));
     }
 
     [Fact]

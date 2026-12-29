@@ -27,6 +27,14 @@ public sealed class GameTestSession<TGame> : IAsyncDisposable
     private readonly Queue<SimulationCommandRecord>? _commandHistory;
     private readonly List<SimulationIssue> _issues = [];
 
+    internal Action<ReplayEvent>? Capture { get; set; }
+    internal Action<ulong>? AfterStep
+    {
+        set => _edgeConsumer.AfterStep = value;
+    }
+
+    private readonly FixedStepInputEdgeConsumer _edgeConsumer;
+
     private Vector3? _movementOverride;
     private long _commandSequence;
     private int _droppedCommands;
@@ -37,6 +45,7 @@ public sealed class GameTestSession<TGame> : IAsyncDisposable
         TGame game,
         KeyboardState keyboard,
         GamepadState gamepad,
+        FixedStepInputEdgeConsumer edgeConsumer,
         bool recordCommandHistory,
         int maxCommandHistoryEntries,
         int? seed,
@@ -46,6 +55,7 @@ public sealed class GameTestSession<TGame> : IAsyncDisposable
         _game = game;
         _keyboard = keyboard;
         _gamepad = gamepad;
+        _edgeConsumer = edgeConsumer;
         _recordCommandHistory = recordCommandHistory;
         _maxCommandHistoryEntries = maxCommandHistoryEntries;
         _seed = seed;
@@ -199,6 +209,7 @@ public sealed class GameTestSession<TGame> : IAsyncDisposable
                 game,
                 keyboard,
                 gamepad,
+                edgeConsumer,
                 frozen.RecordCommandHistory,
                 frozen.MaxCommandHistoryEntries,
                 frozen.Seed,
@@ -223,6 +234,7 @@ public sealed class GameTestSession<TGame> : IAsyncDisposable
         ThrowIfDisposed();
         ArgumentOutOfRangeException.ThrowIfNotFinite(movement);
         _movementOverride = movement;
+        Capture?.Invoke(new("movement", Movement: movement));
         RecordCommand(SimulationCommandCategory.Simulation, "set_movement", vector: movement);
     }
 
@@ -230,6 +242,7 @@ public sealed class GameTestSession<TGame> : IAsyncDisposable
     {
         ThrowIfDisposed();
         _movementOverride = null;
+        Capture?.Invoke(new("clearMovement"));
         RecordCommand(SimulationCommandCategory.Simulation, "clear_movement");
     }
 
@@ -238,6 +251,7 @@ public sealed class GameTestSession<TGame> : IAsyncDisposable
         ThrowIfDisposed();
         _movementOverride = null;
         _window.Restart();
+        Capture?.Invoke(new("restart"));
         RecordCommand(SimulationCommandCategory.Simulation, "restart");
     }
 
@@ -284,6 +298,7 @@ public sealed class GameTestSession<TGame> : IAsyncDisposable
         _keyboard.Clear();
         _gamepad.Clear();
         _movementOverride = null;
+        Capture?.Invoke(new("clearInput"));
         RecordCommand(SimulationCommandCategory.Simulation, "clear_input");
     }
 
@@ -291,6 +306,7 @@ public sealed class GameTestSession<TGame> : IAsyncDisposable
     {
         ThrowIfDisposed();
         _window.Window.Resize(width, height);
+        Capture?.Invoke(new("resize", Width: width, Height: height));
         RecordCommand(SimulationCommandCategory.Window, "resize_window", argument: $"{width}x{height}");
     }
 
@@ -298,6 +314,7 @@ public sealed class GameTestSession<TGame> : IAsyncDisposable
     {
         ThrowIfDisposed();
         _window.Window.Close();
+        Capture?.Invoke(new("close"));
         RecordCommand(SimulationCommandCategory.Window, "close_window");
     }
 
@@ -316,6 +333,7 @@ public sealed class GameTestSession<TGame> : IAsyncDisposable
     public bool InjectInput(in InputEvent input)
     {
         ThrowIfDisposed();
+        Capture?.Invoke(new("input", Input: input));
         _keyboard.Process(in input);
         _gamepad.Process(in input);
 
@@ -1016,6 +1034,7 @@ public sealed class GameTestSession<TGame> : IAsyncDisposable
         ThrowIfDisposed();
         ArgumentException.ThrowIfNullOrWhiteSpace(checkpointName);
         ArgumentNullException.ThrowIfNull(assertAndObserve);
+        Capture?.Invoke(new("checkpoint", Name: checkpointName));
 
         var clock = _window.Host.Clock;
         var observation = CreateObservation(new SimulationAdvanceResult(
@@ -1186,6 +1205,7 @@ public sealed class GameTestSession<TGame> : IAsyncDisposable
         var clock = _window.Host.Clock;
         var accBefore = clock.AccumulatedSeconds;
 
+        Capture?.Invoke(new("frame", Delta: deltaSeconds, Movement: explicitMovement, Pause: pauseSimulation));
         _window.UpdateInput(_keyboard, _gamepad);
 
         SimulationFrameStep frameStep;
@@ -1199,6 +1219,7 @@ public sealed class GameTestSession<TGame> : IAsyncDisposable
         }
         catch (Exception ex)
         {
+            Capture?.Invoke(new("fault", Name: ex.GetType().FullName ?? ex.GetType().Name));
             var details = new Dictionary<string, SimulationDetailValue>(StringComparer.Ordinal)
             {
                 ["deltaSeconds"] = SimulationDetailValue.FromDouble(deltaSeconds),
@@ -1342,6 +1363,7 @@ public sealed class GameTestSession<TGame> : IAsyncDisposable
         try
         {
             var checkpoint = options.DefaultCheckpoint ?? "load";
+            ReplayEvidence.CheckPath(SimulationArtifactPath.Resolve(options.EvidenceRunDirectory, options.Scenario, checkpoint));
             var report = SimulationReport.FromLoadFailure(options.Scenario, checkpoint, exception) with
             {
                 Seed = options.Seed,
@@ -1388,10 +1410,12 @@ public sealed class GameTestSession<TGame> : IAsyncDisposable
 
     private sealed class FixedStepInputEdgeConsumer(KeyboardState keyboard, GamepadState gamepad) : GameSubsystem
     {
+        internal Action<ulong>? AfterStep { get; set; }
         public override int ExecutionOrder => int.MaxValue;
 
         protected override void OnFixedUpdate(in FixedStepContext step)
         {
+            AfterStep?.Invoke(step.SimulationTick);
             keyboard.EndFrame();
             gamepad.EndFrame();
         }
