@@ -465,7 +465,8 @@ internal static unsafe class VulkanTextureUploader
         DescriptorSet[] materialDescriptors,
         ReadOnlySpan<MeshMaterial> materials,
         ReadOnlySpan<MeshTexture> textures,
-        int updatedImageIndex)
+        int updatedImageIndex,
+        float minLod = 0f)
     {
         var newView = images[updatedImageIndex].View;
         var imageInfos = stackalloc DescriptorImageInfo[MaterialImageBindingCount];
@@ -480,14 +481,14 @@ internal static unsafe class VulkanTextureUploader
             ref readonly var mat = ref materials[m];
             var writeCount = 0;
 
-            TryAppendWrite(mat.BaseColorTextureIndex, 0u, textures, updatedImageIndex, newView, samplerCache, set, imageInfos, writes, ref writeCount);
-            TryAppendWrite(mat.NormalTextureIndex, 1u, textures, updatedImageIndex, newView, samplerCache, set, imageInfos, writes, ref writeCount);
-            TryAppendWrite(mat.MetallicRoughnessTextureIndex, 2u, textures, updatedImageIndex, newView, samplerCache, set, imageInfos, writes, ref writeCount);
-            TryAppendWrite(mat.OcclusionTextureIndex, 3u, textures, updatedImageIndex, newView, samplerCache, set, imageInfos, writes, ref writeCount);
-            TryAppendWrite(mat.EmissiveTextureIndex, 4u, textures, updatedImageIndex, newView, samplerCache, set, imageInfos, writes, ref writeCount);
-            TryAppendWrite(mat.SplatAlbedoTextureIndex, 6u, textures, updatedImageIndex, newView, samplerCache, set, imageInfos, writes, ref writeCount);
-            TryAppendWrite(mat.SplatNormalTextureIndex, 7u, textures, updatedImageIndex, newView, samplerCache, set, imageInfos, writes, ref writeCount);
-            TryAppendWrite(mat.SplatControlTextureIndex, 8u, textures, updatedImageIndex, newView, samplerCache, set, imageInfos, writes, ref writeCount);
+            TryAppendWrite(mat.BaseColorTextureIndex, 0u, textures, updatedImageIndex, newView, samplerCache, minLod, set, imageInfos, writes, ref writeCount);
+            TryAppendWrite(mat.NormalTextureIndex, 1u, textures, updatedImageIndex, newView, samplerCache, minLod, set, imageInfos, writes, ref writeCount);
+            TryAppendWrite(mat.MetallicRoughnessTextureIndex, 2u, textures, updatedImageIndex, newView, samplerCache, minLod, set, imageInfos, writes, ref writeCount);
+            TryAppendWrite(mat.OcclusionTextureIndex, 3u, textures, updatedImageIndex, newView, samplerCache, minLod, set, imageInfos, writes, ref writeCount);
+            TryAppendWrite(mat.EmissiveTextureIndex, 4u, textures, updatedImageIndex, newView, samplerCache, minLod, set, imageInfos, writes, ref writeCount);
+            TryAppendWrite(mat.SplatAlbedoTextureIndex, 6u, textures, updatedImageIndex, newView, samplerCache, minLod, set, imageInfos, writes, ref writeCount);
+            TryAppendWrite(mat.SplatNormalTextureIndex, 7u, textures, updatedImageIndex, newView, samplerCache, minLod, set, imageInfos, writes, ref writeCount);
+            TryAppendWrite(mat.SplatControlTextureIndex, 8u, textures, updatedImageIndex, newView, samplerCache, minLod, set, imageInfos, writes, ref writeCount);
 
             if (writeCount > 0)
                 vk.UpdateDescriptorSets(device, (uint)writeCount, writes, 0, null);
@@ -500,6 +501,7 @@ internal static unsafe class VulkanTextureUploader
             int targetImageIndex,
             ImageView newView,
             VulkanSamplerCache samplerCache,
+            float minLod,
             DescriptorSet set,
             DescriptorImageInfo* imageInfos,
             WriteDescriptorSet* writes,
@@ -513,7 +515,7 @@ internal static unsafe class VulkanTextureUploader
 
             imageInfos[writeCount] = new DescriptorImageInfo
             {
-                Sampler = samplerCache.GetOrCreate(tex.Sampler),
+                Sampler = samplerCache.GetOrCreate(tex.Sampler, minLod),
                 ImageView = newView,
                 ImageLayout = ImageLayout.ShaderReadOnlyOptimal
             };

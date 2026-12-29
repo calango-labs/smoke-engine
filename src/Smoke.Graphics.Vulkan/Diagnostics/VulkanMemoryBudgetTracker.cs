@@ -1,4 +1,5 @@
 using Silk.NET.Vulkan;
+using Smoke.Graphics.Abstractions;
 using System.Text;
 
 namespace Smoke.Graphics.Vulkan;
@@ -64,6 +65,34 @@ internal sealed unsafe class VulkanMemoryBudgetTracker
         }
 
         return count;
+    }
+
+    /// <summary>
+    /// Queries aggregated device-local VRAM budget and usage with zero heap allocations.
+    /// Returns <see cref="VramBudgetSnapshot.Unavailable"/> when <c>VK_EXT_memory_budget</c> is not active.
+    /// </summary>
+    public VramBudgetSnapshot QueryDeviceLocalVramBudget(Vk vk, PhysicalDevice physicalDevice)
+    {
+        if (!_enabled)
+            return VramBudgetSnapshot.Unavailable;
+
+        Span<VulkanMemoryHeapBudget> heaps = stackalloc VulkanMemoryHeapBudget[MaximumMemoryHeaps];
+        var count = QueryHeapBudgets(vk, physicalDevice, heaps);
+        var totalBudget = 0UL;
+        var totalUsage = 0UL;
+        var hasDeviceLocal = false;
+        for (var i = 0; i < count; i++)
+        {
+            if (!heaps[i].DeviceLocal)
+                continue;
+            hasDeviceLocal = true;
+            totalBudget += heaps[i].BudgetBytes;
+            totalUsage += heaps[i].UsageBytes;
+        }
+
+        return hasDeviceLocal
+            ? new VramBudgetSnapshot(totalBudget, totalUsage, IsAvailable: true)
+            : VramBudgetSnapshot.Unavailable;
     }
 
     private static bool SupportsExtension(Vk vk, PhysicalDevice physicalDevice)

@@ -545,6 +545,9 @@ public sealed unsafe partial class VulkanViewportRenderer
             _asyncTransferQueue = null;
             _hostImageCopy?.Dispose();
             _hostImageCopy = null;
+            _mipStreamingOrchestrator?.Reset();
+            if (_streamableBindings is { } streamBindings)
+                Array.Clear(streamBindings);
             _vk.DestroyDevice(_device, null);
         }
         _meshBatches.Clear();

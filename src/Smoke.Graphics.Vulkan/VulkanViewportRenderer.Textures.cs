@@ -189,7 +189,9 @@ public sealed unsafe partial class VulkanViewportRenderer
 #endif
         var packed = PackMeshImages(images, staging);
         ulong offset = 0;
-        var streamEnabled = _mipStreaming.Enabled && images.Length > 0;
+        var streamOrchestrator = _mipStreaming.Enabled ? _mipStreamingOrchestrator : null;
+        var streamBindings = _mipStreaming.Enabled ? _streamableBindings : null;
+        var streamEnabled = streamOrchestrator is not null && streamBindings is not null && images.Length > 0;
         var streamableCount = 0;
         if (streamEnabled)
         {
@@ -215,7 +217,7 @@ public sealed unsafe partial class VulkanViewportRenderer
                 RecordMeshImageUpload(command, in initialSlice, ref resources.Images[index], staging, packed, offset);
                 offset += ImageStride(initialSlice.Pixels.Length);
 
-                var slotId = _mipStreamingOrchestrator.Register(
+                var slotId = streamOrchestrator!.Register(
                     source.Width,
                     source.Height,
                     source.MipCount,
@@ -235,7 +237,7 @@ public sealed unsafe partial class VulkanViewportRenderer
                         CurrentTopMip = tailTopMip,
                         ArrayView = false
                     };
-                    _streamableBindings[slotId] = new StreamableImageBinding
+                    streamBindings![slotId] = new StreamableImageBinding
                     {
                         Resources = resources,
                         EntryIndex = entryIdx,
@@ -563,9 +565,9 @@ public sealed unsafe partial class VulkanViewportRenderer
 
     private void UnregisterStreamableSlot(int slotId)
     {
-        if ((uint)slotId < (uint)_streamableBindings.Length)
-            _streamableBindings[slotId] = default;
-        _mipStreamingOrchestrator.Unregister(slotId);
+        if (_streamableBindings is { } bindings && (uint)slotId < (uint)bindings.Length)
+            bindings[slotId] = default;
+        _mipStreamingOrchestrator?.Unregister(slotId);
     }
 
     private float ComputeWorldRadius(in BoundingBox3 bounds, MeshBatch? batch, SkinnedBatch? skinnedBatch)
@@ -585,24 +587,27 @@ public sealed unsafe partial class VulkanViewportRenderer
 
     private void UpdateMipStreaming(Vector3 worldEye, float verticalFovRadians)
     {
-        if (!_mipStreaming.Enabled || _mipStreamingOrchestrator.TrackedCount == 0)
+        if (!_mipStreaming.Enabled ||
+            _mipStreamingOrchestrator is not { TrackedCount: > 0 } orchestrator ||
+            _streamableBindings is not { } bindings)
             return;
 
         var screenHeight = MathF.Max(1f, _renderExtent.Height);
         var clampedFov = Math.Clamp(verticalFovRadians, 0.05f, MathF.PI - 0.05f);
 
-        for (var i = 0; i < _streamableBindings.Length; i++)
+        for (var i = 0; i < bindings.Length; i++)
         {
-            ref readonly var binding = ref _streamableBindings[i];
+            ref readonly var binding = ref bindings[i];
             if (binding.Resources is null || binding.Resources.StreamingReleased)
                 continue;
 
             var distance = ComputeBindingDistance(worldEye, in binding);
-            _mipStreamingOrchestrator.UpdateObservation(i, distance, screenHeight, clampedFov, _submittedFrameCounter);
+            orchestrator.UpdateObservation(i, distance, screenHeight, clampedFov, _submittedFrameCounter);
         }
 
+        var driverBudget = _memoryBudget.QueryDeviceLocalVramBudget(_vk!, _physicalDevice);
         Span<MipStreamingOperation> ops = stackalloc MipStreamingOperation[16];
-        var opCount = _mipStreamingOrchestrator.Evaluate(_submittedFrameCounter, ops);
+        var opCount = orchestrator.Evaluate(_submittedFrameCounter, ops, in driverBudget);
         if (opCount == 0)
             return;
 
@@ -610,9 +615,9 @@ public sealed unsafe partial class VulkanViewportRenderer
         for (var i = 0; i < opCount; i++)
         {
             ref readonly var op = ref ops[i];
-            if ((uint)op.SlotId >= (uint)_streamableBindings.Length)
+            if ((uint)op.SlotId >= (uint)bindings.Length)
                 continue;
-            ref readonly var binding = ref _streamableBindings[op.SlotId];
+            ref readonly var binding = ref bindings[op.SlotId];
             if (binding.Resources is not { } res || res.StreamingReleased || res.StreamableImages is null)
                 continue;
 

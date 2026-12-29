@@ -67,7 +67,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         FlushDeferredDisposals();
         if (_morphBatchCount > 0)
             UpdateMorphBatchesForFrame(frameSlot);
-        if (_mipStreaming.Enabled && _mipStreamingOrchestrator.TrackedCount > 0)
+        if (_mipStreaming.Enabled && _mipStreamingOrchestrator is { TrackedCount: > 0 })
         {
             var streamEye = _customCamera is { } streamCamera
                 ? streamCamera.Eye
