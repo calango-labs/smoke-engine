@@ -199,6 +199,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             _orderedBatches = new MeshBatch[_meshBatches.Count];
             _orderedBatchDistances = new float[_meshBatches.Count];
         }
+        var visibleTransmission = visibleCount > 0 && _geometry?.HasTransmissiveMaterials == true;
         _orderedBatchCount = 0;
         foreach (var batch in _meshBatches.Values)
         {
@@ -228,6 +229,7 @@ public sealed unsafe partial class VulkanViewportRenderer
                     out batch.HasPartialOpacity,
                     batchCullRange,
                     opacityContext);
+                visibleTransmission |= batch.Geometry?.HasTransmissiveMaterials == true;
                 _orderedBatches[_orderedBatchCount] = batch;
                 _orderedBatchDistances[_orderedBatchCount] = nearestDistSq;
                 _orderedBatchCount++;
@@ -241,7 +243,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         }
         if (sortFrontToBack && _orderedBatchCount > 1)
             DepthSort.SortAscending(_orderedBatchDistances.AsSpan(0, _orderedBatchCount), _orderedBatches.AsSpan(0, _orderedBatchCount));
-        var skinnedVisible = SelectSkinnedInstances(frustum, worldEye, collectShadowCandidates, ref candidates, occlusionBuffer, in worldToClip, in opacityContext);
+        var skinnedVisible = SelectSkinnedInstances(frustum, worldEye, collectShadowCandidates, ref candidates, ref visibleTransmission, occlusionBuffer, in worldToClip, in opacityContext);
         totalVisible += skinnedVisible;
         var selectionTicks = Stopwatch.GetTimestamp() - selectionStart;
 
@@ -315,7 +317,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             || (_customMaterialPipelines?.HasOpaqueSceneReader == true)
             || (hasGpuParticles && gpuParticlesNeedOpaqueDepth)
             || _primaryHasSoftParticles || _softParticleBatchCount != 0
-            || HasVisibleTransmissiveMaterials(visibleCount, skinnedVisible);
+            || visibleTransmission;
         bool newSnapshot = refract && _hdrSceneTarget.EnsureOpaqueScene(_hdrFormat, _depthFormat);
         _shadowDescriptors.BindOpaqueScene(
             refract ? _hdrSceneTarget.OpaqueColorView : _defaultTextures.BlackView,
@@ -941,26 +943,6 @@ public sealed unsafe partial class VulkanViewportRenderer
             _bindlessTable.WriteCommandMaterialIndex(frameSlot, cmdStart + slot, (uint)matSlot);
             slot++;
         }
-    }
-
-    private bool HasVisibleTransmissiveMaterials(int primaryVisibleCount, int skinnedVisibleCount)
-    {
-        if (primaryVisibleCount > 0 && _geometry?.HasTransmissiveMaterials == true)
-            return true;
-        for (var i = 0; i < _orderedBatchCount; i++)
-        {
-            if (_orderedBatches[i].Geometry?.HasTransmissiveMaterials == true)
-                return true;
-        }
-        if (skinnedVisibleCount > 0)
-        {
-            foreach (var batch in _skinnedBatches.Values)
-            {
-                if (batch.VisibleCount > 0 && batch.Geometry?.HasTransmissiveMaterials == true)
-                    return true;
-            }
-        }
-        return false;
     }
 
     internal static OpaqueShader MinimumOpaqueShader(bool refract, float rain, int rainCells, float wetness, bool ssr) =>
