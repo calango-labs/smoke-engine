@@ -662,6 +662,8 @@ public interface ISceneRenderQueue
     /// <summary>Assigns or clears alternate static geometry used only by the outermost directional shadow cascade.</summary>
     bool SetDistantShadowMesh(MeshBatchHandle batch, MeshData? mesh) => false;
     void SetMeshBatchInstance(MeshBatchHandle batch, int index, ViewportMeshInstance instance);
+    /// <summary>Updates bind-space morph target weights for a mesh batch created from a mesh with morph targets.</summary>
+    void SetMeshBatchMorphWeights(MeshBatchHandle batch, ReadOnlySpan<float> weights) { }
     /// <summary>Sets the optional draw range for a grass card batch's color-only instances.</summary>
     void SetGrassCardCullRange(MeshBatchHandle batch, MeshDistanceRange range) { }
     /// <summary>
@@ -677,6 +679,8 @@ public interface ISceneRenderQueue
         ReadOnlySpan<ViewportMeshInstance> poses, Vector3 boundsMin, Vector3 boundsMax) =>
         AddSkinnedMeshBatch(mesh, poses, boundsMin, boundsMax);
     void SetSkinnedMeshPalettes(SkinnedBatchHandle batch, ReadOnlySpan<Matrix4x4> palettes);
+    /// <summary>Updates bind-space morph target weights for a skinned mesh batch created from a mesh with morph targets.</summary>
+    void SetSkinnedMeshMorphWeights(SkinnedBatchHandle batch, ReadOnlySpan<float> weights) { }
     void SetSkinnedMeshInstance(SkinnedBatchHandle batch, int index, ViewportMeshInstance instance);
     bool RemoveSkinnedMeshBatch(SkinnedBatchHandle batch);
     void SetDebugDrawList(DebugDrawList? debugDrawList) { }

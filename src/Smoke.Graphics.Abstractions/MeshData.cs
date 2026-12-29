@@ -285,10 +285,33 @@ public sealed class MeshData
 
     public string Name { get; }
     public MeshMemoryCategory MemoryCategory { get; init; } = MeshMemoryCategory.Scene;
+    public MorphTargetSet? MorphTargets { get; private init; }
     public ReadOnlyMemory<MeshVertex> Vertices => _vertices;
     public ReadOnlyMemory<uint> Indices => _indices;
     public ReadOnlyMemory<MeshPrimitive> Primitives => _primitives;
     public ReadOnlyMemory<MeshMaterial> Materials => _materials;
+
+    /// <summary>Returns a mesh sharing the same geometry and material arrays with the given optional morph targets attached.</summary>
+    public MeshData WithMorphTargets(MorphTargetSet? morphTargets)
+    {
+        if (morphTargets is not null && morphTargets.VertexCount != _vertices.Length)
+            throw new ArgumentException($"Morph target set vertex count ({morphTargets.VertexCount}) must match mesh vertex count ({_vertices.Length}).", nameof(morphTargets));
+        if (ReferenceEquals(MorphTargets, morphTargets))
+            return this;
+        return new MeshData(Name, _vertices, _indices, _primitives, _materials, MemoryCategory, morphTargets);
+    }
+
+    private MeshData(string name, MeshVertex[] vertices, uint[] indices, MeshPrimitive[] primitives, MeshMaterial[] materials,
+        MeshMemoryCategory memoryCategory, MorphTargetSet? morphTargets)
+    {
+        Name = name;
+        _vertices = vertices;
+        _indices = indices;
+        _primitives = primitives;
+        _materials = materials;
+        MemoryCategory = memoryCategory;
+        MorphTargets = morphTargets;
+    }
 
     private static bool IsFinite(Vector4 value) =>
         float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z) && float.IsFinite(value.W);

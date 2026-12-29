@@ -64,6 +64,8 @@ public sealed unsafe partial class VulkanViewportRenderer
         EnsureSuccess(_vk!.WaitForFences(_device, 1, &inFlightFence, true, ulong.MaxValue), "vkWaitForFences");
         var fenceWaitTicks = timeFrameWaits ? Stopwatch.GetTimestamp() - fenceStart : 0;
         FlushDeferredDisposals();
+        if (_morphBatchCount > 0)
+            UpdateMorphBatchesForFrame(frameSlot);
         if (_mipStreaming.Enabled && _mipStreamingOrchestrator.TrackedCount > 0)
         {
             var streamEye = _customCamera is { } streamCamera
@@ -948,7 +950,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         Pipeline boundPipeline = default;
         var useIndirect = gpuCullCmdStart >= 0 && !translucentPass && instanced;
         var indirectSlot = 0;
-        VkBuffer* vertexBuffers = stackalloc VkBuffer[2] { geometry.Vertices.Handle, useIndirect ? _gpuCuller.CurrentCulledInstanceBuffer : _instanceBuffer.Handle };
+        VkBuffer* vertexBuffers = stackalloc VkBuffer[2] { geometry.ActiveVertexBuffer, useIndirect ? _gpuCuller.CurrentCulledInstanceBuffer : _instanceBuffer.Handle };
         ulong* offsets = stackalloc ulong[2] { 0, 0 };
         var pushStages = ShaderStageFlags.VertexBit | ShaderStageFlags.FragmentBit;
         var currentCull = (CullModeFlags)(-1);
@@ -1068,7 +1070,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         Pipeline boundPipeline = default;
         var useIndirect = gpuCullCmdStart >= 0 && instanced;
         var indirectSlot = 0;
-        VkBuffer* vertexBuffers = stackalloc VkBuffer[2] { geometry.Vertices.Handle, useIndirect ? _gpuCuller.CurrentCulledInstanceBuffer : _instanceBuffer.Handle };
+        VkBuffer* vertexBuffers = stackalloc VkBuffer[2] { geometry.ActiveVertexBuffer, useIndirect ? _gpuCuller.CurrentCulledInstanceBuffer : _instanceBuffer.Handle };
         ulong* offsets = stackalloc ulong[2] { 0, 0 };
         var pushStages = ShaderStageFlags.VertexBit | ShaderStageFlags.FragmentBit;
         var currentCull = (CullModeFlags)(-1);

@@ -172,6 +172,8 @@ public sealed class StaticScene
         var vertexOffset = 0;
         var indexOffset = 0;
         var primitiveOffset = 0;
+        var includedCount = 0;
+        MorphTargetSet? singleMorphTargets = null;
         for (var entityIndex = 0; entityIndex < worldTransforms.Length; entityIndex++)
         {
             if (!_meshBindings.TryGetValue(entityIndex, out var meshIndex))
@@ -187,11 +189,14 @@ public sealed class StaticScene
             foreach (var primitive in mesh.Primitives.Span)
                 primitives[primitiveOffset++] = primitive with { FirstIndex = (uint)indexOffset + primitive.FirstIndex };
 
+            includedCount++;
+            singleMorphTargets = includedCount == 1 && world == Matrix4x4.Identity ? mesh.MorphTargets : null;
             vertexOffset += mesh.Vertices.Length;
             indexOffset += mesh.Indices.Length;
         }
 
-        return MeshData.CreateFromOwnedArrays(meshes[0].Name, vertices, indices, primitives, _source.Materials.ToArray());
+        return MeshData.CreateFromOwnedArrays(meshes[0].Name, vertices, indices, primitives, _source.Materials.ToArray())
+            .WithMorphTargets(singleMorphTargets);
     }
 
     internal static MeshData BakeMesh(MeshData mesh, Matrix4x4 world)

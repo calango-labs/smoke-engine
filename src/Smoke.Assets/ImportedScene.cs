@@ -77,7 +77,7 @@ public sealed class ImportedAnimation
 public sealed class ImportedMesh
 {
     internal ImportedMesh(string name, MeshVertex[] vertices, uint[] indices, MeshPrimitive[] primitives,
-        MeshSkinWeights[] skinWeights, int maximumJointIndex)
+        MeshSkinWeights[] skinWeights, int maximumJointIndex, MorphTargetSet? morphTargets = null)
     {
         Name = name;
         Vertices = vertices;
@@ -85,6 +85,7 @@ public sealed class ImportedMesh
         Primitives = primitives;
         SkinWeights = skinWeights;
         MaximumJointIndex = maximumJointIndex;
+        MorphTargets = morphTargets;
     }
 
     public string Name { get; }
@@ -92,6 +93,7 @@ public sealed class ImportedMesh
     public ReadOnlyMemory<uint> Indices { get; }
     public ReadOnlyMemory<MeshPrimitive> Primitives { get; }
     public ReadOnlyMemory<MeshSkinWeights> SkinWeights { get; }
+    public MorphTargetSet? MorphTargets { get; }
     public bool IsSkinned => !SkinWeights.IsEmpty;
     internal int MaximumJointIndex { get; }
 }
@@ -245,7 +247,7 @@ public sealed class ImportedScene
                 normal.X, normal.Y, normal.Z, vertex.U, vertex.V, tangent.X, tangent.Y, tangent.Z, vertex.TW);
         }
         var meshData = MeshData.CreateFromOwnedArrays(mesh.Name, vertices, mesh.Indices.ToArray(), mesh.Primitives.ToArray(),
-            Materials.ToArray());
+            Materials.ToArray()).WithMorphTargets(mesh.MorphTargets);
         return SkinnedMeshData.CreateFromOwnedArrays(meshData, mesh.SkinWeights.ToArray(), Skins.Span[skinIndex].Joints.Length);
     }
 

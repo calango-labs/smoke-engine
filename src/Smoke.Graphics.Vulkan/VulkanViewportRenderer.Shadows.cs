@@ -980,7 +980,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         var opaquePipeline = instanced ? _instancedShadowPipeline : _shadowPipeline;
         var maskedPipeline = instanced ? _instancedMaskedShadowPipeline : _maskedShadowPipeline;
         Pipeline boundPipeline = default;
-        VkBuffer* vertexBuffers = stackalloc VkBuffer[2] { geometry.Vertices.Handle, _instanceBuffer.Handle };
+        VkBuffer* vertexBuffers = stackalloc VkBuffer[2] { geometry.ActiveVertexBuffer, _instanceBuffer.Handle };
         ulong* offsets = stackalloc ulong[2] { 0, 0 };
         _vk!.CmdBindVertexBuffers(_commandBuffer, 0, instanced ? 2u : 1u, vertexBuffers, offsets);
         _vk.CmdBindIndexBuffer(_commandBuffer, geometry.Indices.Handle, 0, IndexType.Uint32);

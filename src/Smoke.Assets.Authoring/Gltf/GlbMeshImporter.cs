@@ -206,15 +206,52 @@ public static partial class GlbMeshImporter
         var skinWeights = new List<MeshSkinWeights>();
         bool? skinned = null;
         var maximumJoint = -1;
-        if (mesh.TryGetProperty("weights", out _))
-            throw new NotSupportedException($"Mesh '{name}' declares morph target weights. Morph targets are not supported.");
+        int? morphTargetCount = null;
+        List<(int VertexOffset, MorphTargetDelta[][] Targets)>? primitiveMorphTargets = null;
+        float[]? defaultMorphWeights = null;
+        if (mesh.TryGetProperty("weights", out var weightsArrayElement))
+        {
+            if (weightsArrayElement.ValueKind != JsonValueKind.Array)
+                throw new InvalidDataException($"Mesh '{name}' property 'weights' must be an array.");
+            var weightCount = weightsArrayElement.GetArrayLength();
+            if (weightCount > MorphTargetSet.MaximumTargets)
+                throw new NotSupportedException($"Mesh '{name}' declares {weightCount} morph weights; maximum supported is {MorphTargetSet.MaximumTargets}.");
+            defaultMorphWeights = new float[weightCount];
+            var wIndex = 0;
+            foreach (var weightElement in weightsArrayElement.EnumerateArray())
+                defaultMorphWeights[wIndex++] = ReadFiniteFloat(weightElement);
+        }
+        string[]? targetNames = null;
+        if (mesh.TryGetProperty("extras", out var extrasElement) && extrasElement.ValueKind == JsonValueKind.Object &&
+            extrasElement.TryGetProperty("targetNames", out var targetNamesElement) && targetNamesElement.ValueKind == JsonValueKind.Array)
+        {
+            targetNames = new string[targetNamesElement.GetArrayLength()];
+            var nIndex = 0;
+            foreach (var nameElement in targetNamesElement.EnumerateArray())
+            {
+                var targetName = nameElement.ValueKind == JsonValueKind.String ? nameElement.GetString() : null;
+                targetNames[nIndex] = string.IsNullOrWhiteSpace(targetName) ? $"Target {nIndex}" : targetName;
+                nIndex++;
+            }
+        }
         foreach (var primitive in RequiredArray(mesh, "primitives").EnumerateArray())
         {
             var mode = primitive.TryGetProperty("mode", out var modeElement) ? modeElement.GetInt32() : 4;
             if (mode != 4)
                 throw new NotSupportedException("Only triangle-list glTF primitives are supported by the preview importer.");
-            if (primitive.TryGetProperty("targets", out _))
-                throw new NotSupportedException($"Mesh '{name}' uses morph targets. Morph targets are not supported.");
+            var hasTargets = primitive.TryGetProperty("targets", out var targetsElement);
+            var primitiveTargetCount = 0;
+            if (hasTargets)
+            {
+                if (targetsElement.ValueKind != JsonValueKind.Array)
+                    throw new InvalidDataException($"Mesh '{name}' primitive 'targets' must be an array.");
+                primitiveTargetCount = targetsElement.GetArrayLength();
+                if (primitiveTargetCount > MorphTargetSet.MaximumTargets)
+                    throw new NotSupportedException($"Mesh '{name}' declares {primitiveTargetCount} morph targets; maximum supported is {MorphTargetSet.MaximumTargets}.");
+            }
+            if (morphTargetCount is { } expectedTargetCount && expectedTargetCount != primitiveTargetCount)
+                throw new InvalidDataException($"Mesh '{name}' primitives must declare the same number of morph targets.");
+            morphTargetCount = primitiveTargetCount;
             var attributes = primitive.GetProperty("attributes");
             if (attributes.TryGetProperty("JOINTS_1", out _) || attributes.TryGetProperty("WEIGHTS_1", out _))
                 throw new NotSupportedException($"Mesh '{name}' uses more than one JOINTS/WEIGHTS set. Skinning supports at most four influences per vertex.");
@@ -354,6 +391,13 @@ public static partial class GlbMeshImporter
                     normal.X, normal.Y, normal.Z, uv.X, uv.Y, tangent.X, tangent.Y, tangent.Z, tangent.W));
             }
 
+            if (primitiveTargetCount > 0)
+            {
+                primitiveMorphTargets ??= [];
+                var perTarget = ReadPrimitiveMorphTargets(targetsElement, name, positions.Count, accessors, views, buffer);
+                primitiveMorphTargets.Add(((int)baseVertex, perTarget));
+            }
+
             if (primitive.TryGetProperty("indices", out var indexElement))
             {
                 var indexData = GetAccessor(accessors, views, indexElement.GetInt32(), "SCALAR", null, buffer);
@@ -394,7 +438,80 @@ public static partial class GlbMeshImporter
 
         if (primitives.Count == 0)
             throw new InvalidDataException($"Mesh '{name}' contains no triangle geometry.");
-        return new ImportedMesh(name, vertices.ToArray(), indices.ToArray(), primitives.ToArray(), skinWeights.ToArray(), maximumJoint);
+
+        MorphTargetSet? morphTargets = null;
+        var totalTargets = morphTargetCount ?? 0;
+        if (defaultMorphWeights is not null && defaultMorphWeights.Length != totalTargets)
+            throw new InvalidDataException($"Mesh '{name}' declares {defaultMorphWeights.Length} morph weights, expected {totalTargets}.");
+        if (totalTargets > 0 && primitiveMorphTargets is not null)
+        {
+            var targetArray = new MorphTarget[totalTargets];
+            for (var t = 0; t < totalTargets; t++)
+            {
+                var deltas = new MorphTargetDelta[vertices.Count];
+                foreach (var (vertexOffset, perTarget) in primitiveMorphTargets)
+                    perTarget[t].CopyTo(deltas, vertexOffset);
+                var targetName = targetNames is not null && t < targetNames.Length ? targetNames[t] : $"Target {t}";
+                targetArray[t] = MorphTarget.CreateFromOwnedArray(targetName, deltas);
+            }
+            morphTargets = MorphTargetSet.CreateFromOwnedArrays(vertices.Count, targetArray, defaultMorphWeights);
+        }
+
+        return new ImportedMesh(name, vertices.ToArray(), indices.ToArray(), primitives.ToArray(), skinWeights.ToArray(), maximumJoint, morphTargets);
+    }
+
+    private static MorphTargetDelta[][] ReadPrimitiveMorphTargets(JsonElement targetsElement, string meshName, int vertexCount,
+        JsonElement[] accessors, JsonElement[] views, ReadOnlySpan<byte> buffer)
+    {
+        var targetCount = targetsElement.GetArrayLength();
+        var result = new MorphTargetDelta[targetCount][];
+        var targetIndex = 0;
+        foreach (var targetElement in targetsElement.EnumerateArray())
+        {
+            if (targetElement.ValueKind != JsonValueKind.Object)
+                throw new InvalidDataException($"Mesh '{meshName}' morph target {targetIndex} must be an object.");
+
+            AccessorData positionDeltas = default;
+            var hasPos = targetElement.TryGetProperty("POSITION", out var posElement);
+            if (hasPos)
+            {
+                positionDeltas = GetAccessor(accessors, views, ReadInt32(posElement, "POSITION"), "VEC3", 5126, buffer);
+                if (positionDeltas.Count != vertexCount)
+                    throw new InvalidDataException($"Mesh '{meshName}' morph target {targetIndex} POSITION count ({positionDeltas.Count}) must match primitive vertex count ({vertexCount}).");
+            }
+
+            AccessorData normalDeltas = default;
+            var hasNorm = targetElement.TryGetProperty("NORMAL", out var normElement);
+            if (hasNorm)
+            {
+                normalDeltas = GetAccessor(accessors, views, ReadInt32(normElement, "NORMAL"), "VEC3", 5126, buffer);
+                if (normalDeltas.Count != vertexCount)
+                    throw new InvalidDataException($"Mesh '{meshName}' morph target {targetIndex} NORMAL count ({normalDeltas.Count}) must match primitive vertex count ({vertexCount}).");
+            }
+
+            AccessorData tangentDeltas = default;
+            var hasTan = targetElement.TryGetProperty("TANGENT", out var tanElement);
+            if (hasTan)
+            {
+                tangentDeltas = GetAccessor(accessors, views, ReadInt32(tanElement, "TANGENT"), "VEC3", 5126, buffer);
+                if (tangentDeltas.Count != vertexCount)
+                    throw new InvalidDataException($"Mesh '{meshName}' morph target {targetIndex} TANGENT count ({tangentDeltas.Count}) must match primitive vertex count ({vertexCount}).");
+            }
+
+            var deltas = new MorphTargetDelta[vertexCount];
+            if (hasPos || hasNorm || hasTan)
+            {
+                for (var v = 0; v < vertexCount; v++)
+                {
+                    var dp = hasPos ? ReadFloatVector3(buffer, positionDeltas.Offset + v * positionDeltas.Stride) : Vector3.Zero;
+                    var dn = hasNorm ? ReadFloatVector3(buffer, normalDeltas.Offset + v * normalDeltas.Stride) : Vector3.Zero;
+                    var dt = hasTan ? ReadFloatVector3(buffer, tangentDeltas.Offset + v * tangentDeltas.Stride) : Vector3.Zero;
+                    deltas[v] = new MorphTargetDelta(dp, dn, dt);
+                }
+            }
+            result[targetIndex++] = deltas;
+        }
+        return result;
     }
 
     /// <summary>Multiplies the tangent handedness by the <see cref="LimbSway"/> code.</summary>

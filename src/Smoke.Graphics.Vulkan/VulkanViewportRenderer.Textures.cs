@@ -35,6 +35,9 @@ public sealed unsafe partial class VulkanViewportRenderer
         // Independent pose sets can reference one immutable static mesh.
         public int StaticBatchUses = 1;
         public GpuBuffer Vertices;
+        public Silk.NET.Vulkan.Buffer MorphVertexBuffer;
+        public IDisposable? MorphBufferOwner;
+        public Silk.NET.Vulkan.Buffer ActiveVertexBuffer => MorphVertexBuffer.Handle != 0 ? MorphVertexBuffer : Vertices.Handle;
         public GpuBuffer Indices;
         // Per-vertex joint influences for skinned meshes; empty for static meshes.
         public GpuBuffer SkinWeights;
@@ -96,6 +99,9 @@ public sealed unsafe partial class VulkanViewportRenderer
             owner.DestroyBuffer(Vertices);
             owner.DestroyBuffer(Indices);
             owner.DestroyBuffer(SkinWeights);
+            MorphVertexBuffer = default;
+            MorphBufferOwner?.Dispose();
+            MorphBufferOwner = null;
         }
     }
 
