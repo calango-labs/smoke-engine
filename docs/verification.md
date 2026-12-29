@@ -103,6 +103,30 @@ Run `dotnet run --project samples/ThirdPerson -c Release`. Use WASD to move, arr
 
 [Walk](../samples/ThirdPerson/Walk.cs) buffers jump edges until a fixed step and changes capsule height while keeping the feet fixed. [Orbit](../samples/ThirdPerson/Orbit.cs) sweeps the final offset including shoulder and shake. [Impact](../samples/ThirdPerson/Impact.cs) combines dust and optional camera impulses. [ThirdPersonTests](../tests/Integration/Smoke.Platform.Tests/ThirdPersonTests.cs) exercises the course at multiple frame rates. Moving supports do not automatically carry idle characters. Apply authored motion only once and handle collision refusal.
 
+## Performance measurements
+
+Use [Smoke.Perf](../tools/Smoke.Perf) to measure repeatable headless or Vulkan scenarios and compare two JSON reports with stable exit codes (`0` Passed, `1` Regression, `2` Inconclusive, `3` Error). `compare` and headless scenarios never initialize a window, audio device, or GPU, so they run on headless Linux as well as Windows and macOS.
+
+### Measure and compare
+
+```powershell
+$run = "$PWD/work/perf-$([guid]::NewGuid())"
+dotnet run --project tools/Smoke.Perf -c Release -- measure --scenario sim-workload --seed 1337 --warmup 30 --frames 120 --runs 3 --output "$run/base"
+dotnet run --project tools/Smoke.Perf -c Release -- measure --scenario sim-workload --seed 1337 --warmup 30 --frames 120 --runs 3 --output "$run/cand"
+dotnet run --project tools/Smoke.Perf -c Release -- compare --baseline "$run/base/measurement.json" --candidate "$run/cand/measurement.json" --output "$run/cmp"
+```
+
+Run `dotnet run --project tools/Smoke.Perf -c Release -- list-scenarios` to inspect built-in scenarios:
+
+- Headless: `sim-empty-control` (empty `GameHost` control), `sim-workload` (`GameHost` with two opt-in regions: `simulation.kinematics` and `simulation.spatial_query`), `physics-rigid` (`PhysicsWorld` with vehicles disabled), and the optional feature pair `physics-vehicle-off` / `physics-vehicle-on` (vehicle contact tracking off vs on).
+- Rendered GPU (explicit Windows/macOS Vulkan): `render-shadows-scene` (instanced 3D geometry with directional shadows and GPU timestamps) and the optional feature pair `render-clouds-off` / `render-clouds-on`.
+
+Each measurement writes a versioned `measurement.json` and `summary.txt` into a fresh output directory without overwriting existing files. Startup, loading, and warmup are recorded separately from the steady-state window; reused in-process runs are labeled `warm-host-reused-process` rather than cold start. GPU timing reuses `VulkanGpuTimer` via `IViewportRendererDiagnostics` and correlates samples strictly to presented frame indices (`GpuTimingCorrelator`) without recycling stale `LastCompletedGpuTiming` values or issuing per-frame `DeviceWaitIdle`. `estimatedPostMs` is reported as a computed residual (`max(0, total - shadow - scene)`), not an independent pass timestamp. Unobserved optional metrics stay `null` with an explicit reason and valid sample count.
+
+### External consumers
+
+Games and external tools can reference `Smoke.Diagnostics` (without any test assembly references) to record opt-in regions (`PerformanceRegionRecorder`), correlate GPU timestamps (`GpuTimingCorrelator`), serialize a `PerformanceReport`, or import a `smoke-benchmarks` `BenchmarkResult` via `PerformanceReportSerializer.FromExternalSmokeBenchmarkJson` and evaluate regressions with `PerformanceComparator.Compare`.
+
 ## Windows x64 Native AOT
 
 Install the Visual Studio C++ build tools and Windows SDK. Run from the engine root with PowerShell 7.

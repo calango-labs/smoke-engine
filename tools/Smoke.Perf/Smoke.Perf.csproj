@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Smoke.Core/Smoke.Core.csproj" />
+    <ProjectReference Include="../../src/Smoke.Diagnostics/Smoke.Diagnostics.csproj" />
+    <ProjectReference Include="../../src/Smoke.GameFramework/Smoke.GameFramework.csproj" />
+    <ProjectReference Include="../../src/Smoke.GameFramework.Runtime/Smoke.GameFramework.Runtime.csproj" />
+    <ProjectReference Include="../../src/Smoke.Graphics.Abstractions/Smoke.Graphics.Abstractions.csproj" />
+    <ProjectReference Include="../../src/Smoke.Graphics.Vulkan/Smoke.Graphics.Vulkan.csproj" />
+    <ProjectReference Include="../../src/Smoke.Mathematics/Smoke.Mathematics.csproj" />
+    <ProjectReference Include="../../src/Smoke.Physics/Smoke.Physics.csproj" />
+    <ProjectReference Include="../../src/Smoke.Platform/Smoke.Platform.csproj" />
+    <ProjectReference Include="../../src/Smoke.Runtime/Smoke.Runtime.csproj" />
+  </ItemGroup>
+
+</Project>
