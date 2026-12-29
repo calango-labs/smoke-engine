@@ -44,7 +44,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         CreateDefaultTextureResources();
         CreateBaseColorLayout();
         CreatePaletteLayout();
-        _bindlessTable.Create(_bindlessDescriptorsEnabled, _defaultTextures, _samplerCache.GetOrCreate(default));
+        _bindlessTable.Create(_bindlessDescriptorsEnabled, _defaultTextures, _samplerCache.GetOrCreate(default), _maxBindlessTextures);
         CreateShadowResources();
         CreatePostLayouts();
         CreateSceneGeometry();
@@ -139,6 +139,8 @@ public sealed unsafe partial class VulkanViewportRenderer
         _shaderDrawParametersEnabled = selected.ShaderDrawParametersEnabled;
         _drawIndirectCountEnabled = selected.DrawIndirectCountEnabled;
         _bindlessDescriptorsEnabled = selected.BindlessDescriptorsEnabled;
+        _maxBindlessTextures = selected.MaxBindlessTextures;
+        _hardwareAssessment = selected.HardwareAssessment;
         _hostImageCopySupported = selected.HostImageCopySupported;
         _hostImageCopyUseCore14 = selected.HostImageCopyUseCore14;
         _hostImageCopyDstLayout = selected.HostImageCopyDstLayout;
@@ -147,7 +149,8 @@ public sealed unsafe partial class VulkanViewportRenderer
         {
             VendorId = _pipelineCacheIdentity.VendorId,
             DeviceId = _pipelineCacheIdentity.DeviceId,
-            DriverVersion = _pipelineCacheIdentity.DriverVersion
+            DriverVersion = _pipelineCacheIdentity.DriverVersion,
+            Capabilities = selected.Capabilities
         };
     }
 
