@@ -282,12 +282,16 @@ public sealed unsafe partial class VulkanViewportRenderer
             for (var i = 0; i < materials.Length; i++)
             {
                 ref readonly var mat = ref materials[i];
+                var softParticleDist = mat.AlphaMode == MaterialAlphaMode.Blend &&
+                    float.IsFinite(mat.SoftParticleDistance) && mat.SoftParticleDistance > 0f
+                    ? mat.SoftParticleDistance
+                    : 0f;
                 var gpu = new GpuMaterialParams
                 {
                     BaseColorFactor = new Vector4(mat.Red, mat.Green, mat.Blue, mat.Alpha),
                     EmissiveAlpha = new Vector4(mat.EmissiveRed, mat.EmissiveGreen, mat.EmissiveBlue,
                         mat.AlphaMode == MaterialAlphaMode.Mask ? mat.AlphaCutoff
-                        : mat.AlphaMode == MaterialAlphaMode.Blend ? -2f : -1f),
+                        : mat.AlphaMode == MaterialAlphaMode.Blend ? -2f - softParticleDist : -1f),
                     PbrParams = new Vector4(mat.Metallic, mat.Roughness, mat.NormalScale, mat.OcclusionStrength),
                     PbrFlags = new Vector4(
                         mat.NormalTextureIndex.HasValue ? 1f : 0f,

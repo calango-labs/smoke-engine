@@ -363,6 +363,17 @@ float temporalAlpha() {
 
 #ifndef SMOKE_LEAN_OPAQUE
 #include "viewport/water.glsl"
+
+// World-space depth fade for soft particles against the opaque scene depth buffer.
+float softParticleFade(float fadeDistanceMeters) {
+    if (fadeDistanceMeters <= 0.0 || shadow.waveTime.y <= 1.5)
+        return 1.0;
+    float z = texelFetch(opaqueScene[1], ivec2(gl_FragCoord.xy), 0).r;
+    float sceneViewZ = scene.projection.w / min(z - scene.projection.z, -1e-6);
+    float fragViewZ = 1.0 / max(gl_FragCoord.w, 1e-6);
+    float depthDeltaMeters = max(0.0, (sceneViewZ - fragViewZ) / max(scene.modelScale, 1e-4));
+    return smoothstep(0.0, fadeDistanceMeters, depthDeltaMeters);
+}
 #endif
 #include "viewport/local-lights.glsl"
 
@@ -519,6 +530,14 @@ void main() {
     } else {
         baseTex = impostor ? sampleImpostor(useBindless, baseTexIdx, 0)
             : useBindless ? texture(bindlessTextures[nonuniformEXT(baseTexIdx)], texCoord) : texture(baseColorTexture, texCoord);
+#ifndef SMOKE_LEAN_OPAQUE
+        if (!impostor && impostorUvBC.z > 0.001) {
+            vec4 nextBaseTex = useBindless
+                ? texture(bindlessTextures[nonuniformEXT(baseTexIdx)], impostorUvBC.xy)
+                : texture(baseColorTexture, impostorUvBC.xy);
+            baseTex = mix(baseTex, nextBaseTex, impostorUvBC.z);
+        }
+#endif
         mrTex = impostor ? sampleImpostor(useBindless, mrTexIdx, 2)
             : useBindless ? texture(bindlessTextures[nonuniformEXT(mrTexIdx)], texCoord) : texture(metallicRoughnessTexture, texCoord);
         if (!useBindless && matSurfaceFlags.w > 0.5 && material.foliagePalette[0].w > 0.5) {
@@ -575,6 +594,7 @@ void main() {
     }
 #ifndef SMOKE_LEAN_OPAQUE
     bool isAlphaBlend = matEmissiveAlpha.w < -1.5;
+    float softParticleDistance = isAlphaBlend ? max(0.0, -matEmissiveAlpha.w - 2.0) : 0.0;
     // An impostor's bark keeps its antialiased coverage: twigs thinner than a texel would break into dots under a fixed
     // cutoff, so it covers as many MSAA samples as its alpha says, as the mesh's twigs do. viewport.depth.mask.frag
     // repeats this exactly.
@@ -761,7 +781,7 @@ void main() {
             : color.rgb;
         vec3 unlitEmissive = emTex * matEmissiveAlpha.rgb;
         vec3 unlitColor = baseColor + unlitEmissive;
-        float outAlphaUnlit = isAlphaBlend ? clamp(baseAlpha * color.a, 0.0, 1.0) : 1.0;
+        float outAlphaUnlit = isAlphaBlend ? clamp(baseAlpha * color.a, 0.0, 1.0) * softParticleFade(softParticleDistance) : 1.0;
         outColor = vec4(max(unlitColor, vec3(0.0)), isAlphaBlend ? outAlphaUnlit : temporalAlpha());
         return;
     }
@@ -1239,6 +1259,8 @@ void main() {
     // Soft volumes (surfaceFlags.y) fade toward their silhouette, where the view grazes the surface.
     if (matSurfaceFlags.y > 0.5)
         outAlpha *= smoothstep(0.05, 0.75, abs(dot(normal, viewDirection)));
+    if (isAlphaBlend && softParticleDistance > 0.0)
+        outAlpha *= softParticleFade(softParticleDistance);
     if (shaderPreset == 3 && shadow.waveTime.y > 1.5 && abs(texCoord.y + 4096.0) < 0.25) {
         float thickness = waterThickness(gl_FragCoord.xy);
         float transmission = (1.0 - foamCoverage) * (1.0 - waterFresnel) * exp(-0.66 * thickness);

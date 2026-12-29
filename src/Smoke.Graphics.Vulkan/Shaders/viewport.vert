@@ -555,6 +555,20 @@ void main() {
         applyImpostor(impostorView(posePosition, poseOrientation, poseScale, center), localPosition, localNormal, localTangent, outputUv);
         tangentSign = 1.0;
     }
+#ifndef SHADOW_PASS
+    else if (bitfieldExtract(poseDent.z, 24, 8) == 0u && poseDent.x != 0u) {
+        uint fbCols = (poseDent.x & 0xFu) + 1u;
+        uint fbRows = ((poseDent.x >> 4) & 0xFu) + 1u;
+        uint fbFrameA = (poseDent.x >> 8) & 0xFFu;
+        uint fbFrameB = (poseDent.x >> 16) & 0xFFu;
+        float fbBlend = float((poseDent.x >> 24) & 0xFFu) / 255.0;
+        vec2 fbGrid = vec2(float(fbCols), float(fbRows));
+        vec2 cellA = vec2(float(fbFrameA % fbCols), float(fbFrameA / fbCols));
+        vec2 cellB = vec2(float(fbFrameB % fbCols), float(fbFrameB / fbCols));
+        outputUv = (cellA + inTexCoord) / fbGrid;
+        impostorUvBC = vec4((cellB + inTexCoord) / fbGrid, fbBlend, 0.0);
+    }
+#endif
 #endif
     vec3 world = rotateQuaternion(localPosition * poseScale, poseOrientation) + posePosition;
     float foliageAlpha = 1.0;

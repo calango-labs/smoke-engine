@@ -43,6 +43,13 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
     partial void DestroyGrassPipelines();
     partial void DestroyGrass();
 
+    // The compiler removes these calls when the GPU particles module is excluded.
+    partial void CheckGpuParticlesActive(ref bool active, ref bool needsOpaqueDepth);
+    partial void PrepareAndRecordGpuParticleSimulation(int frameSlot);
+    partial void RecordGpuParticlesPass(int frameSlot, in SceneConstants constants, ref int drawCount);
+    partial void DestroyGpuParticlePipelines();
+    partial void DestroyGpuParticles();
+
     private bool IsGrassActive
     {
         get
@@ -51,6 +58,24 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
             CheckGrassActive(ref active);
             return active;
         }
+    }
+
+    private (bool Active, bool NeedsOpaqueDepth) QueryGpuParticlesState()
+    {
+        var active = false;
+        var needsOpaqueDepth = false;
+        CheckGpuParticlesActive(ref active, ref needsOpaqueDepth);
+        return (active, needsOpaqueDepth);
+    }
+
+    private bool _primaryHasSoftParticles;
+    private int _softParticleBatchCount;
+
+    private void AddResidentBatch(MeshBatchHandle handle, MeshBatch batch)
+    {
+        _meshBatches.Add(handle, batch);
+        if (batch.HasSoftParticleMaterial)
+            _softParticleBatchCount++;
     }
 
     /// <summary>

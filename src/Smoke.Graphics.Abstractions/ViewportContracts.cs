@@ -334,6 +334,12 @@ public readonly record struct ViewportMeshInstance(Vector3 Position, Quaternion 
 
     /// <summary>Whether the renderer includes this instance in directional shadow passes. Defaults to <c>true</c>.</summary>
     public bool CastsShadow { get; init; } = true;
+
+    /// <summary>
+    /// Optional packed flipbook atlas frame state (0 = disabled). Produced by <see cref="ParticleFlipbookConfig.PackFrame"/>
+    /// and consumed by the instanced viewport shader when no <see cref="Dent"/> is active.
+    /// </summary>
+    public uint FlipbookFrame { get; init; }
 }
 
 /// <summary>Primary directional light parameters in linear RGB and world/scene space.</summary>
@@ -597,6 +603,12 @@ public interface IRenderSettings
     bool SetGrassField(GrassFieldDescription? field) => false;
     /// <summary>Spheres (xyz centre, w radius) that push the grass aside, up to <see cref="GrassFieldDescription.MaxInteractors"/>.</summary>
     void SetGrassInteractors(ReadOnlySpan<Vector4> spheres) { }
+    /// <summary>Configures or clears the optional compute-backed GPU particle simulation pass.</summary>
+    bool SetGpuParticleSystem(GpuParticleSystemDescription? description) => false;
+    /// <summary>Queues an immediate burst of particles for the active GPU particle simulation pass.</summary>
+    void EmitGpuParticleBurst(in GpuParticleBurst burst) { }
+    /// <summary>Advances the active GPU particle simulation by <paramref name="deltaSeconds"/> on the next rendered frame.</summary>
+    void StepGpuParticles(float deltaSeconds) { }
     /// <summary>How wet exposed surfaces are; see <see cref="ViewportSurfaceWetness"/>.</summary>
     ViewportSurfaceWetness SurfaceWetness { get => default; set { } }
     /// <summary>
