@@ -5,6 +5,29 @@ namespace Smoke.Platform.Tests;
 
 public sealed class PersistentEntityRegistryTests
 {
+    [Fact]
+    public void TransferOverflowPreservesRecordHandleAndRegionMembership()
+    {
+        var registry = new PersistentEntityRegistry<int>(2);
+        var id = registry.AllocateId();
+        Assert.Equal(EntityRegistrationStatus.Registered,
+            registry.TryRegister(id, 1, 1, uint.MaxValue, out var handle));
+        Assert.True(registry.TryGetRecord(handle, out var before));
+
+        Assert.Throws<OverflowException>(() => registry.TryTransfer(id, 2));
+
+        Assert.True(registry.TryGetRecord(handle, out var after));
+        Assert.Equal(before, after);
+        Assert.True(registry.TryGetHandle(id, out var current));
+        Assert.Equal(handle, current);
+        Assert.Equal(1, registry.ActiveCount);
+        Assert.Equal(1, registry.RegionCount);
+        Assert.Equal(0, registry.GetRegionEntityCount(2));
+        Span<PersistentEntityId> members = stackalloc PersistentEntityId[1];
+        Assert.Equal(1, registry.CopyRegionEntities(1, members));
+        Assert.Equal(id, members[0]);
+    }
+
     private readonly record struct SyntheticChunkKey(int X, int Z);
 
     [Fact]

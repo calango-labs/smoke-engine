@@ -511,12 +511,13 @@ public sealed class PersistentEntityRegistry<TRegionKey>
         if (_regionComparer.Equals(record.CurrentRegion, destinationRegion))
             return EntityTransferStatus.AlreadyInRegion;
 
+        var nextTransferCount = checked(record.TransferCount + 1u);
         RemoveSlotFromRegion(record.CurrentRegion, slotIndex);
         AddSlotToRegion(destinationRegion, slotIndex);
         record = record with
         {
             CurrentRegion = destinationRegion,
-            TransferCount = checked(record.TransferCount + 1u)
+            TransferCount = nextTransferCount
         };
         return EntityTransferStatus.Transferred;
     }
