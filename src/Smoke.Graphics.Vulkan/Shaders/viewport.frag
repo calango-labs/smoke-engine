@@ -207,6 +207,19 @@ layout(std430, set = 1, binding = 7) readonly buffer ReflectionProbeBuffer {
     GpuReflectionProbe probes[16];
 } reflectionProbes;
 
+struct GpuLightProbeSh {
+    vec4 c[9];
+};
+
+// Optional 3D light probe volume for diffuse GI (see LightProbeVolume.cs).
+// gridInfo.w == 0 when inactive (zero sampling cost).
+layout(std430, set = 1, binding = 15) readonly buffer LightProbeVolumeBuffer {
+    vec4 boundsMinIntensity;
+    vec4 boundsMaxBlend;
+    uvec4 gridInfo;
+    GpuLightProbeSh probes[];
+} lightProbeVolume;
+
 layout(push_constant) uniform SceneConstants {
     vec4 baseColor;
     float angle;
@@ -251,6 +264,89 @@ vec3 skyIrradiance(vec3 n) {
            + shadow.skySh[7].rgb * (1.092548 * n.x * n.z)
            + shadow.skySh[8].rgb * (0.546274 * (n.x * n.x - n.y * n.y));
     return max(e, vec3(0.0));
+}
+
+vec3 evalLightProbeCorner(uint idx, float b0, float b1, float b2, float b3, float b4, float b5, float b6, float b7, float b8) {
+    return lightProbeVolume.probes[idx].c[0].rgb * b0
+         + lightProbeVolume.probes[idx].c[1].rgb * b1
+         + lightProbeVolume.probes[idx].c[2].rgb * b2
+         + lightProbeVolume.probes[idx].c[3].rgb * b3
+         + lightProbeVolume.probes[idx].c[4].rgb * b4
+         + lightProbeVolume.probes[idx].c[5].rgb * b5
+         + lightProbeVolume.probes[idx].c[6].rgb * b6
+         + lightProbeVolume.probes[idx].c[7].rgb * b7
+         + lightProbeVolume.probes[idx].c[8].rgb * b8;
+}
+
+// Trilinearly samples the active L2 SH light probe volume at worldPos for unit normal n.
+// Returns rgb = diffuse irradiance / pi scaled by intensity, a = smooth box blend weight in [0, 1].
+vec4 sampleLightProbeVolume(vec3 worldPos, vec3 n) {
+    vec3 bMin = lightProbeVolume.boundsMinIntensity.xyz;
+    vec3 bMax = lightProbeVolume.boundsMaxBlend.xyz;
+    float blendDist = lightProbeVolume.boundsMaxBlend.w;
+    float weight;
+    if (blendDist <= 1e-4) {
+        bool inside = all(greaterThanEqual(worldPos, bMin)) && all(lessThanEqual(worldPos, bMax));
+        weight = inside ? 1.0 : 0.0;
+    } else {
+        float invBlend = 1.0 / blendDist;
+        vec3 dMin = (worldPos - bMin) * invBlend;
+        vec3 dMax = (bMax - worldPos) * invBlend;
+        float minDist = min(min(dMin.x, dMin.y), min(dMin.z, min(dMax.x, min(dMax.y, dMax.z))));
+        weight = clamp(minDist, 0.0, 1.0);
+    }
+    if (weight <= 0.0)
+        return vec4(0.0);
+
+    uvec3 counts = max(lightProbeVolume.gridInfo.xyz, uvec3(1u));
+    vec3 extent = max(bMax - bMin, vec3(1e-5));
+    vec3 uvw = clamp((worldPos - bMin) / extent, vec3(0.0), vec3(1.0));
+    vec3 gridCoord = uvw * vec3(counts - uvec3(1u));
+    uvec3 i0 = uvec3(floor(gridCoord));
+    uvec3 i1 = min(i0 + uvec3(1u), counts - uvec3(1u));
+    vec3 f = fract(gridCoord);
+
+    float b0 = 0.282095;
+    float b1 = 0.488603 * n.y;
+    float b2 = 0.488603 * n.z;
+    float b3 = 0.488603 * n.x;
+    float b4 = 1.092548 * n.x * n.y;
+    float b5 = 1.092548 * n.y * n.z;
+    float b6 = 0.315392 * (3.0 * n.z * n.z - 1.0);
+    float b7 = 1.092548 * n.x * n.z;
+    float b8 = 0.546274 * (n.x * n.x - n.y * n.y);
+
+    uint cx = counts.x;
+    uint cxy = counts.x * counts.y;
+    uint idx000 = i0.x + cx * i0.y + cxy * i0.z;
+    uint idx100 = i1.x + cx * i0.y + cxy * i0.z;
+    uint idx010 = i0.x + cx * i1.y + cxy * i0.z;
+    uint idx110 = i1.x + cx * i1.y + cxy * i0.z;
+    uint idx001 = i0.x + cx * i0.y + cxy * i1.z;
+    uint idx101 = i1.x + cx * i0.y + cxy * i1.z;
+    uint idx011 = i0.x + cx * i1.y + cxy * i1.z;
+    uint idx111 = i1.x + cx * i1.y + cxy * i1.z;
+
+    vec3 c00 = mix(
+        evalLightProbeCorner(idx000, b0, b1, b2, b3, b4, b5, b6, b7, b8),
+        evalLightProbeCorner(idx100, b0, b1, b2, b3, b4, b5, b6, b7, b8),
+        f.x);
+    vec3 c10 = mix(
+        evalLightProbeCorner(idx010, b0, b1, b2, b3, b4, b5, b6, b7, b8),
+        evalLightProbeCorner(idx110, b0, b1, b2, b3, b4, b5, b6, b7, b8),
+        f.x);
+    vec3 c01 = mix(
+        evalLightProbeCorner(idx001, b0, b1, b2, b3, b4, b5, b6, b7, b8),
+        evalLightProbeCorner(idx101, b0, b1, b2, b3, b4, b5, b6, b7, b8),
+        f.x);
+    vec3 c11 = mix(
+        evalLightProbeCorner(idx011, b0, b1, b2, b3, b4, b5, b6, b7, b8),
+        evalLightProbeCorner(idx111, b0, b1, b2, b3, b4, b5, b6, b7, b8),
+        f.x);
+    vec3 c0 = mix(c00, c10, f.y);
+    vec3 c1 = mix(c01, c11, f.y);
+    vec3 irradiance = max(mix(c0, c1, f.z), vec3(0.0)) * lightProbeVolume.boundsMinIntensity.w;
+    return vec4(irradiance, weight);
 }
 
 // Negative finite normal half values carry 31 signed levels per axis, with finer
@@ -826,6 +922,10 @@ void main() {
         // Under a roof the sky reaches only through the openings: interiors fall dim, and their floors stop mirroring the sky.
         float sky = skyVisibility(coverPoint, geomNormal.y);
         ambientIrradiance *= sky;
+        if (lightProbeVolume.probes.length() > 0) {
+            vec4 probeGi = sampleLightProbeVolume(trueWorldPos, normal);
+            ambientIrradiance = mix(ambientIrradiance, probeGi.rgb, probeGi.a);
+        }
         float nDotV = clamp(dot(normal, viewDirection), 1e-4, 1.0);
         if (!specularEnabled) {
             ambient = baseColor * ambientIrradiance;
@@ -921,6 +1021,10 @@ void main() {
         }
     } else if (!specularEnabled) {
         ambient = baseColor * 0.20;
+        if (lightProbeVolume.probes.length() > 0) {
+            vec4 probeGi = sampleLightProbeVolume(trueWorldPos, normal);
+            ambient = mix(ambient, baseColor * probeGi.rgb, probeGi.a);
+        }
         directTerm = baseColor * max(dot(normal, lightDirection), 0.0) * 0.78;
     } else {
         float diffuse = max(dot(normal, lightDirection), 0.0);
@@ -928,6 +1032,10 @@ void main() {
         float specularPower = mix(128.0, 2.0, roughness * roughness);
         float specular = pow(max(dot(normal, halfDirection), 0.0), specularPower) * step(0.0, dot(normal, lightDirection));
         ambient = baseColor * mix(0.20, 0.16, metallic);
+        if (lightProbeVolume.probes.length() > 0) {
+            vec4 probeGi = sampleLightProbeVolume(trueWorldPos, normal);
+            ambient = mix(ambient, baseColor * probeGi.rgb * (1.0 - metallic), probeGi.a);
+        }
         directTerm = baseColor * diffuse * (1.0 - metallic) * 0.78 + f0 * specular * 0.45;
     }
 

@@ -160,6 +160,7 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
     private readonly VulkanMappedBufferRing<ClusterGridSsbo> _clusterGridSsboRing;
     private readonly VulkanMappedBufferRing<float> _rainOcclusionRing;
     private readonly VulkanMappedBufferRing<uint> _waterRippleRing;
+    private VulkanMappedBufferRing<Vector4>? _lightProbeVolumeRing;
     private readonly VulkanShadowMapTarget _shadowMap;
     private readonly VulkanLocalShadowAtlas _localShadowAtlas;
     private readonly VulkanIblResources _iblResources;
