@@ -634,10 +634,10 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
     }
 
     /// <summary>Reads back the pixels of the last presented frame in tightly packed RGBA8 format.</summary>
-    public byte[] ReadPresentedFrameRgba() => _frameReadback.ReadRgba();
+    public byte[] ReadPresentedFrameRgba() => _frameReadback.ReadRgba(_presentedFrameCount);
 
     /// <summary>Encodes and saves the last presented frame to a PNG file using <see cref="PngImageWriter"/>.</summary>
-    public void SaveScreenshot(string filePath) => _frameReadback.SavePng(filePath);
+    public void SaveScreenshot(string filePath) => _frameReadback.SavePng(filePath, _presentedFrameCount);
 
     /// <summary>Replaces the screen-space rectangles, drawn in order over the scene.</summary>
     public void SetOverlayRectangles(ReadOnlyMemory<ViewportOverlayRectangle> rectangles)

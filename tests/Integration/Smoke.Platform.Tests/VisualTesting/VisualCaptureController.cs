@@ -204,8 +204,6 @@ public sealed class VisualCaptureController : IDisposable
                 return true;
 
             _baselinePresent = renderer.PresentedFrameCount;
-            _capturedFrameIndex = frameIndex;
-            _capturedSimulationStep = simulationStep;
             try
             {
                 renderer.RequestFrameReadback();
@@ -232,6 +230,8 @@ public sealed class VisualCaptureController : IDisposable
 
             if (state.HasSubmittedCapture && state.CapturedPresentedFrame > _baselinePresent)
             {
+                _capturedFrameIndex = frameIndex;
+                _capturedSimulationStep = simulationStep;
                 _capturedPresentedFrame = state.CapturedPresentedFrame;
                 _stage = CaptureStage.WaitingForGpuCompletion;
             }

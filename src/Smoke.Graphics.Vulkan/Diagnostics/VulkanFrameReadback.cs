@@ -183,16 +183,16 @@ internal sealed unsafe class VulkanFrameReadback(IVulkanPassHost host)
         return true;
     }
 
-    public byte[] ReadRgba()
+    public byte[] ReadRgba(ulong presentedFrame)
     {
-        if (!TryCopyBytes(Timeout.InfiniteTimeSpan, out var bytes, out _, out _))
+        if (_capturedPresentedFrame != presentedFrame || !TryCopyBytes(Timeout.InfiniteTimeSpan, out var bytes, out _, out _))
             throw new InvalidOperationException("No readback was recorded for the last successful present.");
         return bytes;
     }
 
-    public void SavePng(string filePath)
+    public void SavePng(string filePath, ulong presentedFrame)
     {
-        if (!TryCopyBytes(Timeout.InfiniteTimeSpan, out var bytes, out var extent, out _))
+        if (_capturedPresentedFrame != presentedFrame || !TryCopyBytes(Timeout.InfiniteTimeSpan, out var bytes, out var extent, out _))
             throw new InvalidOperationException("No readback was recorded for the last successful present.");
 
         PngImageWriter.Write(filePath, bytes, checked((int)extent.Width), checked((int)extent.Height));

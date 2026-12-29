@@ -273,6 +273,36 @@ public sealed class VisualComparisonTests
         Assert.Throws<InvalidDataException>(() => VisualPngCodec.Decode(trailing));
     }
 
+    [Theory]
+    [InlineData("actual.png", false)]
+    [InlineData("diff.png", false)]
+    [InlineData("visual.json", false)]
+    [InlineData("actual.png", true)]
+    public void EvaluationRejectsReferenceCollisionsBeforeWriting(string artifact, bool candidateMode)
+    {
+        var root = CreateTempDirectory("reference-collision");
+        try
+        {
+            var directory = VisualPathRules.GetPartDirectory(root, "flight", "approach");
+            Directory.CreateDirectory(directory);
+            var reference = Path.Combine(directory, artifact);
+            var original = VisualPngCodec.Encode(CreatePatternBuffer(4, 4));
+            File.WriteAllBytes(reference, original);
+
+            Assert.Throws<ArgumentException>("referencePath", () => VisualEvaluationRunner.Evaluate(
+                root, "flight", "approach", CreatePatternBuffer(8, 6), reference, "portable",
+                new VisualComparisonOptions(), CreateSyntheticCaptureMetadata(8, 6),
+                60, 60, 5, "gameplay", candidateMode));
+
+            Assert.Equal(original, File.ReadAllBytes(reference));
+            Assert.Single(Directory.GetFiles(directory));
+        }
+        finally
+        {
+            DeleteTempDirectory(root);
+        }
+    }
+
     [Fact]
     public void MissingReferenceFailsWithoutSelfApprovingAndPromotionIsExplicit()
     {
@@ -498,7 +528,7 @@ public sealed class VisualComparisonTests
                 // Frame 5 submits readback, GPU fence NOT signaled yet (non-blocking!).
                 mock.PresentedFrameCount = 5;
                 mock.SubmitCaptured(5, ready: false);
-                Assert.True(controller.OnAfterPresent(mock, 4, 4, 60, 60));
+                Assert.True(controller.OnAfterPresent(mock, 4, 4, 62, 61));
                 Assert.Equal(0, mock.BlockingWaitCalls);
 
                 // Frame 6 presents while frame 5 completes on GPU.
@@ -509,6 +539,8 @@ public sealed class VisualComparisonTests
 
                 var outcome = await controller.WaitForCompletionAsync();
                 Assert.True(outcome.Succeeded);
+                Assert.Equal(62, outcome.FrameIndex);
+                Assert.Equal(61, outcome.SimulationStep);
                 Assert.Equal(5UL, outcome.PresentedFrameIndex);
                 Assert.True(File.Exists(outPath));
                 var saved = VisualPngCodec.LoadFromFile(outPath);

@@ -547,6 +547,11 @@ public static class VisualEvaluationRunner
         var fullReferencePath = Path.GetFullPath(referencePath);
         var referenceRelative = VisualPathRules.ToRelativePortablePath(partDir, fullReferencePath);
 
+        if (fullReferencePath.Equals(actualPath, StringComparison.OrdinalIgnoreCase) ||
+            fullReferencePath.Equals(diffPath, StringComparison.OrdinalIgnoreCase) ||
+            fullReferencePath.Equals(reportPath, StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("The approved reference cannot be a run output.", nameof(referencePath));
+
         if (File.Exists(diffPath))
             File.Delete(diffPath);
 
