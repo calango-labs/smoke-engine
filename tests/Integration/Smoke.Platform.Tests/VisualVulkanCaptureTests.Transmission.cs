@@ -18,8 +18,9 @@ public sealed partial class VisualVulkanCaptureTests
             var show = false;
             var quad = ParticleSystem.CreateBillboardQuadMesh();
             var material = quad.Materials.Span[0] with { Transmission = 0.75f, Ior = 1.45f, Thickness = 0.3f };
-            var mesh = new MeshData("review", quad.Vertices.ToArray(), quad.Indices.ToArray(), quad.Primitives.ToArray(), [material]);
+            var mesh = new MeshData("TransmissivePanel", quad.Vertices.ToArray(), quad.Indices.ToArray(), quad.Primitives.ToArray(), [material]);
             var batch = MeshBatchHandle.Invalid;
+            bool? applied = null;
             var camera = VisualBeaconFlightScene.GameplayCamera;
             VisualCaptureStage<VisualBeaconFlightScene>[] stages =
             [
@@ -30,15 +31,13 @@ public sealed partial class VisualVulkanCaptureTests
             var result = await VisualVulkanCaptureSession.CaptureAsync(
                 VisualBeaconFlightScene.ApproachAsync, static g => g.World, stages,
                 warmupFrames: 10, drawAdditional: (_, renderer) => {
-                    if (show && batch == MeshBatchHandle.Invalid)
-                    {
-                        batch = renderer.AddMeshBatch(mesh, [new(new(0, 4, -4), System.Numerics.Quaternion.Identity, new(2f))]);
-                    }
-                    if (!show && batch != MeshBatchHandle.Invalid)
-                    {
-                        renderer.RemoveMeshBatch(batch);
-                        batch = MeshBatchHandle.Invalid;
-                    }
+                    if (applied == show)
+                        return;
+                    if (batch != MeshBatchHandle.Invalid)
+                        Assert.True(renderer.RemoveMeshBatch(batch));
+                    batch = renderer.AddMeshBatch(show ? mesh : quad,
+                        [new(new(0, 4, -4), System.Numerics.Quaternion.Identity, new(2f))]);
+                    applied = show;
                 },
                 vulkanValidation: Environment.GetEnvironmentVariable("SMOKE_VULKAN_VALIDATION") == "1", cancellationToken: TestContext.Current.CancellationToken);
             var before = result.Captures[0].Image!.Pixels;
