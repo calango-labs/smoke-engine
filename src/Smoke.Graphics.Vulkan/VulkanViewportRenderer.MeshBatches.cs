@@ -448,6 +448,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             Primitives = mesh.Primitives;
             Materials = mesh.Materials;
             HasBlendMaterial = HasBlend(mesh.Materials.Span);
+            HasSoftParticleMaterial = HasSoftParticle(mesh.Materials.Span);
             _instances = instances;
             _count = instances.Length;
             _transformedBounds = PrepareBatchBounds(in bounds, instances);
@@ -474,6 +475,8 @@ public sealed unsafe partial class VulkanViewportRenderer
         public readonly ReadOnlyMemory<MeshMaterial> Materials;
         /// <summary>Whether any material is alpha-blended (drawn again in the blend pass); fixed for the mesh.</summary>
         public readonly bool HasBlendMaterial;
+        /// <summary>Whether any blended material uses depth-buffer soft particle fading; fixed for the mesh.</summary>
+        public readonly bool HasSoftParticleMaterial;
         public BatchSimdBounds? SimdBounds;
         public int[] Selection;
         public float[] SortDistances;
@@ -552,6 +555,18 @@ public sealed unsafe partial class VulkanViewportRenderer
             foreach (ref readonly var material in materials)
             {
                 if (material.AlphaMode == MaterialAlphaMode.Blend)
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool HasSoftParticle(ReadOnlySpan<MeshMaterial> materials)
+        {
+            foreach (ref readonly var material in materials)
+            {
+                if (material.AlphaMode == MaterialAlphaMode.Blend &&
+                    float.IsFinite(material.SoftParticleDistance) &&
+                    material.SoftParticleDistance > 0f)
                     return true;
             }
             return false;

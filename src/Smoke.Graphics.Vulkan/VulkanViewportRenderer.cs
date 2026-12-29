@@ -43,6 +43,14 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
     partial void DestroyGrassPipelines();
     partial void DestroyGrass();
 
+    // The compiler removes these calls when the GPU particles module is excluded.
+    partial void InitializeGpuParticles();
+    partial void CheckGpuParticlesActive(ref bool active, ref bool needsOpaqueDepth);
+    partial void PrepareAndRecordGpuParticleSimulation(int frameSlot);
+    partial void RecordGpuParticlesPass(int frameSlot, in SceneConstants constants, ref int drawCount);
+    partial void DestroyGpuParticlePipelines();
+    partial void DestroyGpuParticles();
+
     private bool IsGrassActive
     {
         get
@@ -51,6 +59,31 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
             CheckGrassActive(ref active);
             return active;
         }
+    }
+
+    private (bool Active, bool NeedsOpaqueDepth) QueryGpuParticlesState()
+    {
+        var active = false;
+        var needsOpaqueDepth = false;
+        CheckGpuParticlesActive(ref active, ref needsOpaqueDepth);
+        return (active, needsOpaqueDepth);
+    }
+
+    private bool HasSoftParticleSceneMaterials()
+    {
+        foreach (ref readonly var mat in _meshMaterials.Span)
+        {
+            if (mat.AlphaMode == MaterialAlphaMode.Blend &&
+                float.IsFinite(mat.SoftParticleDistance) &&
+                mat.SoftParticleDistance > 0f)
+                return true;
+        }
+        foreach (var batch in _meshBatches.Values)
+        {
+            if (batch.HasSoftParticleMaterial)
+                return true;
+        }
+        return false;
     }
 
     /// <summary>
@@ -269,6 +302,7 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
         _hiZPyramid = new VulkanHiZPyramid(this);
         _gpuCuller = new VulkanGpuDrivenCuller(this, MaxFramesInFlight);
         InitializeGrass();
+        InitializeGpuParticles();
         _autoExposureLut = new VulkanAutoExposureAndLut(this);
         InitializeFog();
         _bindlessTable = new VulkanBindlessMaterialTable(this, MaxFramesInFlight);

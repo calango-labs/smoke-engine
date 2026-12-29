@@ -450,6 +450,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         _skyPass.DestroyPipeline();
         _debugDrawPass.DestroyPipelines();
         DestroyGrassPipelines();
+        DestroyGpuParticlePipelines();
         _overlayPass.DestroyPipeline();
         _uiMsdfPass.DestroyPipeline();
         VulkanShadowPipelines.Destroy(_vk!, _device, ref _prelimSkinnedPipeline);
@@ -527,6 +528,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             _overlayPass.DestroyBuffers();
             _debugDrawPass.DestroyBuffers();
             DestroyGrass();
+            DestroyGpuParticles();
             _uiMsdfPass.DestroyResources();
             DestroySkinningResources();
             DestroyShadowResources();

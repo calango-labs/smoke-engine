@@ -91,6 +91,14 @@
     <EmbeddedResource Include="Shaders\grass_field.shadow.vert.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.grass_field.shadow.vert.spv" />
     <EmbeddedResource Include="Shaders\grass_field.frag.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.grass_field.frag.spv" />
   </ItemGroup>
+  <ItemGroup Condition="'$(SmokeGpuParticles)' == 'false'">
+    <Compile Remove="VulkanViewportRenderer.GpuParticles.cs;Passes/VulkanGpuParticlePass.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(SmokeGpuParticles)' != 'false'">
+    <EmbeddedResource Include="Shaders\gpu_particles.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.gpu_particles.comp.spv" />
+    <EmbeddedResource Include="Shaders\gpu_particles.vert.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.gpu_particles.vert.spv" />
+    <EmbeddedResource Include="Shaders\gpu_particles.frag.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.gpu_particles.frag.spv" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../tools/Smoke.Generators/Smoke.Generators.csproj"
                       OutputItemType="Analyzer" ReferenceOutputAssembly="false" PrivateAssets="all" />

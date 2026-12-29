@@ -2,6 +2,186 @@ using System.Numerics;
 
 namespace Smoke.Graphics.Abstractions;
 
+/// <summary>Evaluated flipbook atlas sample for a single particle at a point in its lifetime.</summary>
+public readonly record struct FlipbookFrameSample(
+    int FrameIndex,
+    int NextFrameIndex,
+    float BlendFactor,
+    Vector4 CurrentUvRect,
+    Vector4 NextUvRect,
+    uint PackedGpuFrame)
+{
+    /// <summary>Transforms a normalized quad UV in <c>[0, 1]</c> into the current atlas cell UV.</summary>
+    public Vector2 TransformUv(Vector2 uv) =>
+        new(CurrentUvRect.X + uv.X * CurrentUvRect.Z, CurrentUvRect.Y + uv.Y * CurrentUvRect.W);
+
+    /// <summary>Transforms a normalized quad UV in <c>[0, 1]</c> into the next atlas cell UV for cross-fading.</summary>
+    public Vector2 TransformNextUv(Vector2 uv) =>
+        new(NextUvRect.X + uv.X * NextUvRect.Z, NextUvRect.Y + uv.Y * NextUvRect.W);
+}
+
+/// <summary>Grid layout and playback settings for flipbook texture atlas animation on particles.</summary>
+public readonly record struct ParticleFlipbookConfig
+{
+    public const int MaxGridDimension = 16;
+
+    public ParticleFlipbookConfig() { }
+
+    /// <summary>Number of horizontal cells in the texture atlas (1..16).</summary>
+    public int Columns { get; init; } = 1;
+
+    /// <summary>Number of vertical cells in the texture atlas (1..16).</summary>
+    public int Rows { get; init; } = 1;
+
+    /// <summary>Total active frames in the atlas; 0 or negative uses <c>Columns * Rows</c>.</summary>
+    public int FrameCount { get; init; }
+
+    /// <summary>Playback rate in frames per second; 0 maps the full frame sequence across the particle's lifetime.</summary>
+    public float FramesPerSecond { get; init; }
+
+    /// <summary>Whether playback wraps around when <see cref="FramesPerSecond"/> advances past the last frame.</summary>
+    public bool Loop { get; init; }
+
+    /// <summary>Whether consecutive flipbook frames cross-fade smoothly in the shader.</summary>
+    public bool BlendFrames { get; init; } = true;
+
+    /// <summary>Randomizes the starting frame per emitted particle.</summary>
+    public bool RandomStartFrame { get; init; }
+
+    /// <summary>True when the atlas defines more than a single cell.</summary>
+    public bool IsEnabled => ClampedColumns > 1 || ClampedRows > 1;
+
+    public int ClampedColumns => Math.Clamp(Columns, 1, MaxGridDimension);
+    public int ClampedRows => Math.Clamp(Rows, 1, MaxGridDimension);
+
+    /// <summary>Effective number of frames clamped to <c>[1, ClampedColumns * ClampedRows]</c>.</summary>
+    public int EffectiveFrameCount
+    {
+        get
+        {
+            var maxFrames = ClampedColumns * ClampedRows;
+            return FrameCount > 0 ? Math.Min(FrameCount, maxFrames) : maxFrames;
+        }
+    }
+
+    /// <summary>Evaluates the current frame, next frame, blend factor, UV rects, and packed GPU word.</summary>
+    public FlipbookFrameSample Evaluate(float ageSeconds, float lifetimeSeconds, float startFrameOffset = 0f)
+    {
+        var cols = ClampedColumns;
+        var rows = ClampedRows;
+        var frameCount = EffectiveFrameCount;
+        if (cols == 1 && rows == 1)
+        {
+            var full = new Vector4(0f, 0f, 1f, 1f);
+            return new FlipbookFrameSample(0, 0, 0f, full, full, 0u);
+        }
+
+        var safeAge = float.IsFinite(ageSeconds) ? MathF.Max(0f, ageSeconds) : 0f;
+        var safeLife = float.IsFinite(lifetimeSeconds) && lifetimeSeconds > 1e-5f ? lifetimeSeconds : 1f;
+        var start = float.IsFinite(startFrameOffset) ? MathF.Max(0f, startFrameOffset) : 0f;
+
+        float rawFrame;
+        if (FramesPerSecond > 0f && float.IsFinite(FramesPerSecond))
+        {
+            rawFrame = start + safeAge * FramesPerSecond;
+            if (Loop)
+            {
+                rawFrame %= frameCount;
+                if (rawFrame < 0f)
+                    rawFrame += frameCount;
+            }
+            else
+            {
+                rawFrame = Math.Clamp(rawFrame, 0f, frameCount - 1f);
+            }
+        }
+        else
+        {
+            var t = Math.Clamp(safeAge / safeLife, 0f, 1f);
+            rawFrame = start + t * (frameCount - 1);
+            if (Loop)
+            {
+                rawFrame %= frameCount;
+                if (rawFrame < 0f)
+                    rawFrame += frameCount;
+            }
+            else
+            {
+                rawFrame = Math.Clamp(rawFrame, 0f, frameCount - 1f);
+            }
+        }
+
+        var frameIndex = Math.Clamp((int)MathF.Floor(rawFrame), 0, frameCount - 1);
+        var frac = Math.Clamp(rawFrame - frameIndex, 0f, 1f);
+        var nextFrame = frameIndex + 1;
+        if (nextFrame >= frameCount)
+            nextFrame = Loop ? 0 : frameCount - 1;
+
+        var blend = BlendFrames && nextFrame != frameIndex ? frac : 0f;
+        var currentRect = ComputeUvRect(cols, rows, frameIndex);
+        var nextRect = ComputeUvRect(cols, rows, nextFrame);
+        var packed = PackFrame(cols, rows, frameIndex, nextFrame, blend);
+        return new FlipbookFrameSample(frameIndex, nextFrame, blend, currentRect, nextRect, packed);
+    }
+
+    /// <summary>Computes <c>(uMin, vMin, uScale, vScale)</c> for a cell index in row-major order.</summary>
+    public static Vector4 ComputeUvRect(int columns, int rows, int frameIndex)
+    {
+        var cols = Math.Clamp(columns, 1, MaxGridDimension);
+        var r = Math.Clamp(rows, 1, MaxGridDimension);
+        var maxIndex = cols * r - 1;
+        var idx = Math.Clamp(frameIndex, 0, maxIndex);
+        var col = idx % cols;
+        var row = idx / cols;
+        var uScale = 1f / cols;
+        var vScale = 1f / r;
+        return new Vector4(col * uScale, row * vScale, uScale, vScale);
+    }
+
+    /// <summary>
+    /// Packs grid dimensions (1..16), current frame (0..255), next frame (0..255), and blend factor (0..1) into one 32-bit word.
+    /// Returns 0 for a 1x1 grid so the GPU shader skips flipbook evaluation with zero overhead.
+    /// </summary>
+    public static uint PackFrame(int columns, int rows, int frameIndex, int nextFrameIndex, float blendFactor)
+    {
+        var cols = Math.Clamp(columns, 1, MaxGridDimension);
+        var r = Math.Clamp(rows, 1, MaxGridDimension);
+        if (cols == 1 && r == 1)
+            return 0u;
+
+        var maxFrame = cols * r - 1;
+        var a = (uint)Math.Clamp(frameIndex, 0, maxFrame);
+        var b = (uint)Math.Clamp(nextFrameIndex, 0, maxFrame);
+        var blend = (uint)MathF.Round(Math.Clamp(blendFactor, 0f, 1f) * 255f);
+        return ((uint)(cols - 1) & 0xFu)
+            | (((uint)(r - 1) & 0xFu) << 4)
+            | ((a & 0xFFu) << 8)
+            | ((b & 0xFFu) << 16)
+            | ((blend & 0xFFu) << 24);
+    }
+
+    /// <summary>Unpacks a 32-bit flipbook word created by <see cref="PackFrame"/>.</summary>
+    public static bool UnpackFrame(uint packed, out int columns, out int rows, out int frameIndex, out int nextFrameIndex, out float blendFactor)
+    {
+        if (packed == 0u)
+        {
+            columns = 1;
+            rows = 1;
+            frameIndex = 0;
+            nextFrameIndex = 0;
+            blendFactor = 0f;
+            return false;
+        }
+
+        columns = (int)(packed & 0xFu) + 1;
+        rows = (int)((packed >> 4) & 0xFu) + 1;
+        frameIndex = (int)((packed >> 8) & 0xFFu);
+        nextFrameIndex = (int)((packed >> 16) & 0xFFu);
+        blendFactor = ((packed >> 24) & 0xFFu) * (1f / 255f);
+        return true;
+    }
+}
+
 /// <summary>Emission and simulation parameters for a zero-allocation <see cref="ParticleSystem"/>.</summary>
 public readonly record struct ParticleEmitterConfig
 {
@@ -24,6 +204,15 @@ public readonly record struct ParticleEmitterConfig
     public float EndOpacity { get; init; }
     public bool FaceCamera { get; init; } = true;
 
+    /// <summary>Optional flipbook texture atlas animation configuration for emitted particles.</summary>
+    public ParticleFlipbookConfig Flipbook { get; init; }
+
+    /// <summary>
+    /// Recommended world-space depth-fade distance in metres for soft particle materials created for this emitter.
+    /// Zero disables depth-buffer softening.
+    /// </summary>
+    public float SoftParticleDistance { get; init; }
+
     public static ParticleEmitterConfig SmokePlume { get; } = new()
     {
         MinLifetimeSeconds = 1.6f,
@@ -41,7 +230,8 @@ public readonly record struct ParticleEmitterConfig
         EndColor = new Vector3(0.22f, 0.22f, 0.22f),
         StartOpacity = 0.68f,
         EndOpacity = 0f,
-        FaceCamera = true
+        FaceCamera = true,
+        SoftParticleDistance = 0.45f
     };
 
     public static ParticleEmitterConfig FireEmbers { get; } = new()
@@ -81,7 +271,8 @@ public readonly record struct ParticleEmitterConfig
         EndColor = new Vector3(0.32f, 0.38f, 0.16f),
         StartOpacity = 0.52f,
         EndOpacity = 0f,
-        FaceCamera = true
+        FaceCamera = true,
+        SoftParticleDistance = 0.65f
     };
 
     public static ParticleEmitterConfig DustImpact { get; } = new()
@@ -101,7 +292,8 @@ public readonly record struct ParticleEmitterConfig
         EndColor = new Vector3(0.45f, 0.38f, 0.30f),
         StartOpacity = 0.78f,
         EndOpacity = 0f,
-        FaceCamera = true
+        FaceCamera = true,
+        SoftParticleDistance = 0.25f
     };
 }
 
@@ -126,6 +318,8 @@ public sealed class ParticleSystem
         public float StartOpacity;
         public float EndOpacity;
         public float Roll;
+        public float StartFrameOffset;
+        public ParticleFlipbookConfig Flipbook;
         public bool FaceCamera;
     }
 
@@ -161,6 +355,9 @@ public sealed class ParticleSystem
         var offset = config.SpawnRadius > 0f
             ? new Vector3(NextFloat01() * 2f - 1f, NextFloat01() * 2f - 1f, NextFloat01() * 2f - 1f) * (config.SpawnRadius * 0.57735f)
             : Vector3.Zero;
+        var startFrameOffset = config.Flipbook.IsEnabled && config.Flipbook.RandomStartFrame
+            ? NextFloat01() * config.Flipbook.EffectiveFrameCount
+            : 0f;
 
         _particles[_activeCount++] = new Particle
         {
@@ -177,6 +374,8 @@ public sealed class ParticleSystem
             StartOpacity = Math.Clamp(config.StartOpacity, 0f, 1f),
             EndOpacity = Math.Clamp(config.EndOpacity, 0f, 1f),
             Roll = NextFloat01() * MathF.Tau,
+            StartFrameOffset = startFrameOffset,
+            Flipbook = config.Flipbook,
             FaceCamera = config.FaceCamera
         };
         return true;
@@ -236,13 +435,17 @@ public sealed class ParticleSystem
             var orientation = p.FaceCamera
                 ? ComputeBillboardOrientation(p.Position, cameraPosition, p.Roll)
                 : Quaternion.CreateFromAxisAngle(Vector3.UnitZ, p.Roll);
+            var flipbookFrame = p.Flipbook.IsEnabled
+                ? p.Flipbook.Evaluate(p.Age, p.Lifetime, p.StartFrameOffset).PackedGpuFrame
+                : 0u;
 
             output[i] = new ViewportMeshInstance(p.Position, orientation, new Vector3(scale))
             {
                 Tint = color,
                 Opacity = opacity,
                 Visible = opacity > 1e-3f,
-                CastsShadow = false
+                CastsShadow = false,
+                FlipbookFrame = flipbookFrame
             };
         }
 
@@ -253,7 +456,7 @@ public sealed class ParticleSystem
     }
 
     /// <summary>Creates a unit alpha-blended billboard quad mesh in the XY plane facing +Z.</summary>
-    public static MeshData CreateBillboardQuadMesh(string name = "VfxBillboardQuad", bool emissive = false)
+    public static MeshData CreateBillboardQuadMesh(string name = "VfxBillboardQuad", bool emissive = false, float softParticleDistance = 0f)
     {
         MeshVertex[] vertices =
         [
@@ -267,6 +470,7 @@ public sealed class ParticleSystem
         {
             AlphaMode = MaterialAlphaMode.Blend,
             DoubleSided = true,
+            SoftParticleDistance = MathF.Max(0f, float.IsFinite(softParticleDistance) ? softParticleDistance : 0f),
             EmissiveRed = emissive ? 1f : 0f,
             EmissiveGreen = emissive ? 1f : 0f,
             EmissiveBlue = emissive ? 1f : 0f
@@ -276,7 +480,7 @@ public sealed class ParticleSystem
 
     /// <summary>Creates a multi-lobe organic billowy alpha-blended billboard quad mesh with an embedded RGBA cloud-puff texture.</summary>
     public static (MeshData Mesh, RgbaTextureImage[] Images, MeshTexture[] Textures) CreateSoftBillboardQuadMesh(
-        string name = "VfxSoftBillboardQuad", bool emissive = false, int size = 64)
+        string name = "VfxSoftBillboardQuad", bool emissive = false, int size = 64, float softParticleDistance = 0f)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(size, 4);
         ReadOnlySpan<(float X, float Y, float R, float W)> lobes =
@@ -336,6 +540,7 @@ public sealed class ParticleSystem
             AlphaMode = MaterialAlphaMode.Blend,
             DoubleSided = true,
             BaseColorTextureIndex = 0,
+            SoftParticleDistance = MathF.Max(0f, float.IsFinite(softParticleDistance) ? softParticleDistance : 0f),
             EmissiveRed = emissive ? 0.12f : 0f,
             EmissiveGreen = emissive ? 0.12f : 0f,
             EmissiveBlue = emissive ? 0.12f : 0f
