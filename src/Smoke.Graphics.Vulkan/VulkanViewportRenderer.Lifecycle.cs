@@ -44,7 +44,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         CreateDefaultTextureResources();
         CreateBaseColorLayout();
         CreatePaletteLayout();
-        _bindlessTable.Create(_bindlessDescriptorsEnabled, _defaultTextures, _samplerCache.GetOrCreate(default));
+        _bindlessTable.Create(_bindlessDescriptorsEnabled, _defaultTextures, _samplerCache.GetOrCreate(default), _maxBindlessTextures);
         CreateShadowResources();
         CreatePostLayouts();
         CreateSceneGeometry();
@@ -139,6 +139,8 @@ public sealed unsafe partial class VulkanViewportRenderer
         _shaderDrawParametersEnabled = selected.ShaderDrawParametersEnabled;
         _drawIndirectCountEnabled = selected.DrawIndirectCountEnabled;
         _bindlessDescriptorsEnabled = selected.BindlessDescriptorsEnabled;
+        _maxBindlessTextures = selected.MaxBindlessTextures;
+        _hardwareAssessment = selected.HardwareAssessment;
         _hostImageCopySupported = selected.HostImageCopySupported;
         _hostImageCopyUseCore14 = selected.HostImageCopyUseCore14;
         _hostImageCopyDstLayout = selected.HostImageCopyDstLayout;
@@ -147,7 +149,8 @@ public sealed unsafe partial class VulkanViewportRenderer
         {
             VendorId = _pipelineCacheIdentity.VendorId,
             DeviceId = _pipelineCacheIdentity.DeviceId,
-            DriverVersion = _pipelineCacheIdentity.DriverVersion
+            DriverVersion = _pipelineCacheIdentity.DriverVersion,
+            Capabilities = selected.Capabilities
         };
     }
 
@@ -361,6 +364,13 @@ public sealed unsafe partial class VulkanViewportRenderer
                 _debugDrawPass.CreatePipelines(template, colorFormat, depthFormat, (byte*)entryPoint));
     }
 
+    private void EnsureWorldSpaceUIPipelines()
+    {
+        if (_worldSpaceUIPass is not { IsPipelineCreated: false } pass || _device.Handle == 0)
+            return;
+        pass.CreatePipelines(_hdrFormat, _depthFormat, _msaaSamples);
+    }
+
     string? IViewportShaderHotReload.DefaultShaderDirectory
     {
         get
@@ -452,6 +462,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         DestroyGrassPipelines();
         _overlayPass.DestroyPipeline();
         _uiMsdfPass.DestroyPipeline();
+        _worldSpaceUIPass?.DestroyPipelines();
         VulkanShadowPipelines.Destroy(_vk!, _device, ref _prelimSkinnedPipeline);
         foreach (var imageView in _imageViews)
             _vk!.DestroyImageView(_device, imageView, null);
@@ -527,6 +538,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             _overlayPass.DestroyBuffers();
             _debugDrawPass.DestroyBuffers();
             DestroyGrass();
+            _worldSpaceUIPass?.DestroyResources();
             _uiMsdfPass.DestroyResources();
             DestroySkinningResources();
             DestroyShadowResources();

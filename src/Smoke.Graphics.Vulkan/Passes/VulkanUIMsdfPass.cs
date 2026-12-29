@@ -31,7 +31,7 @@ internal sealed unsafe class VulkanUIMsdfPass(IVulkanPassHost host, int maxFrame
     private ShaderModule CreateShaderModule(string resourceName) => host.CreateShaderModule(resourceName);
     private void WaitAllInFlightFences(string operation) => host.WaitAllInFlightFences(operation);
     [StructLayout(LayoutKind.Sequential, Pack = 4)]
-    private struct GpuUIQuad
+    internal struct GpuUIQuad
     {
         public Vector4 RectPx;
         public Vector4 UvRect;
@@ -108,6 +108,53 @@ internal sealed unsafe class VulkanUIMsdfPass(IVulkanPassHost host, int maxFrame
         _uiDrawListRevision++;
     }
 
+    internal void EnsureAtlasDescriptorsReady(out DescriptorSetLayout setLayout, out DescriptorSet descriptorSet)
+    {
+        EnsureUIDescriptorResources();
+        if (_uiAtlasesDirty || _uiAtlasImages[0].Handle.Handle == 0)
+        {
+            WaitAllInFlightFences("vkWaitForFences(ui atlas)");
+            UploadUIAtlasImages();
+            _uiAtlasesDirty = false;
+        }
+        setLayout = _uiSetLayout;
+        descriptorSet = _uiDescriptorSet;
+    }
+
+    internal static void PackDrawListQuads(UIDrawList drawList, Span<GpuUIQuad> destination)
+    {
+        var panelCount = drawList.PanelCount;
+        var panels = drawList.Panels;
+        for (var i = 0; i < panelCount; i++)
+        {
+            ref readonly var p = ref panels[i];
+            destination[i] = new GpuUIQuad
+            {
+                RectPx = new Vector4(p.MinPosition.X, p.MinPosition.Y, p.MaxPosition.X, p.MaxPosition.Y),
+                UvRect = p.ImageUv.GetValueOrDefault(),
+                Color = p.FillColor.ToLinearVector4(),
+                BorderColor = p.BorderColor.ToLinearVector4(),
+                Params = new Vector4(p.ImageUv.HasValue ? (p.ImageSlot == 1 ? 3f : 2f) : 0f, p.Circular ? 1f : 0f,
+                    p.BorderThickness, p.RotationRadians)
+            };
+        }
+
+        var glyphCount = drawList.GlyphCount;
+        var glyphs = drawList.Glyphs;
+        for (var i = 0; i < glyphCount; i++)
+        {
+            ref readonly var g = ref glyphs[i];
+            destination[panelCount + i] = new GpuUIQuad
+            {
+                RectPx = new Vector4(g.MinPosition.X, g.MinPosition.Y, g.MaxPosition.X, g.MaxPosition.Y),
+                UvRect = new Vector4(g.MinUv.X, g.MinUv.Y, g.MaxUv.X, g.MaxUv.Y),
+                Color = g.Color.ToLinearVector4(),
+                BorderColor = Vector4.Zero,
+                Params = new Vector4(1f, (float)g.Font, g.PixelRange, 0f)
+            };
+        }
+    }
+
     public uint Prepare()
     {
         var drawList = _uiDrawList;
@@ -120,13 +167,7 @@ internal sealed unsafe class VulkanUIMsdfPass(IVulkanPassHost host, int maxFrame
         if (totalQuads == 0)
             return 0;
 
-        EnsureUIDescriptorResources();
-        if (_uiAtlasesDirty || _uiAtlasImages[0].Handle.Handle == 0)
-        {
-            WaitAllInFlightFences("vkWaitForFences(ui atlas)");
-            UploadUIAtlasImages();
-            _uiAtlasesDirty = false;
-        }
+        EnsureAtlasDescriptorsReady(out _, out _);
 
         if (_uiPipeline.Handle == 0)
             CreateUIPipeline();
@@ -139,35 +180,7 @@ internal sealed unsafe class VulkanUIMsdfPass(IVulkanPassHost host, int maxFrame
                 if (totalQuads > _uiStagingQuads.Length)
                     _uiStagingQuads = new GpuUIQuad[Math.Max(totalQuads, _uiStagingQuads.Length * 2)];
 
-                var dst = _uiStagingQuads.AsSpan(0, totalQuads);
-                var panels = drawList.Panels;
-                for (var i = 0; i < panelCount; i++)
-                {
-                    ref readonly var p = ref panels[i];
-                    dst[i] = new GpuUIQuad
-                    {
-                        RectPx = new Vector4(p.MinPosition.X, p.MinPosition.Y, p.MaxPosition.X, p.MaxPosition.Y),
-                        UvRect = p.ImageUv.GetValueOrDefault(),
-                        Color = p.FillColor.ToLinearVector4(),
-                        BorderColor = p.BorderColor.ToLinearVector4(),
-                        Params = new Vector4(p.ImageUv.HasValue ? (p.ImageSlot == 1 ? 3f : 2f) : 0f, p.Circular ? 1f : 0f,
-                            p.BorderThickness, p.RotationRadians)
-                    };
-                }
-
-                var glyphs = drawList.Glyphs;
-                for (var i = 0; i < glyphCount; i++)
-                {
-                    ref readonly var g = ref glyphs[i];
-                    dst[panelCount + i] = new GpuUIQuad
-                    {
-                        RectPx = new Vector4(g.MinPosition.X, g.MinPosition.Y, g.MaxPosition.X, g.MaxPosition.Y),
-                        UvRect = new Vector4(g.MinUv.X, g.MinUv.Y, g.MaxUv.X, g.MaxUv.Y),
-                        Color = g.Color.ToLinearVector4(),
-                        BorderColor = Vector4.Zero,
-                        Params = new Vector4(1f, (float)g.Font, g.PixelRange, 0f)
-                    };
-                }
+                PackDrawListQuads(drawList, _uiStagingQuads.AsSpan(0, totalQuads));
                 _uiStagingRevision = _uiDrawListRevision;
             }
 
