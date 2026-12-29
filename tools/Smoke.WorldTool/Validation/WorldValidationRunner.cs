@@ -120,6 +120,7 @@ public static class WorldValidationRunner
                 var pw = BuildRegionPhysics(region, cancellationToken);
                 physicsByRegion[region.RegionId] = pw;
                 physicsCreated++;
+                options.PhaseObserver?.Invoke($"physics-created:{region.RegionId}");
                 return pw;
             }
 
@@ -224,10 +225,11 @@ public static class WorldValidationRunner
         }
         finally
         {
-            foreach (var pw in physicsByRegion.Values)
+            foreach (var (regionId, pw) in physicsByRegion)
             {
                 pw.Dispose();
                 physicsDisposed++;
+                options.PhaseObserver?.Invoke($"physics-disposed:{regionId}");
             }
         }
 

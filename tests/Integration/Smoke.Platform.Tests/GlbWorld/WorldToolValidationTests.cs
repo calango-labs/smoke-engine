@@ -806,6 +806,76 @@ public sealed class WorldToolValidationTests
         }
     }
 
+    [Fact]
+    public void CancellationDuringPhysicsChecks_DisposesEveryCreatedPhysicsWorld()
+    {
+        var root = CreateTempDir("cancel-mid");
+        try
+        {
+            var glb = WriteSyntheticRoomGlb(Path.Combine(root, "mid.glb"),
+            [
+                new("Point", Translation: new Vector3(0f, 0f, 0f), Extras: [ImportedExtraProperty.FromString("semanticId", "mid.point")])
+            ]);
+
+            var config = new WorldValidationConfig
+            {
+                Spatial = new SpatialValidationConfig
+                {
+                    Placements =
+                    [
+                        new PlacementRule { Id = "first", SemanticId = "mid.point" },
+                        new PlacementRule { Id = "second", SemanticId = "mid.point" }
+                    ]
+                }
+            };
+
+            using var cts = new CancellationTokenSource();
+            var events = new List<string>();
+            var options = new WorldValidationRunOptions
+            {
+                Groups = WorldValidationGroups.Physics,
+                Config = config,
+                PhaseObserver = e =>
+                {
+                    events.Add(e);
+                    if (e.StartsWith("physics-created:", StringComparison.Ordinal))
+                        cts.Cancel();
+                }
+            };
+
+            Assert.Throws<OperationCanceledException>(() => WorldValidationRunner.Run(glb, options, cts.Token));
+
+            var created = events.Count(e => e.StartsWith("physics-created:", StringComparison.Ordinal));
+            var disposed = events.Count(e => e.StartsWith("physics-disposed:", StringComparison.Ordinal));
+            Assert.Equal(1, created);
+            Assert.Equal(created, disposed);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ConfigWithUnknownField_IsRejectedAsInvalidInput()
+    {
+        var root = CreateTempDir("cfg-typo");
+        try
+        {
+            var configPath = Path.Combine(root, "rules.json");
+            File.WriteAllText(configPath, """{ "schemaVersion": 1, "spatial": { "placements": [ { "semanticIdd": "x" } ] } }""");
+            Assert.Throws<JsonException>(() => WorldValidationConfig.Load(configPath));
+
+            var world = WriteSyntheticRoomGlb(Path.Combine(root, "w.glb"), []);
+            var (exit, _, _) = RunWorldToolCli("validate", world, "--config", configPath);
+            Assert.Equal(WorldValidationExitCodes.InvalidArgumentsOrInput, exit);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
     // ---- 19 & 20. Real CLI execution: invalid arguments & documented exit codes ----
 
     [Fact]

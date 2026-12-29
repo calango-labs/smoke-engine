@@ -336,6 +336,12 @@ public sealed record WorldValidationRunOptions
     public bool RequireSemanticIdsOverride { get; init; }
     public WorldValidationConfig Config { get; init; } = new();
 
+    /// <summary>
+    /// Optional observer notified of resource lifecycle events (for example <c>physics-created:region</c>
+    /// and <c>physics-disposed:region</c>). Intended for diagnostics and cancellation tests.
+    /// </summary>
+    public Action<string>? PhaseObserver { get; init; }
+
     public static GroundSupportPolicy ParseGroundPolicy(string? raw) => (raw ?? "all").Trim().ToLowerInvariant() switch
     {
         "all" => GroundSupportPolicy.All,
