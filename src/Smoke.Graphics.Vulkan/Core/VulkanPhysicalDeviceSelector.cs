@@ -542,6 +542,10 @@ internal static unsafe class VulkanPhysicalDeviceSelector
             maxBindlessSampledImages = Math.Min(
                 vk12Props.MaxPerStageDescriptorUpdateAfterBindSampledImages,
                 vk12Props.MaxDescriptorSetUpdateAfterBindSampledImages);
+            // A combined image sampler consumes both descriptor budgets.
+            maxBindlessSampledImages = Math.Min(maxBindlessSampledImages, Math.Min(
+                vk12Props.MaxPerStageDescriptorUpdateAfterBindSamplers,
+                vk12Props.MaxDescriptorSetUpdateAfterBindSamplers));
         }
 
         var hostImageCopyFeatureSupported = useCore14HostImageCopy
