@@ -163,6 +163,62 @@ public sealed class SimulationReplayTests : IDisposable
     }
 
     [Fact]
+    public async Task AttachmentFailuresPreserveOtherCapturesDuringRecordingAndReplay()
+    {
+        var scenario = Scenario() with
+        {
+            Inspect = (_, name) => name == "first" ? throw new IOException("inspection failed") : "{}"u8.ToArray(),
+            CapturePng = (_, name) => name == "second" ? throw new IOException("image failed") : [1, 2, 3]
+        };
+        await using var recording = await SimulationRecording<Counter>.StartAsync(scenario, Setup, cancellationToken: Token);
+        recording.Session.Checkpoint("first", _ => { });
+        recording.Session.Checkpoint("second", _ => { });
+        var replay = await recording.ExportAsync(_root, Token);
+        var repeat = Path.Combine(_root, "repeat");
+        Assert.True((await SimulationReplayRunner.RunAsync(replay, scenario, Token, runDirectory: repeat)).Matched);
+
+        foreach (var root in new[] { _root, repeat })
+        {
+            var folder = Path.Combine(root, "edges", "end", "simulation");
+            using var manifest = JsonDocument.Parse(await File.ReadAllBytesAsync(Path.Combine(folder, "manifest.json"), Token));
+            var checkpoints = manifest.RootElement.GetProperty("checkpoints");
+            Assert.Equal("first", checkpoints.GetProperty("checkpoint-0000.png").GetString());
+            Assert.Equal("second", checkpoints.GetProperty("checkpoint-0001.inspection.json").GetString());
+            Assert.Equal("{}", await File.ReadAllTextAsync(Path.Combine(folder, "checkpoint-0001.inspection.json"), Token));
+            Assert.Equal("inspection failed", manifest.RootElement.GetProperty("attachmentError").GetString());
+            var errors = manifest.RootElement.GetProperty("attachmentErrors");
+            Assert.Equal(2, errors.GetArrayLength());
+            Assert.Equal("first", errors[0].GetProperty("checkpoint").GetString());
+            Assert.Equal("inspection.json", errors[0].GetProperty("extension").GetString());
+            Assert.Equal("second", errors[1].GetProperty("checkpoint").GetString());
+            Assert.Equal("image failed", errors[1].GetProperty("message").GetString());
+        }
+    }
+
+    [Fact]
+    public async Task FailedAttachmentsCountTowardsCaptureLimit()
+    {
+        var attempts = 0;
+        var scenario = Scenario() with
+        {
+            Inspect = (_, _) =>
+            {
+                attempts++;
+                throw new IOException("offline");
+            }
+        };
+        await using var recording = await SimulationRecording<Counter>.StartAsync(scenario, Setup, cancellationToken: Token);
+        for (var i = 0; i < 1026; i++)
+            recording.Session.Checkpoint($"check-{i}", _ => { });
+        await recording.ExportAsync(_root, Token);
+        Assert.Equal(1024, attempts);
+        using var manifest = JsonDocument.Parse(await File.ReadAllBytesAsync(FilePath("manifest.json"), Token));
+        var errors = manifest.RootElement.GetProperty("attachmentErrors");
+        Assert.Equal(1025, errors.GetArrayLength());
+        Assert.Equal("check-1024", errors[1024].GetProperty("checkpoint").GetString());
+    }
+
+    [Fact]
     public async Task OrdinarySessionsDoNotWriteReplay()
     {
         await using var s = await GameTestSession<Counter>.CreateAsync(() => new(Setup, -1),
