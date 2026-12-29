@@ -39,18 +39,21 @@ internal sealed unsafe class VulkanBindlessMaterialTable(IVulkanPassHost host, i
     private DescriptorPool _pool;
     private DescriptorSet _descriptorSet;
     private bool _bindlessEnabled;
+    private int _maxTextureSlots = MaxBindlessTextures;
 
     public DescriptorSetLayout SetLayout => _setLayout;
     public DescriptorSet DescriptorSet => _descriptorSet;
     public bool IsReady => _bindlessEnabled && _descriptorSet.Handle != 0;
+    public int MaxTextureSlots => _bindlessEnabled ? _maxTextureSlots : 0;
 
-    public void Create(bool bindlessEnabled, VulkanDefaultTextures defaultTextures, Sampler defaultSampler)
+    public void Create(bool bindlessEnabled, VulkanDefaultTextures defaultTextures, Sampler defaultSampler, int maxTextures = MaxBindlessTextures)
     {
         _bindlessEnabled = bindlessEnabled;
+        _maxTextureSlots = Math.Clamp(maxTextures, ReservedDefaultTextureCount, MaxBindlessTextures);
         var vk = host.Vk;
         var device = host.Device;
 
-        CreateSetLayout(vk, device, bindlessEnabled);
+        CreateSetLayout(vk, device, bindlessEnabled, _maxTextureSlots);
 
         var totalCmdEntries = (ulong)maxFramesInFlight * MaxIndirectDrawMappingsPerFrame;
         var materialBytes = (ulong)(MaxBindlessMaterials * sizeof(GpuBindlessMaterial));
@@ -87,7 +90,7 @@ internal sealed unsafe class VulkanBindlessMaterialTable(IVulkanPassHost host, i
         _mappedCmdMap = (uint*)mappedMap;
         new Span<uint>(_mappedCmdMap, (int)totalCmdEntries).Clear();
 
-        var samplerCount = bindlessEnabled ? (uint)MaxBindlessTextures : 1u;
+        var samplerCount = bindlessEnabled ? (uint)_maxTextureSlots : 1u;
         var poolSizes = stackalloc DescriptorPoolSize[2]
         {
             new DescriptorPoolSize { Type = DescriptorType.CombinedImageSampler, DescriptorCount = samplerCount },
@@ -159,7 +162,7 @@ internal sealed unsafe class VulkanBindlessMaterialTable(IVulkanPassHost host, i
         int slot;
         if (_freeTextureCount > 0)
             slot = _freeTextures[--_freeTextureCount];
-        else if (_nextTextureSlot < MaxBindlessTextures)
+        else if (_nextTextureSlot < _maxTextureSlots)
             slot = _nextTextureSlot++;
         else
             return -1;
@@ -171,14 +174,14 @@ internal sealed unsafe class VulkanBindlessMaterialTable(IVulkanPassHost host, i
     public void UpdateTexture(int slot, ImageView view, Sampler sampler)
     {
         if (!IsReady || view.Handle == 0 || sampler.Handle == 0 ||
-            slot < ReservedDefaultTextureCount || slot >= MaxBindlessTextures)
+            slot < ReservedDefaultTextureCount || slot >= _maxTextureSlots)
             return;
         WriteTextureSlot(slot, view, sampler);
     }
 
     public void ReleaseTexture(int slot)
     {
-        if (!IsReady || slot < ReservedDefaultTextureCount || slot >= MaxBindlessTextures || _freeTextureCount >= _freeTextures.Length)
+        if (!IsReady || slot < ReservedDefaultTextureCount || slot >= _maxTextureSlots || _freeTextureCount >= _freeTextures.Length)
             return;
         _freeTextures[_freeTextureCount++] = slot;
     }
@@ -294,7 +297,7 @@ internal sealed unsafe class VulkanBindlessMaterialTable(IVulkanPassHost host, i
         _nextMaterialSlot = 0;
     }
 
-    private void CreateSetLayout(Vk vk, Device device, bool bindlessEnabled)
+    private void CreateSetLayout(Vk vk, Device device, bool bindlessEnabled, int maxTextureSlots)
     {
         var bindings = stackalloc DescriptorSetLayoutBinding[3]
         {
@@ -302,7 +305,7 @@ internal sealed unsafe class VulkanBindlessMaterialTable(IVulkanPassHost host, i
             {
                 Binding = 0,
                 DescriptorType = DescriptorType.CombinedImageSampler,
-                DescriptorCount = bindlessEnabled ? (uint)MaxBindlessTextures : 1u,
+                DescriptorCount = bindlessEnabled ? (uint)maxTextureSlots : 1u,
                 StageFlags = ShaderStageFlags.FragmentBit
             },
             new DescriptorSetLayoutBinding

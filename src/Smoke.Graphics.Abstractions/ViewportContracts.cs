@@ -696,7 +696,7 @@ public interface ISceneRenderQueue
     void SetDebugDrawList(DebugDrawList? debugDrawList) { }
 }
 
-/// <summary>2D MSDF UI and overlay submission contract.</summary>
+/// <summary>2D and world-space 3D MSDF UI and overlay submission contract.</summary>
 public interface IUIRenderer
 {
     void SetOverlayRectangles(ReadOnlyMemory<ViewportOverlayRectangle> rectangles) { }
@@ -704,6 +704,8 @@ public interface IUIRenderer
     void SetUIImage(RgbaTextureImage? image) { }
     void SetUISpriteAtlas(RgbaTextureImage? image) { }
     void SetUIDrawList(UIDrawList? drawList);
+    /// <summary>Submits world-space 3D UI surfaces rendered into the HDR scene pass. Pass an empty span to clear.</summary>
+    void SetWorldSpaceUISurfaces(ReadOnlySpan<WorldSpaceUISurface> surfaces) { }
 }
 
 /// <summary>Snapshot of the current opt-in frame readback state reported by an <see cref="IFrameCapture"/> backend.</summary>

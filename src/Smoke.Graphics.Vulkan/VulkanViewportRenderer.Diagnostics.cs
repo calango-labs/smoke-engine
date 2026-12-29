@@ -111,6 +111,11 @@ public sealed unsafe partial class VulkanViewportRenderer : IViewportRendererDia
 
     DynamicRenderScaleStats IViewportRendererDiagnostics.DynamicRenderScaleStats => DynamicRenderScaleStats;
 
+    /// <summary>Hardware capability snapshot, chosen quality tier, and active fallbacks for the selected Vulkan adapter.</summary>
+    public GraphicsHardwareAssessment? HardwareAssessment => _hardwareAssessment;
+
+    GraphicsHardwareAssessment? IViewportRendererDiagnostics.HardwareAssessment => _hardwareAssessment;
+
     ViewportGpuFrameTiming? IViewportRendererDiagnostics.CompleteGpuTiming() =>
         ToViewportGpuTiming(CompleteGpuTiming());
 

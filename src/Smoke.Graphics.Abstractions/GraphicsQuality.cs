@@ -125,9 +125,13 @@ public readonly record struct GraphicsQualitySettings
         };
     }
 
-    /// <summary>Suggests an initial preset from adapter information without hard-coding vendor names.</summary>
-    public static GraphicsQualityLevel SuggestPreset(GraphicsDeviceInfo? device) =>
-        device is { IsDiscrete: true } ? GraphicsQualityLevel.High : GraphicsQualityLevel.Medium;
+    /// <summary>Suggests an initial preset from adapter capabilities without hard-coding vendor names.</summary>
+    public static GraphicsQualityLevel SuggestPreset(GraphicsDeviceInfo? device)
+    {
+        if (device?.Capabilities is { } capabilities)
+            return GraphicsHardwareTierEvaluator.Evaluate(in capabilities).RecommendedTier;
+        return device is { IsDiscrete: true } ? GraphicsQualityLevel.High : GraphicsQualityLevel.Medium;
+    }
 
     public void Validate()
     {

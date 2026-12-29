@@ -562,7 +562,8 @@ public sealed class GameTestSessionTests
 
     private static string CreateTempRunDirectory()
     {
-        var path = Path.Combine(Path.GetTempPath(), $"smoke-testing-{Guid.NewGuid():N}");
+        // Evidence paths reject symlink ancestors, including the macOS temporary directory alias.
+        var path = Path.Combine(AppContext.BaseDirectory, $"smoke-testing-{Guid.NewGuid():N}");
         Directory.CreateDirectory(path);
         return path;
     }

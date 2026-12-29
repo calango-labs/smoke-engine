@@ -56,6 +56,7 @@
     <EmbeddedResource Include="Shaders\exposure_adapt.comp.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.exposure_adapt.comp.spv" />
     <EmbeddedResource Include="Shaders\msdf_ui.vert.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.msdf_ui.vert.spv" />
     <EmbeddedResource Include="Shaders\msdf_ui.frag.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.msdf_ui.frag.spv" />
+    <EmbeddedResource Include="Shaders\msdf_ui_world.vert.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.msdf_ui_world.vert.spv" />
     <EmbeddedResource Include="Shaders\debug_line.vert.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.debug_line.vert.spv" />
     <EmbeddedResource Include="Shaders\debug_line.frag.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.debug_line.frag.spv" />
   </ItemGroup>
