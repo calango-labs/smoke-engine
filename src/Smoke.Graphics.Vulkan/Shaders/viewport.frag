@@ -50,12 +50,6 @@ layout(std140, set = 0, binding = 5) uniform MaterialUniforms {
     vec4 splatMeters[2];
     // Extended surface shading: x = subsurface strength, y = clearcoat strength, z = clearcoat roughness, w = anisotropy.
     vec4 extendedSurface;
-    // Subsurface profile: rgb = linear subsurface tint, w = hemisphere wrap factor [0..1].
-    vec4 subsurfaceProfile;
-    // Transmission/glass profile: rgb = linear attenuation tint, w = transmission factor [0..1].
-    vec4 transmissionProfile;
-    // Transmission optical parameters: x = IOR [1.0..2.5], y = thickness in metres (>= 0), zw = reserved.
-    vec4 transmissionParams;
     // Game-defined custom material parameters (MeshMaterial.CustomParams0..3).
     vec4 customParams[4];
 } material;
@@ -74,9 +68,6 @@ struct GpuBindlessMaterial {
     vec4 pbrFlags;
     vec4 surfaceFlags;
     vec4 extendedSurface;
-    vec4 subsurfaceProfile;
-    vec4 transmissionProfile;
-    vec4 transmissionParams;
     uvec4 tex0;
     uvec4 tex1;
 };
@@ -308,9 +299,16 @@ void main() {
 #ifndef SMOKE_LEAN_OPAQUE
     vec4 matSurfaceFlags = useBindless ? bMat.surfaceFlags : material.surfaceFlags;
     vec4 matExtendedSurface = useBindless ? bMat.extendedSurface : material.extendedSurface;
-    vec4 matSubsurfaceProfile = useBindless ? bMat.subsurfaceProfile : material.subsurfaceProfile;
-    vec4 matTransmissionProfile = useBindless ? bMat.transmissionProfile : material.transmissionProfile;
-    vec4 matTransmissionParams = useBindless ? bMat.transmissionParams : material.transmissionParams;
+    // Built-in profiles reuse the optional uniform tail. Custom shaders own their own tail.
+    vec4 matSubsurfaceProfile = vec4(1.0, 1.0, 1.0, 0.0);
+    vec4 matTransmissionProfile = vec4(1.0, 1.0, 1.0, 0.0);
+    vec4 matTransmissionParams = vec4(1.5, 0.0, 0.0, 0.0);
+    if (!useBindless && matSurfaceFlags.x >= 2.0) {
+        matSurfaceFlags.x -= 2.0;
+        matSubsurfaceProfile = material.customParams[0];
+        matTransmissionProfile = material.customParams[1];
+        matTransmissionParams = material.customParams[2];
+    }
 #else
     // The upload classifier and frame state guarantee these constants. glslc -O
     // removes the unreachable material paths while retaining the shared lighting code.

@@ -123,7 +123,8 @@ public sealed class ExtendedPbrMaterialProfileTests
         // Every lane in MaterialUniforms and GpuBindlessMaterial is 16 bytes (std140/std430).
         Assert.Equal(0, Unsafe.SizeOf<GpuMaterialParams>() % 16);
         Assert.Equal(0, Unsafe.SizeOf<GpuBindlessMaterial>() % 16);
-        // Non-custom materials fit in exactly 256 bytes (16 vec4s = 4x64B alignment), adding zero UBO stride overhead.
+        Assert.False(UsesProfileTail(MeshMaterial.PreviewDefault));
+        Assert.Equal(208UL, MaterialStride(custom: false, alignment: 16));
         Assert.Equal(256UL, MaterialStride(custom: false, alignment: 64));
 
         var raw = MeshMaterial.PreviewDefault with
@@ -140,6 +141,7 @@ public sealed class ExtendedPbrMaterialProfileTests
             AnisotropyStrength = -2f
         };
 
+        Assert.True(UsesProfileTail(in raw));
         var ubo = PackMaterialParams(in raw);
         var bindless = PackBindlessMaterial(in raw, 10, 11, 12, 13, 14);
 
@@ -149,14 +151,11 @@ public sealed class ExtendedPbrMaterialProfileTests
         var expectedTransmissionParams = new Vector4(TransmissionProfile.MaximumIor, 0f, 0f, 0f);
 
         Assert.Equal(expectedExtended, ubo.ExtendedSurface);
-        Assert.Equal(expectedSubsurface, ubo.SubsurfaceProfile);
-        Assert.Equal(expectedTransmission, ubo.TransmissionProfile);
-        Assert.Equal(expectedTransmissionParams, ubo.TransmissionParams);
+        Assert.Equal(expectedSubsurface, ubo.CustomParams0);
+        Assert.Equal(expectedTransmission, ubo.CustomParams1);
+        Assert.Equal(expectedTransmissionParams, ubo.CustomParams2);
 
         Assert.Equal(expectedExtended, bindless.ExtendedSurface);
-        Assert.Equal(expectedSubsurface, bindless.SubsurfaceProfile);
-        Assert.Equal(expectedTransmission, bindless.TransmissionProfile);
-        Assert.Equal(expectedTransmissionParams, bindless.TransmissionParams);
         Assert.Equal(new TextureIndices(10, 11, 12, 13), bindless.Tex0);
         Assert.Equal(new TextureIndices(14, 0, 0, 0), bindless.Tex1);
     }

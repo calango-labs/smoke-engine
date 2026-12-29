@@ -268,7 +268,7 @@ public sealed unsafe partial class VulkanViewportRenderer
 #endif
         ulong uniformBytes = 0;
         foreach (ref readonly var material in materials)
-            uniformBytes += MaterialStride(material.CustomShader.IsValid, _minUniformBufferOffsetAlignment);
+            uniformBytes += MaterialStride(NeedsUniformTail(in material), _minUniformBufferOffsetAlignment);
         resources.MaterialUniforms.ExcludeFromMeshUsage = true;
         CreateBuffer(uniformBytes, BufferUsageFlags.UniformBufferBit,
             MemoryPropertyFlags.HostVisibleBit | MemoryPropertyFlags.HostCoherentBit, ref resources.MaterialUniforms);
@@ -282,7 +282,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             {
                 ref readonly var mat = ref materials[i];
                 var gpu = PackMaterialParams(in mat);
-                var custom = mat.CustomShader.IsValid;
+                var custom = NeedsUniformTail(in mat);
                 var size = MaterialSize(custom);
                 System.Buffer.MemoryCopy(&gpu, destination, size, size);
                 destination += MaterialStride(custom, _minUniformBufferOffsetAlignment);
@@ -309,7 +309,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         for (var i = 0; i < materials.Length; i++)
         {
             WriteMaterialDescriptor(resources, i, in materials[i], textures, uniformOffset);
-            uniformOffset += MaterialStride(materials[i].CustomShader.IsValid, _minUniformBufferOffsetAlignment);
+            uniformOffset += MaterialStride(NeedsUniformTail(in materials[i]), _minUniformBufferOffsetAlignment);
         }
 
         RegisterBindlessResources(resources, materials, textures);
@@ -340,7 +340,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         for (var i = 0; i < materials.Length; i++)
         {
             ref readonly var mat = ref materials[i];
-            if (mat.TerrainSplat || mat.FoliageColors is not null || mat.UsesTranslucentPass)
+            if (mat.TerrainSplat || mat.FoliageColors is not null || mat.UsesTranslucentPass || UsesProfileTail(in mat))
             {
                 matSlots[i] = -1;
                 continue;
@@ -378,8 +378,16 @@ public sealed unsafe partial class VulkanViewportRenderer
         }
     }
 
+    // The built-in shader and custom shaders never consume the optional tail together.
+    internal static bool UsesProfileTail(in MeshMaterial mat) =>
+        !mat.CustomShader.IsValid && (mat.SubsurfaceStrength > 0f || mat.Transmission > 0f ||
+            MathF.Abs(mat.Ior - TransmissionProfile.DefaultIor) > 1e-4f);
+
+    private static bool NeedsUniformTail(in MeshMaterial mat) => mat.CustomShader.IsValid || UsesProfileTail(in mat);
+
     internal static GpuMaterialParams PackMaterialParams(in MeshMaterial mat)
     {
+        var profile = UsesProfileTail(in mat);
         var gpu = new GpuMaterialParams
         {
             BaseColorFactor = new Vector4(mat.Red, mat.Green, mat.Blue, mat.Alpha),
@@ -392,7 +400,7 @@ public sealed unsafe partial class VulkanViewportRenderer
                 mat.EmissiveTextureIndex.HasValue ? 1f : 0f,
                 (float)mat.ShaderPreset,
                 mat.OcclusionTextureIndex.HasValue ? 1f : 0f),
-            SurfaceFlags = new Vector4(mat.BreaksUpTiling ? 1f : 0f, mat.AlphaMode == MaterialAlphaMode.Blend && mat.SoftVolume ? 1f : 0f,
+            SurfaceFlags = new Vector4((mat.BreaksUpTiling ? 1f : 0f) + (profile ? 2f : 0f), mat.AlphaMode == MaterialAlphaMode.Blend && mat.SoftVolume ? 1f : 0f,
                 mat.TerrainSplat ? 1f : 0f, mat.FoliageCard ? 1f : 0f),
             SplatControl = new Vector4(mat.ControlRect.OriginX, mat.ControlRect.OriginZ, mat.ControlRect.SizeX, mat.ControlRect.SizeZ),
             FoliagePalette2 = new Vector4(0f, 0f, 0f, Math.Clamp(mat.SplatRockLayer, 0, 7)),
@@ -400,12 +408,9 @@ public sealed unsafe partial class VulkanViewportRenderer
             SplatMeters0 = mat.SplatLayerMetersA,
             SplatMeters1 = mat.SplatLayerMetersB,
             ExtendedSurface = PackExtendedSurface(in mat),
-            SubsurfaceProfile = PackSubsurfaceProfile(in mat),
-            TransmissionProfile = PackTransmissionProfile(in mat),
-            TransmissionParams = PackTransmissionParams(in mat),
-            CustomParams0 = mat.CustomParams0,
-            CustomParams1 = mat.CustomParams1,
-            CustomParams2 = mat.CustomParams2,
+            CustomParams0 = profile ? PackSubsurfaceProfile(in mat) : mat.CustomParams0,
+            CustomParams1 = profile ? PackTransmissionProfile(in mat) : mat.CustomParams1,
+            CustomParams2 = profile ? PackTransmissionParams(in mat) : mat.CustomParams2,
             CustomParams3 = mat.CustomParams3
         };
         if (mat is { FoliageCard: true, FoliageColors: { } palette })
@@ -442,9 +447,6 @@ public sealed unsafe partial class VulkanViewportRenderer
                 0f,
                 mat.FoliageCard ? 1f : 0f),
             ExtendedSurface = PackExtendedSurface(in mat),
-            SubsurfaceProfile = PackSubsurfaceProfile(in mat),
-            TransmissionProfile = PackTransmissionProfile(in mat),
-            TransmissionParams = PackTransmissionParams(in mat),
             Tex0 = new(baseSlot, normalSlot, mrSlot, aoSlot),
             Tex1 = new(emissiveSlot, 0, 0, 0)
         };
@@ -758,7 +760,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             _vk!, _device, _baseColorLayout, _samplerCache, _defaultTextures,
             resources.Images, resources.DescriptorPool, in resources.MaterialUniforms,
             resources.MaterialDescriptors, materialIndex, in material, textures, uniformOffset,
-            MaterialSize(material.CustomShader.IsValid));
+            MaterialSize(NeedsUniformTail(in material)));
 
     private static Format ToVulkanFormat(TexturePixelFormat pixelFormat, TextureColorSpace colorSpace) =>
         VulkanTextureValidation.ToVulkanFormat(pixelFormat, colorSpace);
