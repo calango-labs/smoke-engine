@@ -135,14 +135,14 @@ Games and tools can reference `Smoke.Diagnostics` directly. Record CPU regions w
 
 ## GLB world authoring, streaming, and optimization
 
-Multi-region worlds authored in GLB can be inspected, validated, cooked incrementally, diffed semantically by `semanticId`, analyzed, optimized under quality gates, and simulated headlessly from cooked outputs using [Smoke.WorldTool](../tools/Smoke.WorldTool) and [world_author.py](../tools/glb-world/world_author.py) (optional headless Blender 5.3+ generator/editor).
+Multi-region worlds authored in GLB can be generated, edited by `semanticId`, inspected, validated, cooked incrementally, diffed semantically, analyzed, optimized under quality gates, and simulated headlessly from cooked outputs using [Smoke.WorldTool](../tools/Smoke.WorldTool) (pure C#, Native AOT-compatible; also accepts GLB files authored in external tools such as Blender).
 
 ```powershell
-$blender = (Get-Command blender -ErrorAction Stop).Source
-& $blender --background --factory-startup --disable-autoexec --python-exit-code 1 --python tools/glb-world/world_author.py -- generate --out "$run/v1-src" --seed 1337
+dotnet run --project tools/Smoke.WorldTool -c Release -- generate --out "$run/v1-src" --seed 1337
 dotnet run --project tools/Smoke.WorldTool -c Release -- validate "$run/v1-src/world_index.glb" --require-ids
 dotnet run --project tools/Smoke.WorldTool -c Release -- cook "$run/v1-src/world_index.glb" --out "$run/v1-cooked" --require-ids
 dotnet run --project tools/Smoke.WorldTool -c Release -- simulate "$run/v1-cooked/world.smworld.json" --seed 1337 --max-resident 2 --block-gate
+dotnet run --project tools/Smoke.WorldTool -c Release -- edit --input "$run/v1-src/rampway.glb" --output "$run/v2-src/rampway.glb" --ops "$run/ops.json"
 dotnet run --project tools/Smoke.WorldTool -c Release -- optimize "$run/v1-cooked/world.smworld.json" --out "$run/v1-opt" --ratio 0.5 --max-error 0.05 --max-bounds-drift 0.05 --max-loss 0.75
 ```
 

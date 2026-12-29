@@ -29,6 +29,8 @@ public static class Program
             var rest = args[1..];
             return command switch
             {
+                "generate" => RunGenerate(rest),
+                "edit" => RunEdit(rest),
                 "inspect" => RunInspectOrValidate(rest, failOnErrors: false),
                 "validate" => RunInspectOrValidate(rest, failOnErrors: true),
                 "cook" => await RunCookAsync(rest).ConfigureAwait(false),
@@ -59,6 +61,8 @@ public static class Program
             Smoke.WorldTool — GLB world inspection, validation, cooking, diff, optimization, and headless simulation CLI
 
             Commands:
+              generate --out <glb_dir> [--seed <1337>] [--report <gen.json>]
+              edit     --input <in.glb> --output <out.glb> --ops <ops.json> [--report <edit.json>]
               inspect  <glb_or_index> [--require-ids] [--out <report.json>]
               validate <glb_or_index> [--require-ids] [--out <report.json>]
               cook     <glb_or_index> --out <cooked_dir> [--compress-textures] [--require-ids] [--report <summary.json>]
@@ -68,6 +72,29 @@ public static class Program
                        [--max-bounds-drift <0.05>] [--max-loss <0.75>] [--compress-textures] [--report <opt.json>]
               simulate <world.smworld.json> [--seed <1337>] [--max-resident <2>] [--block-gate] [--out <sim.json>]
             """);
+    }
+
+    private static int RunGenerate(string[] args)
+    {
+        var outDir = GetOption(args, "--out") ?? throw new ArgumentException("Missing --out <glb_dir>.");
+        var seed = ParseInt(GetOption(args, "--seed"), 1337);
+        var reportPath = GetOption(args, "--report");
+        var report = GlbWorldEditor.GenerateReferenceWorld(outDir, seed);
+        WriteOutput(report.ToJson(), reportPath);
+        return 0;
+    }
+
+    private static int RunEdit(string[] args)
+    {
+        var input = GetOption(args, "--input") ?? throw new ArgumentException("Missing --input <in.glb>.");
+        var output = GetOption(args, "--output") ?? throw new ArgumentException("Missing --output <out.glb>.");
+        var opsPath = GetOption(args, "--ops") ?? throw new ArgumentException("Missing --ops <ops.json>.");
+        var reportPath = GetOption(args, "--report");
+
+        var spec = GlbEditSpec.Load(opsPath);
+        var report = GlbWorldEditor.EditGlb(input, output, spec);
+        WriteOutput(report.ToJson(), reportPath);
+        return 0;
     }
 
     private static int RunInspectOrValidate(string[] args, bool failOnErrors)

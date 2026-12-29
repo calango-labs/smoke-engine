@@ -40,6 +40,10 @@ public static partial class GlbMeshImporter
     public static ImportedScene LoadScene(ReadOnlyMemory<byte> file, string name = "GLB mesh") =>
         LoadSceneCore(file, name, requestedSceneIndex: null, allowEmptyMeshes: false);
 
+    /// <summary>Imports a GLB scene, optionally allowing scenes with only empty marker nodes (e.g. world index GLBs).</summary>
+    public static ImportedScene LoadScene(ReadOnlyMemory<byte> file, string name, bool allowEmptyMeshes) =>
+        LoadSceneCore(file, name, requestedSceneIndex: null, allowEmptyMeshes);
+
     internal static ImportedScene LoadSceneCore(
         ReadOnlyMemory<byte> file,
         string name,
