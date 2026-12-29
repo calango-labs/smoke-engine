@@ -62,7 +62,6 @@ public sealed class PoseInjectionHub
     private readonly PoseDeadBlender[] _deadBlenders = new PoseDeadBlender[SiteCount];
     private readonly JointTransform[] _actionPose;
     private readonly JointTransform[] _blendPose;
-    private readonly int[] _eventIndices = new int[16];
 
     public PoseInjectionHub(int jointCount)
     {
@@ -199,24 +198,35 @@ public sealed class PoseInjectionHub
 
             var prev = slot.Elapsed;
             var wasExiting = slot.Exiting;
-            var wrapped = false;
+            var wrapCount = 0.0;
             slot.PreviousElapsed = prev;
             if (!wasExiting)
             {
                 slot.ActiveElapsed += deltaSeconds;
-                var next = prev + deltaSeconds;
                 if (slot.Spec.Loops)
                 {
-                    if (next >= duration)
+                    if (deltaSeconds > 0f)
                     {
-                        next %= duration;
-                        wrapped = true;
+                        var total = (double)prev + deltaSeconds;
+                        double dDuration = duration;
+                        if (total >= dDuration)
+                        {
+                            var remDouble = total % dDuration;
+                            wrapCount = Math.Round((total - remDouble) / dDuration);
+                            var rem = (float)remDouble;
+                            slot.Elapsed = rem >= duration ? MathF.BitDecrement(duration) : rem;
+                        }
+                        else
+                        {
+                            var next = (float)total;
+                            slot.Elapsed = next >= duration ? MathF.BitDecrement(duration) : next;
+                        }
                     }
-                    slot.Elapsed = next;
                 }
                 else
                 {
-                    slot.Elapsed = MathF.Min(next, duration);
+                    var total = (double)prev + deltaSeconds;
+                    slot.Elapsed = total >= duration ? duration : (float)total;
                     if (slot.Elapsed >= duration && slot.Spec.BlendOutSeconds > 1e-4f)
                     {
                         slot.Exiting = true;
@@ -237,16 +247,16 @@ public sealed class PoseInjectionHub
             }
 
             // Collect events exactly once per crossed time marker while not already exiting.
-            if (!wasExiting && slot.Spec.Events is { } eventTrack && eventCount < triggeredEvents.Length)
+            if (!wasExiting && deltaSeconds > 0f && slot.Spec.Events is { } eventTrack && eventCount < triggeredEvents.Length)
             {
-                var remainingCap = Math.Min(_eventIndices.Length, triggeredEvents.Length - eventCount);
-                var count = eventTrack.CollectTriggered(prev, slot.Elapsed, duration, wrapped, _eventIndices.AsSpan(0, remainingCap));
-                var events = eventTrack.Events;
-                for (var e = 0; e < count; e++)
-                {
-                    var ev = events[_eventIndices[e]];
-                    triggeredEvents[eventCount++] = new PoseActionEvent(slot.Spec.Site, slot.Spec.Name, ev.Name, ev.Time);
-                }
+                eventCount += eventTrack.EmitTriggered(
+                    prev,
+                    slot.Elapsed,
+                    duration,
+                    wrapCount,
+                    slot.Spec.Site,
+                    slot.Spec.Name,
+                    triggeredEvents.Slice(eventCount));
             }
 
             // Compute optional Motion Warp delta for the active phase window (including final step reaching duration).
