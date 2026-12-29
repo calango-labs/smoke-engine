@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsAotCompatible>true</IsAotCompatible>
+    <RootNamespace>Smoke.Testing</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Smoke.Core/Smoke.Core.csproj" />
+    <ProjectReference Include="../Smoke.Extensions/Smoke.Extensions.csproj" />
+    <ProjectReference Include="../Smoke.Platform/Smoke.Platform.csproj" />
+    <ProjectReference Include="../Smoke.GameFramework/Smoke.GameFramework.csproj" />
+    <ProjectReference Include="../Smoke.GameFramework.Runtime/Smoke.GameFramework.Runtime.csproj" />
+  </ItemGroup>
+</Project>

@@ -9,5 +9,6 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Smoke.Platform.Tests" />
+    <InternalsVisibleTo Include="Smoke.Testing" />
   </ItemGroup>
 </Project>

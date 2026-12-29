@@ -30,6 +30,8 @@ public sealed class FixedStepClock
     }
 
     public double StepSeconds => _stepSeconds;
+    public int MaxCatchUpSteps => _maxCatchUpSteps;
+    public double AccumulatedSeconds => _accumulatedSeconds;
 
     /// <summary>Fractional remainder in [0, 1) between the last completed fixed step and the next.</summary>
     public double Alpha => _accumulatedSeconds / _stepSeconds;

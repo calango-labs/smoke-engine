@@ -16,5 +16,6 @@
     <ProjectReference Include="../../../src/Smoke.GameFramework.Runtime/Smoke.GameFramework.Runtime.csproj" />
     <ProjectReference Include="../../../src/Smoke.Runtime/Smoke.Runtime.csproj" />
     <ProjectReference Include="../../../tools/Smoke.ShaderTool/Smoke.ShaderTool.csproj" />
+    <ProjectReference Include="../../../src/Smoke.Testing/Smoke.Testing.csproj" />
   </ItemGroup>
 </Project>

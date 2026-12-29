@@ -1,3 +1,4 @@
+using Smoke.Core;
 using Smoke.Extensions;
 using Smoke.Graphics.Abstractions;
 using Smoke.Hosting;
@@ -20,14 +21,17 @@ public class GameWindow : IRuntimeApplication<IViewportRenderer>, IDisposable, I
 
     public virtual bool MeasureFrameAllocations => false;
     public ApplicationWindow Window { get; }
+    internal GameHost Host => _host;
+    internal Game Game => _game;
+    internal Vector3 CurrentDirection => _direction;
 
     /// <summary>Calls Load synchronously. For LoadAsync and UnloadAsync, use CreateAsync and await using.</summary>
     public GameWindow(Game game, GameOptions? options = null)
-        : this(game, options is null ? GameOptions.CreateDefault() : options.ValidateAndFreeze(), initialize: true)
+        : this(game, options is null ? GameOptions.CreateDefault() : options.ValidateAndFreeze(), initialize: true, configureHost: null)
     {
     }
 
-    private GameWindow(Game game, GameConfiguration configuration, bool initialize)
+    private GameWindow(Game game, GameConfiguration configuration, bool initialize, Action<GameHostBuilder>? configureHost)
     {
         ArgumentNullException.ThrowIfNull(game);
         _game = game;
@@ -36,20 +40,29 @@ public class GameWindow : IRuntimeApplication<IViewportRenderer>, IDisposable, I
         game.AttachWindow(Window);
         game.AttachGraphics(configuration.Graphics);
         using var builder = new GameHostBuilder();
-        _host = builder.AddSubsystem(game).Build();
+        builder.AddSubsystem(game);
+        configureHost?.Invoke(builder);
+        _host = builder.Build();
         if (initialize)
             _host.Initialize();
     }
 
-    public static async ValueTask<GameWindow> CreateAsync(
+    public static ValueTask<GameWindow> CreateAsync(
         Game game,
         GameOptions? options = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        CreateAsync(game, options, configureHost: null, cancellationToken);
+
+    internal static async ValueTask<GameWindow> CreateAsync(
+        Game game,
+        GameOptions? options,
+        Action<GameHostBuilder>? configureHost,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(game);
         cancellationToken.ThrowIfCancellationRequested();
         var configuration = options is null ? GameOptions.CreateDefault() : options.ValidateAndFreeze();
-        var window = new GameWindow(game, configuration, initialize: false);
+        var window = new GameWindow(game, configuration, initialize: false, configureHost);
         try
         {
             await window._host.InitializeAsync(cancellationToken);
@@ -63,7 +76,7 @@ public class GameWindow : IRuntimeApplication<IViewportRenderer>, IDisposable, I
     }
 
     internal static GameWindow CreateUnloaded(Game game, GameConfiguration configuration) =>
-        new(game, configuration, initialize: false);
+        new(game, configuration, initialize: false, configureHost: null);
 
     internal RuntimeOptions CreateRuntimeOptions() => new()
     {
@@ -88,7 +101,10 @@ public class GameWindow : IRuntimeApplication<IViewportRenderer>, IDisposable, I
         _last = Stopwatch.GetTimestamp();
     }
 
-    public bool ProcessInput(IViewportRenderer renderer, in InputEvent input)
+    public bool ProcessInput(IViewportRenderer renderer, in InputEvent input) =>
+        ProcessInput(in input);
+
+    internal bool ProcessInput(in InputEvent input)
     {
         if (_game.HandleInput(in input)) return !Window.IsCloseRequested;
         if (input.Kind != InputEventKind.Key || !input.IsDown || input.IsRepeat) return true;
@@ -111,12 +127,20 @@ public class GameWindow : IRuntimeApplication<IViewportRenderer>, IDisposable, I
         _direction = new(keyboard.Axis(KeyCode.D, KeyCode.A), keyboard.Axis(KeyCode.E, KeyCode.Q),
             keyboard.Axis(KeyCode.S, KeyCode.W));
 
-    public void Step(double elapsedSeconds, Vector3 movement)
+    public void Step(double elapsedSeconds, Vector3 movement) =>
+        StepFrame(elapsedSeconds, movement);
+
+    internal SimulationFrameStep StepFrame(double elapsedSeconds, Vector3 movement, bool? pauseOverride = null)
     {
         ArgumentOutOfRangeException.ThrowIfNotFinite(movement);
+        if (pauseOverride == true)
+            return _host.StepFrame(elapsedSeconds, true);
         _game.Move(movement);
-        _host.StepFrame(elapsedSeconds);
+        return _host.StepFrame(elapsedSeconds, pauseOverride);
     }
+
+    internal SimulationFrameStep StepFrame(double elapsedSeconds, bool? pauseOverride = null) =>
+        StepFrame(elapsedSeconds, _direction, pauseOverride);
 
     public virtual void Update(IViewportRenderer renderer, bool drawable)
     {
@@ -125,10 +149,10 @@ public class GameWindow : IRuntimeApplication<IViewportRenderer>, IDisposable, I
         _last = now;
         if (!drawable)
         {
-            _host.StepFrame(elapsed, true);
+            StepFrame(elapsed, pauseOverride: true);
             return;
         }
-        Step(elapsed, _direction);
+        StepFrame(elapsed);
         _game.Present(renderer);
     }
 

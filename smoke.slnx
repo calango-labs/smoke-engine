@@ -18,6 +18,7 @@
     <Project Path="src/Smoke.Platform.Sdl/Smoke.Platform.Sdl.csproj" />
     <Project Path="src/Smoke.Platform.Windows/Smoke.Platform.Windows.csproj" />
     <Project Path="src/Smoke.Runtime/Smoke.Runtime.csproj" />
+    <Project Path="src/Smoke.Testing/Smoke.Testing.csproj" />
   </Folder>
   <Folder Name="/Samples/">
     <Project Path="samples/BeaconRun/BeaconRun.csproj" />

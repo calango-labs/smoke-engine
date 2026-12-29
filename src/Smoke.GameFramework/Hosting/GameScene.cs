@@ -141,6 +141,8 @@ public sealed class GameScene
         return tint;
     }
 
+    public bool IsSealed => _queued is not null;
+
     private void EnsureLoading()
     {
         if (_queued is not null)
