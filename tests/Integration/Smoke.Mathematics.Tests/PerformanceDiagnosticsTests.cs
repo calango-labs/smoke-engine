@@ -257,31 +257,31 @@ public sealed class PerformanceDiagnosticsTests
     }
 
     [Fact]
-    public void ExternalSmokeBenchmarksFixtureImportsCleanlyAndCompares()
+    public void ReportRoundTripPreservesMissingMemoryMetrics()
     {
-        const string baseLine =
-            """ENGINE_RESULT:{"engine":"smoke","mode":"aot","scenario":"physics_box_rain","startupMs":14.2,"frames":300,"avgMs":1.20,"p50Ms":1.15,"p95Ms":1.45,"p99Ms":1.70,"fps":833.3,"peakMemoryMb":42.5,"gcAllocatedMb":2.5,"gen0":0,"gen1":0,"gen2":0}""";
-        const string candLine =
-            """ENGINE_RESULT:{"engine":"smoke","mode":"aot","scenario":"physics_box_rain","startupMs":14.0,"frames":300,"avgMs":1.55,"p50Ms":1.50,"p95Ms":1.90,"p99Ms":2.10,"fps":645.2,"peakMemoryMb":43.0,"gcAllocatedMb":2.5,"gen0":0,"gen1":0,"gen2":0}""";
-
-        var baseline = PerformanceReportSerializer.FromExternalSmokeBenchmarkJson(baseLine, seed: 1337, gitCommit: "base123");
-        var candidate = PerformanceReportSerializer.FromExternalSmokeBenchmarkJson(candLine, seed: 1337, gitCommit: "cand456");
-
-        Assert.Equal("physics_box_rain", baseline.ScenarioId);
-        var memory = Assert.Single(baseline.Runs).Memory;
-        Assert.Equal(2621440L, memory.ProcessGcAllocatedBytes);
-        Assert.Null(memory.ManagedHeapBytes);
-        Assert.Null(memory.ThreadAllocatedBytes);
-        Assert.Null(memory.ProcessWorkingSetBytes);
-        Assert.Null(baseline.Aggregate.ManagedHeapBytesMedian);
-        Assert.Null(baseline.Aggregate.ThreadAllocatedBytesMax);
-        Assert.Null(baseline.Aggregate.GpuTotalMeanMs.Value);
-        Assert.NotNull(baseline.Aggregate.GpuTotalMeanMs.UnavailableReason);
-
-        var cmp = PerformanceComparator.Compare(baseline, candidate);
-        Assert.Equal(PerformanceDecisionStatus.Regression, cmp.Status);
-        Assert.Contains(cmp.Violations, static v => v.Code == "PERF_CPU_MEAN_REGRESSION");
-        Assert.Contains(cmp.Violations, static v => v.Code == "PERF_CPU_P95_REGRESSION");
+        var report = CreateSyntheticReport("baseline", 1, 2, 0, null);
+        var run = report.Runs.Single();
+        var memory = run.Memory with
+        {
+            ThreadAllocatedBytes = null,
+            ThreadAllocatedBytesPerFrame = null,
+            AllocationScope = "not-measured",
+            ManagedHeapBytes = null,
+            ProcessWorkingSetBytes = null
+        };
+        var updated = run with { Memory = memory };
+        var unmeasured = report with
+        {
+            Config = report.Config with { FrameAllocationsMeasured = false },
+            Runs = [updated],
+            Aggregate = PerformanceReportSerializer.AggregateRuns([updated], report.Budgets)
+        };
+        var restored = PerformanceReportSerializer.Deserialize(PerformanceReportSerializer.Serialize(unmeasured));
+        Assert.Equal(memory, Assert.Single(restored.Runs).Memory);
+        Assert.Null(restored.Aggregate.ManagedHeapBytesMedian);
+        Assert.Null(restored.Aggregate.ProcessWorkingSetBytesMedian);
+        Assert.Null(restored.Aggregate.ThreadAllocatedBytesMax);
+        Assert.Equal(PerformanceDecisionStatus.Passed, PerformanceComparator.Compare(unmeasured, restored).Status);
     }
 
     [Fact]

@@ -119,8 +119,7 @@ public sealed record MemoryMeasurementSummary(
     int GcGen2Collections,
     long? ManagedHeapBytes,
     long? ProcessWorkingSetBytes,
-    long PeakWorkingSetBytes,
-    long? ProcessGcAllocatedBytes = null);
+    long PeakWorkingSetBytes);
 
 /// <summary>Metrics captured during a single repetition of a benchmark scenario.</summary>
 public sealed record PerformanceRunMeasurement(
@@ -201,28 +200,7 @@ public sealed record PerformanceReport(
     public const int CurrentSchemaVersion = 1;
 }
 
-/// <summary>
-/// Compatibility adapter for importing external <c>smoke-benchmarks</c> JSON result objects
-/// without adding any dependency on the external repository.
-/// </summary>
-public sealed record ExternalSmokeBenchmarkResult(
-    string Engine,
-    string Mode,
-    string Scenario,
-    double StartupMs,
-    int Frames,
-    double AvgMs,
-    double P50Ms,
-    double P95Ms,
-    double P99Ms,
-    double Fps,
-    double PeakMemoryMb,
-    double GcAllocatedMb,
-    int Gen0,
-    int Gen1,
-    int Gen2);
-
-/// <summary>Helpers for aggregating runs, sanitizing paths, and serializing/importing performance reports.</summary>
+/// <summary>Helpers for aggregating runs, sanitizing paths, and serializing performance reports.</summary>
 public static class PerformanceReportSerializer
 {
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
@@ -257,133 +235,6 @@ public static class PerformanceReportSerializer
         return Deserialize(json);
     }
 
-    /// <summary>
-    /// Imports a <c>smoke-benchmarks</c> JSON result into a <see cref="PerformanceReport"/>
-    /// with explicit methodology and unavailable markers for unobserved metrics.
-    /// </summary>
-    public static PerformanceReport FromExternalSmokeBenchmarkJson(
-        string json,
-        int seed = 1337,
-        string gitCommit = "external-import",
-        PerformanceBudgetPolicy? budgets = null)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(json);
-        var trimmed = json.Trim();
-        if (trimmed.StartsWith("ENGINE_RESULT:", StringComparison.Ordinal))
-            trimmed = trimmed["ENGINE_RESULT:".Length..];
-
-        var external = JsonSerializer.Deserialize(trimmed, PerformanceJsonContext.Default.ExternalSmokeBenchmarkResult)
-            ?? throw new InvalidDataException("Failed to deserialize external smoke-benchmarks result.");
-
-        if (string.IsNullOrWhiteSpace(external.Scenario))
-            throw new InvalidDataException("External benchmark result is missing scenario id.");
-        if (external.Frames <= 0)
-            throw new InvalidDataException("External benchmark result must have positive frame count.");
-
-        ValidateFiniteNonNegative(external.AvgMs, nameof(external.AvgMs));
-        ValidateFiniteNonNegative(external.P50Ms, nameof(external.P50Ms));
-        ValidateFiniteNonNegative(external.P95Ms, nameof(external.P95Ms));
-        ValidateFiniteNonNegative(external.P99Ms, nameof(external.P99Ms));
-        ValidateFiniteNonNegative(external.StartupMs, nameof(external.StartupMs));
-        ValidateFiniteNonNegative(external.PeakMemoryMb, nameof(external.PeakMemoryMb));
-        ValidateFiniteNonNegative(external.GcAllocatedMb, nameof(external.GcAllocatedMb));
-
-        var allocBytes = checked((long)Math.Round(external.GcAllocatedMb * 1024.0 * 1024.0));
-        var peakBytes = checked((long)Math.Round(external.PeakMemoryMb * 1024.0 * 1024.0));
-        var dist = new SampleDistributionSummary(
-            Count: external.Frames,
-            Mean: external.AvgMs,
-            Min: Math.Min(external.P50Ms, external.AvgMs),
-            P50: external.P50Ms,
-            P95: external.P95Ms,
-            P99: external.P99Ms,
-            Max: Math.Max(external.P99Ms, external.AvgMs),
-            StandardDeviation: 0.0,
-            PercentilesLowConfidence: external.Frames < FrameSampleStatistics.LowConfidenceSampleThreshold);
-
-        var run = new PerformanceRunMeasurement(
-            RunIndex: 1,
-            Startup: new StartupPhaseMetrics(
-                StartClassification: "external-process-startup",
-                ProcessReused: false,
-                InitMs: external.StartupMs,
-                LoadMs: null,
-                WarmupMs: null,
-                PipelineCacheMode: "not-reported",
-                PipelineCreationMs: null),
-            WallFrameTimeMs: dist,
-            Regions: [],
-            SimulationSteps: external.Frames,
-            DiscardedTimeMs: 0.0,
-            Memory: new MemoryMeasurementSummary(
-                ThreadAllocatedBytes: null,
-                ThreadAllocatedBytesPerFrame: null,
-                AllocationScope: "process-total-gc-allocated",
-                GcGen0Collections: external.Gen0,
-                GcGen1Collections: external.Gen1,
-                GcGen2Collections: external.Gen2,
-                ManagedHeapBytes: null,
-                ProcessWorkingSetBytes: null,
-                PeakWorkingSetBytes: peakBytes,
-                ProcessGcAllocatedBytes: allocBytes),
-            GpuTiming: null,
-            RenderCounters: null,
-            GpuMemory: null,
-            Invariants: new WorkloadInvariantSummary(
-                Verified: true,
-                ExpectedSteps: external.Frames,
-                ActualSteps: external.Frames,
-                ObjectCount: 0,
-                StateChecksum: null));
-
-        var policy = budgets ?? new PerformanceBudgetPolicy();
-        var aggregate = AggregateRuns([run], policy);
-        return new PerformanceReport(
-            SchemaVersion: PerformanceReport.CurrentSchemaVersion,
-            ScenarioId: external.Scenario,
-            Seed: seed,
-            Methodology: "external-smoke-benchmarks-import",
-            TimestampUtc: DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
-            ScenarioParameters: new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["engine"] = external.Engine,
-                ["mode"] = external.Mode,
-                ["frames"] = external.Frames.ToString(CultureInfo.InvariantCulture)
-            },
-            Environment: new PerformanceEnvironmentMetadata(
-                GitCommit: gitCommit,
-                BuildConfiguration: "Release",
-                RuntimeDescription: "external-import",
-                SdkVersion: "external-import",
-                OsDescription: "external-import",
-                ProcessArchitecture: "external-import",
-                CpuDescription: "external-import",
-                LogicalCpuCount: 0,
-                GraphicsBackend: "not-reported",
-                GraphicsDevice: "not-reported",
-                GraphicsDriverVersion: "not-reported",
-                Resolution: "not-reported",
-                QualityPreset: "not-reported",
-                VSyncEnabled: null,
-                RenderScale: null,
-                FixedFrequencyHz: null,
-                WorkerCount: null,
-                VulkanValidationEnabled: null,
-                ActiveInstrumentation: ["external-import"]),
-            Config: new PerformanceMeasurementConfig(
-                WarmupFrames: 0,
-                MeasuredFrames: external.Frames,
-                Runs: 1,
-                FixedDeltaSeconds: null,
-                GpuRequired: false,
-                GpuTimingEnabled: false,
-                FrameAllocationsMeasured: false,
-                RegionTimingEnabled: false),
-            Runs: [run],
-            Aggregate: aggregate,
-            Budgets: policy);
-    }
-
     internal static PerformanceReport Recompute(PerformanceReport report)
     {
         var config = report.Config;
@@ -410,7 +261,7 @@ public static class PerformanceReportSerializer
                 memory.ThreadAllocatedBytesPerFrame.HasValue != config.FrameAllocationsMeasured ||
                 memory.ThreadAllocatedBytes < 0 || memory.ManagedHeapBytes < 0 ||
                 memory.ProcessWorkingSetBytes < 0 || memory.PeakWorkingSetBytes < 0 ||
-                memory.ProcessGcAllocatedBytes < 0 || memory.GcGen0Collections < 0 ||
+                memory.GcGen0Collections < 0 ||
                 memory.GcGen1Collections < 0 || memory.GcGen2Collections < 0)
                 throw new InvalidDataException($"Invalid memory measurements in run {i + 1}.");
             if (memory.ThreadAllocatedBytesPerFrame is double bytes)
@@ -694,5 +545,4 @@ public static class PerformanceReportSerializer
     DefaultIgnoreCondition = JsonIgnoreCondition.Never)]
 [JsonSerializable(typeof(PerformanceReport))]
 [JsonSerializable(typeof(PerformanceComparisonReport))]
-[JsonSerializable(typeof(ExternalSmokeBenchmarkResult))]
 public sealed partial class PerformanceJsonContext : JsonSerializerContext;

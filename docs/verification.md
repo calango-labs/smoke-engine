@@ -129,7 +129,8 @@ The patrol summary orders CPU regions by median of per-run means. Compare the sa
 
 ### External consumers
 
-Games and external tools can reference `Smoke.Diagnostics` (without any test assembly references) to record opt-in regions (`PerformanceRegionRecorder`), correlate GPU timestamps (`GpuTimingCorrelator`), serialize a `PerformanceReport`, or import a `smoke-benchmarks` `BenchmarkResult` via `PerformanceReportSerializer.FromExternalSmokeBenchmarkJson` and evaluate regressions with `PerformanceComparator.Compare`. Imported GC allocation is process-wide. Thread allocation, retained heap and current working set remain unavailable. Match external hardware and build settings before importing, since the external format omits them.
+Games and tools can reference `Smoke.Diagnostics` directly. Record CPU regions with PerformanceRegionRecorder, correlate GPU timestamps with GpuTimingCorrelator, and use PerformanceReportSerializer and PerformanceComparator for native reports. Consumers own any conversion to or from other formats.
+
 
 ## Windows x64 Native AOT
 
