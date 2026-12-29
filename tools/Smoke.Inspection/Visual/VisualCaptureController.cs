@@ -1,7 +1,7 @@
-using Smoke.Graphics.Abstractions;
+﻿using Smoke.Graphics.Abstractions;
 using System.Diagnostics;
 
-namespace Smoke.Platform.Tests.VisualTesting;
+namespace Smoke.Inspection.Visual;
 
 /// <summary>Configuration for one opt-in frame capture executed via <see cref="IFrameCapture"/>.</summary>
 public sealed record VisualCaptureRequest(

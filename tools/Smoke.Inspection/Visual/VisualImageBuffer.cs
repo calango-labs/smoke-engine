@@ -1,8 +1,8 @@
-using Smoke.Assets;
+﻿using Smoke.Assets;
 using Smoke.Graphics.Abstractions;
 using System.Buffers.Binary;
 
-namespace Smoke.Platform.Tests.VisualTesting;
+namespace Smoke.Inspection.Visual;
 
 /// <summary>Row ordering of pixels stored in a <see cref="VisualImageBuffer"/>.</summary>
 public enum VisualImageOrientation : byte

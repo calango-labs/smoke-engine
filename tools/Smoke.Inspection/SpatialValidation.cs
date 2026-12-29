@@ -7,7 +7,7 @@ using System.Text.Json;
 namespace Smoke.Inspection;
 
 /// <summary>Opt-in checks on one immutable checkpoint. Distances are in metres.</summary>
-public sealed class SpatialValidation
+public sealed partial class SpatialValidation
 {
     private readonly SceneInspectionSnapshot _snapshot;
     private readonly List<InspectionIssue> _issues = [];
@@ -17,6 +17,11 @@ public sealed class SpatialValidation
     private int _inconclusive;
     private int _skipped;
     private int _optionalMissing;
+    private int _candidatesEvaluated;
+    private int _pairsEvaluated;
+
+    public int CandidatesEvaluated => _candidatesEvaluated;
+    public int PairsEvaluated => _pairsEvaluated;
 
     public SpatialValidation(SceneInspectionSnapshot snapshot, bool warningsAsErrors = false)
     {
@@ -142,32 +147,42 @@ public sealed class SpatialValidation
     }
 
     public void Route(string id, NavMeshQuery? query, Vector3 start, Vector3 goal, float tolerance,
-        bool required = true, NavMeshFilterConfig? filter = null)
+        bool required = true, NavMeshFilterConfig? filter = null) =>
+        Route(id, query, start, goal, tolerance, maxWaypoints: 256, required, filter);
+
+    public void Route(string id, NavMeshQuery? query, Vector3 start, Vector3 goal, float tolerance,
+        int maxWaypoints, bool required = true, NavMeshFilterConfig? filter = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
         NonNegative(tolerance);
         ArgumentOutOfRangeException.ThrowIfZero(tolerance);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxWaypoints);
         NonNegative(start.Length());
         NonNegative(goal.Length());
         Count("route");
         if (query is null) { Missing(id, "Navigation query unavailable.", required); return; }
         var extents = new Vector3(tolerance);
         var reason = "";
+        var waypointCount = 0;
         if (!query.TryFindNearestPoint(start, extents, out var from, filter) || Vector3.Distance(start, from) > tolerance)
             reason = "start_projection";
         else if (!query.TryFindNearestPoint(goal, extents, out var to, filter) || Vector3.Distance(goal, to) > tolerance)
             reason = "goal_projection";
         else
         {
-            Span<Vector3> path = stackalloc Vector3[256];
-            int count = query.FindPath(from, to, path, extents, out var partial, filter);
-            if (count == 0) reason = "no_path";
+            var path = maxWaypoints <= 256 ? stackalloc Vector3[maxWaypoints] : new Vector3[maxWaypoints];
+            waypointCount = query.FindPath(from, to, path, extents, out var partial, filter);
+            if (waypointCount == 0) reason = "no_path";
+            else if (waypointCount >= maxWaypoints && Vector3.Distance(path[waypointCount - 1], to) > tolerance) reason = "truncated";
             else if (partial) reason = "partial";
-            else if (Vector3.Distance(path[count - 1], to) > tolerance) reason = "incomplete";
+            else if (Vector3.Distance(path[waypointCount - 1], to) > tolerance) reason = "incomplete";
             else return;
         }
         _issues.Add(new("SPATIAL_UNREACHABLE", InspectionIssueSeverity.Error, $"Navigation failed ({reason}).", id,
-            [Text("reason", reason), Number("tolerance", tolerance), new("start", InspectionDetailValue.FromVector3(start)),
+            [Text("reason", reason), Number("tolerance", tolerance),
+             new("waypointCount", InspectionDetailValue.FromInt64(waypointCount)),
+             new("maxWaypoints", InspectionDetailValue.FromInt64(maxWaypoints)),
+             new("start", InspectionDetailValue.FromVector3(start)),
              new("goal", InspectionDetailValue.FromVector3(goal))]));
     }
 
@@ -193,6 +208,11 @@ public sealed class SpatialValidation
         writer.WriteString("units", "m");
         writer.WriteNumber("skipped", _skipped);
         writer.WriteNumber("inconclusive", _inconclusive);
+        if (_candidatesEvaluated > 0 || _pairsEvaluated > 0)
+        {
+            writer.WriteNumber("candidatesEvaluated", _candidatesEvaluated);
+            writer.WriteNumber("pairsEvaluated", _pairsEvaluated);
+        }
         writer.WriteStartObject("checks");
         foreach (var pair in _checks) writer.WriteNumber(pair.Key, pair.Value);
         writer.WriteEndObject();

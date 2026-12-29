@@ -452,12 +452,19 @@ public sealed class GameTestSessionTests
         var runDirectory = CreateTempRunDirectory();
         try
         {
-            // 1. Wait timeout reports condition, last value, delta, indices, and limit.
+            var parameters = new Dictionary<string, string> { ["route"] = "north" };
             await using (var waitSession = await GameTestSession<VisualBeaconFlightScene>.CreateAsync(
                 () => new VisualBeaconFlightScene(),
-                new GameTestSessionOptions { RecordCommandHistory = true, MaxCommandHistoryEntries = 3 },
+                new GameTestSessionOptions
+                {
+                    RecordCommandHistory = true,
+                    MaxCommandHistoryEntries = 3,
+                    Seed = 42,
+                    Parameters = parameters
+                },
                 ct))
             {
+                parameters["route"] = "south";
                 waitSession.SetMovement(new Vector3(0f, 0f, -1f));
                 var timeout = Assert.Throws<SimulationExpectationException>(() =>
                     waitSession.RunUntil(
@@ -480,6 +487,8 @@ public sealed class GameTestSessionTests
                 var timeoutReportPath = await waitSession.ExportReportAsync(runDirectory, "beacon-flight", "timeout-check", ct);
                 using var timeoutJson = JsonDocument.Parse(await File.ReadAllTextAsync(timeoutReportPath, ct));
                 Assert.Equal("failed", timeoutJson.RootElement.GetProperty("status").GetString());
+                Assert.Equal(42, timeoutJson.RootElement.GetProperty("seed").GetInt32());
+                Assert.Equal("north", timeoutJson.RootElement.GetProperty("parameters").GetProperty("route").GetString());
                 Assert.Equal("wait_condition_timeout", timeoutJson.RootElement.GetProperty("firstDivergence").GetProperty("code").GetString());
             }
 

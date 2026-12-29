@@ -93,6 +93,8 @@ public static class SceneInspectionJsonWriter
         WriteCounts(writer, snapshot.Counts);
         WriteCamera(writer, snapshot.Camera);
         WriteEntities(writer, snapshot.Entities);
+        if (snapshot.Subsystems is { HasAny: true } subsystems)
+            subsystems.WriteJson(writer);
 
         writer.WriteEndObject();
     }

@@ -167,6 +167,12 @@ public sealed record SimulationReport(
     public const int CurrentSchemaVersion = 1;
     public const string SimulationKind = "simulation";
 
+    /// <summary>Optional deterministic seed used to reproduce the scenario.</summary>
+    public int? Seed { get; init; }
+
+    /// <summary>Optional scenario parameters used to reproduce the run.</summary>
+    public IReadOnlyDictionary<string, string>? Parameters { get; init; }
+
     public static SimulationReport FromLoadFailure(
         string scenario,
         string checkpoint,
@@ -230,6 +236,23 @@ public sealed record SimulationReport(
 
         writer.WriteString("status", FormatStatus(Status));
         writer.WriteString("phase", Phase);
+
+        if (Seed is { } seed)
+            writer.WriteNumber("seed", seed);
+
+        if (Parameters is { Count: > 0 } parameters)
+        {
+            writer.WritePropertyName("parameters");
+            writer.WriteStartObject();
+            var paramKeys = new string[parameters.Count];
+            var pIdx = 0;
+            foreach (var key in parameters.Keys)
+                paramKeys[pIdx++] = key;
+            Array.Sort(paramKeys, StringComparer.Ordinal);
+            for (var i = 0; i < paramKeys.Length; i++)
+                writer.WriteString(paramKeys[i], parameters[paramKeys[i]]);
+            writer.WriteEndObject();
+        }
 
         if (Timing is { } timing)
         {

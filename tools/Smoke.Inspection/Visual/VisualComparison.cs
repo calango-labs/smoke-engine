@@ -1,6 +1,6 @@
-using Smoke.Graphics.Abstractions;
+﻿using Smoke.Graphics.Abstractions;
 
-namespace Smoke.Platform.Tests.VisualTesting;
+namespace Smoke.Inspection.Visual;
 
 /// <summary>Defines whether the alpha channel contributes to per-pixel max absolute channel error.</summary>
 public enum VisualAlphaComparisonMode : byte

@@ -40,6 +40,12 @@ public sealed class GameTestSessionOptions
     /// <summary>Optional observer invoked if saving failure evidence fails.</summary>
     public Action<Exception>? OnEvidenceExportError { get; set; }
 
+    /// <summary>Optional deterministic seed recorded in <c>simulation.json</c> for reproducible re-runs.</summary>
+    public int? Seed { get; set; }
+
+    /// <summary>Optional key/value scenario parameters recorded in <c>simulation.json</c> for reproducible re-runs.</summary>
+    public IReadOnlyDictionary<string, string>? Parameters { get; set; }
+
     internal FrozenTestSessionOptions ValidateAndFreeze()
     {
         if (FixedStepSeconds is { } fixedStep)
@@ -55,6 +61,17 @@ public sealed class GameTestSessionOptions
         if (DefaultCheckpoint is not null)
             SimulationArtifactPath.ValidateSegment(DefaultCheckpoint, nameof(DefaultCheckpoint));
 
+        Dictionary<string, string>? frozenParameters = null;
+        if (Parameters is { Count: > 0 })
+        {
+            frozenParameters = new Dictionary<string, string>(Parameters.Count, StringComparer.Ordinal);
+            foreach (var pair in Parameters)
+            {
+                ArgumentException.ThrowIfNullOrWhiteSpace(pair.Key, nameof(Parameters));
+                frozenParameters[pair.Key] = pair.Value ?? string.Empty;
+            }
+        }
+
         return new FrozenTestSessionOptions(
             GameOptions,
             FixedStepSeconds,
@@ -65,7 +82,9 @@ public sealed class GameTestSessionOptions
             Scenario,
             DefaultCheckpoint,
             EvidenceRunDirectory,
-            OnEvidenceExportError);
+            OnEvidenceExportError,
+            Seed,
+            frozenParameters);
     }
 }
 
@@ -79,4 +98,6 @@ internal readonly record struct FrozenTestSessionOptions(
     string? Scenario,
     string? DefaultCheckpoint,
     string? EvidenceRunDirectory,
-    Action<Exception>? OnEvidenceExportError);
+    Action<Exception>? OnEvidenceExportError,
+    int? Seed,
+    IReadOnlyDictionary<string, string>? Parameters);

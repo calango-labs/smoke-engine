@@ -33,6 +33,7 @@ public sealed partial class PhysicsWorld
         {
             World = this,
             LayerMask = layerMask,
+            IgnoreTriggers = true,
             HasIgnoredBody = hasIgnoredBody,
             IgnoredBodyHandle = ignoredHandle
         };
@@ -56,6 +57,7 @@ public sealed partial class PhysicsWorld
         {
             World = this,
             LayerMask = CollisionLayer.All & ~CollisionLayer.Deformable,
+            IgnoreTriggers = true,
             Ignored = ignored,
             Character = character,
             CharacterFilter = CollisionFilter.DefaultCharacter
@@ -80,6 +82,115 @@ public sealed partial class PhysicsWorld
 
         hit = new CapsuleSweepHit(handler.T, handler.Location, normal, handler.Collidable, handler.StartsOverlapping);
         return true;
+    }
+
+    /// <summary>
+    /// Checks whether a vertical capsule overlaps any collider matching <paramref name="layerMask"/>.
+    /// Does not mutate physics state or teleport any body.
+    /// </summary>
+    public bool CheckCapsuleOverlap(
+        Vector3 center,
+        float radius,
+        float halfLength,
+        CollisionLayer layerMask = CollisionLayer.All,
+        bool ignoreTriggers = true,
+        CharacterController? ignoredCharacter = null,
+        PhysicsBodyId? ignoredBody = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ValidateFinite(center, nameof(center));
+        if (!float.IsFinite(radius) || radius <= 0f)
+            throw new ArgumentOutOfRangeException(nameof(radius));
+        if (!float.IsFinite(halfLength) || halfLength < 0f)
+            throw new ArgumentOutOfRangeException(nameof(halfLength));
+
+        var hasIgnoredBody = ignoredBody.HasValue;
+        var ignoredHandle = ignoredBody is { } body ? RequireBody(body).Value : -1;
+        var handler = new ClosestSweepHit
+        {
+            World = this,
+            LayerMask = layerMask,
+            IgnoreTriggers = ignoreTriggers,
+            Character = ignoredCharacter?.ContactProxy,
+            IncludeOtherCharacters = (layerMask & CollisionLayer.Character) != 0,
+            HasIgnoredBody = hasIgnoredBody,
+            IgnoredBodyHandle = ignoredHandle
+        };
+        _simulation.Sweep(new Capsule(radius, halfLength * 2f), new RigidPose(center),
+            new BodyVelocity(new Vector3(0f, 1e-5f, 0f)), 1, _pool, ref handler,
+            SweepMinimumProgression, SweepConvergenceThreshold, SweepMaximumIterations);
+        return handler.Found && handler.StartsOverlapping;
+    }
+
+    /// <summary>
+    /// Checks whether an oriented box overlaps any collider matching <paramref name="layerMask"/>.
+    /// </summary>
+    public bool CheckBoxOverlap(
+        Vector3 center,
+        Vector3 halfExtents,
+        Quaternion orientation,
+        CollisionLayer layerMask = CollisionLayer.All,
+        bool ignoreTriggers = true,
+        CharacterController? ignoredCharacter = null,
+        PhysicsBodyId? ignoredBody = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ValidateFinite(center, nameof(center));
+        ValidateFinite(halfExtents, nameof(halfExtents));
+        if (halfExtents.X <= 0f || halfExtents.Y <= 0f || halfExtents.Z <= 0f)
+            throw new ArgumentOutOfRangeException(nameof(halfExtents));
+
+        var hasIgnoredBody = ignoredBody.HasValue;
+        var ignoredHandle = ignoredBody is { } body ? RequireBody(body).Value : -1;
+        var handler = new ClosestSweepHit
+        {
+            World = this,
+            LayerMask = layerMask,
+            IgnoreTriggers = ignoreTriggers,
+            Character = ignoredCharacter?.ContactProxy,
+            IncludeOtherCharacters = (layerMask & CollisionLayer.Character) != 0,
+            HasIgnoredBody = hasIgnoredBody,
+            IgnoredBodyHandle = ignoredHandle
+        };
+        var q = orientation == default ? Quaternion.Identity : Quaternion.Normalize(orientation);
+        _simulation.Sweep(new Box(halfExtents.X * 2f, halfExtents.Y * 2f, halfExtents.Z * 2f), new RigidPose(center, q),
+            new BodyVelocity(new Vector3(0f, 1e-5f, 0f)), 1, _pool, ref handler,
+            SweepMinimumProgression, SweepConvergenceThreshold, SweepMaximumIterations);
+        return handler.Found && handler.StartsOverlapping;
+    }
+
+    /// <summary>
+    /// Checks whether a sphere overlaps any collider matching <paramref name="layerMask"/>.
+    /// </summary>
+    public bool CheckSphereOverlap(
+        Vector3 center,
+        float radius,
+        CollisionLayer layerMask = CollisionLayer.All,
+        bool ignoreTriggers = true,
+        CharacterController? ignoredCharacter = null,
+        PhysicsBodyId? ignoredBody = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ValidateFinite(center, nameof(center));
+        if (!float.IsFinite(radius) || radius <= 0f)
+            throw new ArgumentOutOfRangeException(nameof(radius));
+
+        var hasIgnoredBody = ignoredBody.HasValue;
+        var ignoredHandle = ignoredBody is { } body ? RequireBody(body).Value : -1;
+        var handler = new ClosestSweepHit
+        {
+            World = this,
+            LayerMask = layerMask,
+            IgnoreTriggers = ignoreTriggers,
+            Character = ignoredCharacter?.ContactProxy,
+            IncludeOtherCharacters = (layerMask & CollisionLayer.Character) != 0,
+            HasIgnoredBody = hasIgnoredBody,
+            IgnoredBodyHandle = ignoredHandle
+        };
+        _simulation.Sweep(new Sphere(radius), new RigidPose(center),
+            new BodyVelocity(new Vector3(0f, 1e-5f, 0f)), 1, _pool, ref handler,
+            SweepMinimumProgression, SweepConvergenceThreshold, SweepMaximumIterations);
+        return handler.Found && handler.StartsOverlapping;
     }
 
     /// <summary>Whether a collider is a static triangle mesh or compound, such as a terrain chunk, that a character must never ignore.</summary>
@@ -118,6 +229,8 @@ public sealed partial class PhysicsWorld
     {
         public PhysicsWorld World;
         public CollisionLayer LayerMask;
+        public bool IgnoreTriggers;
+        public bool IncludeOtherCharacters;
         public List<CollidableReference>? Ignored;
         public BodyHandle? Character;
         public bool HasIgnoredBody;
@@ -163,13 +276,18 @@ public sealed partial class PhysicsWorld
         {
             var filter = World.GetFilter(collidable);
             var layer = filter.Layer;
-            if ((layer & CollisionLayer.Trigger) != 0 ||
+            if ((IgnoreTriggers && (layer & CollisionLayer.Trigger) != 0) ||
                 (LayerMask != CollisionLayer.All && (layer & LayerMask) == 0))
                 return true;
             if (CharacterFilter is { } character && !filter.CollidesWith(character))
                 return true;
-            if (collidable.Mobility == CollidableMobility.Kinematic && (Character is null || Character == collidable.BodyHandle))
-                return true;
+            if (collidable.Mobility == CollidableMobility.Kinematic)
+            {
+                if (Character == collidable.BodyHandle)
+                    return true;
+                if (!IncludeOtherCharacters && Character is null)
+                    return true;
+            }
             if (HasIgnoredBody && collidable.Mobility == CollidableMobility.Dynamic &&
                 collidable.BodyHandle.Value == IgnoredBodyHandle)
                 return true;
