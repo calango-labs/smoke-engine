@@ -261,7 +261,7 @@ internal sealed unsafe class VulkanGpuDrivenCuller(IVulkanPassHost host, int max
         var cmdCount = 0;
         foreach (ref readonly var primitive in primitives)
         {
-            if (materials[(int)primitive.MaterialIndex].AlphaMode != MaterialAlphaMode.Blend)
+            if (!materials[(int)primitive.MaterialIndex].UsesTranslucentPass)
                 cmdCount++;
         }
         if (cmdCount == 0 || _cmdCursor + cmdCount > _frameIndirectCmdCapacity)
@@ -297,7 +297,7 @@ internal sealed unsafe class VulkanGpuDrivenCuller(IVulkanPassHost host, int max
         var cmdWrite = cmdStart;
         foreach (ref readonly var primitive in primitives)
         {
-            if (materials[(int)primitive.MaterialIndex].AlphaMode == MaterialAlphaMode.Blend)
+            if (materials[(int)primitive.MaterialIndex].UsesTranslucentPass)
                 continue;
             _frameIndirectCmdsPtr[cmdWrite++] = new DrawIndirectCmd
             {

@@ -41,6 +41,9 @@ layout(std140, set = 0, binding = 5) uniform MaterialUniforms {
     vec4 foliagePalette[4];
     vec4 splatMeters[2];
     vec4 extendedSurface;
+    vec4 subsurfaceProfile;
+    vec4 transmissionProfile;
+    vec4 transmissionParams;
     vec4 customParams[4];
 } material;
 

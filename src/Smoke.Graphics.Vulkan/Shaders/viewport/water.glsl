@@ -28,6 +28,35 @@ vec3 transmittedScene(vec3 n, vec3 view, float thickness) {
     return source * exp(-vec3(0.35, 0.09, 0.055) * min(hit, 4.0));
 }
 
+// Screen-space glass refraction and Beer-Lambert volume attenuation against the opaque scene snapshot.
+vec3 transmittedGlass(vec3 n, vec3 view, float ior, float thickness, vec3 attenuationColor) {
+    vec2 pixel = gl_FragCoord.xy;
+    vec2 size = max(shadow.waveTime.zw, vec2(1.0));
+    float bgThickness = waterThickness(pixel);
+    vec3 forward = normalize(-vec3(scene.eyeX, scene.eyeY, scene.eyeZ));
+    vec3 refUp = abs(forward.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0);
+    vec3 right = normalize(cross(forward, refUp));
+    vec3 up = cross(right, forward);
+    vec3 ray = refract(-view, n, 1.0 / clamp(ior, 1.0, 2.5));
+    vec2 samplePixel = pixel;
+    if (dot(ray, ray) > 1e-6) {
+        vec3 bend = ray / max(dot(ray, forward), 0.25) + view / max(dot(-view, forward), 0.25);
+        vec2 offset = vec2(dot(bend, right), -dot(bend, up)) * scene.projection.xy;
+        float distanceToSurface = shadow.fogDistances.z / max(gl_FragCoord.w, 1e-5);
+        float effThickness = thickness > 0.001 ? min(thickness, max(bgThickness, 0.02)) : 0.015;
+        offset *= size * 0.5 * effThickness / max(distanceToSurface + effThickness, 0.01);
+        offset *= min(1.0, 0.06 * size.y / max(length(offset), 0.01));
+        vec2 candidate = clamp(pixel + offset, vec2(0.5), size - 0.5);
+        float hit = waterThickness(candidate);
+        float confidence = smoothstep(0.0, 0.04, hit);
+        samplePixel = mix(pixel, candidate, confidence);
+    }
+    vec3 source = textureLod(opaqueScene[0], samplePixel / vec2(textureSize(opaqueScene[0], 0)), 0.0).rgb;
+    vec3 safeTint = clamp(attenuationColor, vec3(0.001), vec3(1.0));
+    vec3 volumeAttenuation = thickness > 0.001 ? pow(safeTint, vec3(min(thickness, 4.0))) : safeTint;
+    return source * volumeAttenuation;
+}
+
 // Wind waves, 5.5 m down to 12 cm. Every octave splits the water into cells about two wavelengths wide and gives each its own
 // heading around the wind and its own phase; neighbouring cells interfere, which leaves the short, broken crests of a lake
 // instead of long parallel fronts. xy: surface slope. z: variance of the slope the pixel is too large to resolve, which the

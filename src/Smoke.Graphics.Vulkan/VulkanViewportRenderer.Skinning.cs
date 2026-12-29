@@ -592,7 +592,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             foreach (var primitive in batch.Primitives.Span)
             {
                 var material = materials[(int)primitive.MaterialIndex];
-                var isBlend = material.AlphaMode == MaterialAlphaMode.Blend;
+                var isBlend = material.UsesTranslucentPass;
                 if (isBlend != translucentPass)
                 {
                     if (!translucentPass && isBlend)
@@ -678,7 +678,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             foreach (var primitive in batch.Primitives.Span)
             {
                 var material = materials[(int)primitive.MaterialIndex];
-                if (material.AlphaMode == MaterialAlphaMode.Blend)
+                if (material.UsesTranslucentPass)
                     continue;
                 if (material.CustomShader.IsValid && _customMaterialPipelines?.ModifiesVertexPosition(material.CustomShader) == true)
                     continue;

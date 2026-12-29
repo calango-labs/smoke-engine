@@ -317,7 +317,8 @@ public sealed unsafe partial class VulkanViewportRenderer
         uniforms.Ripple1 = Swell.Ripple1;
         uniforms.Ripple2 = Swell.Ripple2;
         uniforms.Ripple3 = Swell.Ripple3;
-        bool refract = Swell.Refraction || (_customMaterialPipelines?.HasOpaqueSceneReader == true);
+        bool refract = Swell.Refraction || (_customMaterialPipelines?.HasOpaqueSceneReader == true) ||
+            HasVisibleTransmissiveMaterials(visibleCount, skinnedVisible);
         bool newSnapshot = refract && _hdrSceneTarget.EnsureOpaqueScene(_hdrFormat, _depthFormat);
         _shadowDescriptors.BindOpaqueScene(
             refract ? _hdrSceneTarget.OpaqueColorView : _defaultTextures.BlackView,
@@ -923,12 +924,32 @@ public sealed unsafe partial class VulkanViewportRenderer
         foreach (ref readonly var primitive in primitives)
         {
             var matIndex = (int)primitive.MaterialIndex;
-            if (materials[matIndex].AlphaMode == MaterialAlphaMode.Blend)
+            if (materials[matIndex].UsesTranslucentPass)
                 continue;
             var matSlot = geometry.BindlessMaterialSlots[matIndex];
             _bindlessTable.WriteCommandMaterialIndex(frameSlot, cmdStart + slot, (uint)matSlot);
             slot++;
         }
+    }
+
+    private bool HasVisibleTransmissiveMaterials(int primaryVisibleCount, int skinnedVisibleCount)
+    {
+        if (primaryVisibleCount > 0 && _geometry?.HasTransmissiveMaterials == true)
+            return true;
+        for (var i = 0; i < _orderedBatchCount; i++)
+        {
+            if (_orderedBatches[i].Geometry?.HasTransmissiveMaterials == true)
+                return true;
+        }
+        if (skinnedVisibleCount > 0)
+        {
+            foreach (var batch in _skinnedBatches.Values)
+            {
+                if (batch.VisibleCount > 0 && batch.Geometry?.HasTransmissiveMaterials == true)
+                    return true;
+            }
+        }
+        return false;
     }
 
     internal static OpaqueShader MinimumOpaqueShader(bool refract, float rain, int rainCells, float wetness, bool ssr) =>
@@ -982,7 +1003,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         {
             foreach (ref readonly var primitive in primitives)
             {
-                if (materials[(int)primitive.MaterialIndex].AlphaMode == MaterialAlphaMode.Blend)
+                if (materials[(int)primitive.MaterialIndex].UsesTranslucentPass)
                     hasTranslucent = true;
                 else
                     submittedTriangles += (long)(primitive.IndexCount / 3) * visibleInstances.Length;
@@ -1007,7 +1028,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         foreach (var primitive in primitives)
         {
             var material = materials[(int)primitive.MaterialIndex];
-            var isBlend = material.AlphaMode == MaterialAlphaMode.Blend;
+            var isBlend = material.UsesTranslucentPass;
             if (isBlend != translucentPass)
             {
                 if (isBlend)
@@ -1085,7 +1106,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             foreach (ref readonly var primitive in primitives)
             {
                 var mat = materials[(int)primitive.MaterialIndex];
-                if (mat.AlphaMode == MaterialAlphaMode.Blend)
+                if (mat.UsesTranslucentPass)
                     continue;
                 if (mat.AlphaMode == MaterialAlphaMode.Mask ||
                     (mat.CustomShader.IsValid && _customMaterialPipelines?.ModifiesVertexPosition(mat.CustomShader) == true))
@@ -1158,7 +1179,7 @@ public sealed unsafe partial class VulkanViewportRenderer
 
     internal bool ShouldDrawDepth(in MeshMaterial material, ref int indirectSlot)
     {
-        if (material.AlphaMode == MaterialAlphaMode.Blend)
+        if (material.UsesTranslucentPass)
             return false;
         if (!material.CustomShader.IsValid || _customMaterialPipelines?.ModifiesVertexPosition(material.CustomShader) != true)
             return true;
