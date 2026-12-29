@@ -18,4 +18,12 @@
     <ProjectReference Include="../../src/Smoke.Runtime/Smoke.Runtime.csproj" />
   </ItemGroup>
 
+  <Target Name="WriteBuildSdkVersion" BeforeTargets="CoreCompile">
+    <WriteLinesToFile File="$(IntermediateOutputPath)BuildSdk.g.cs" Overwrite="true"
+                      WriteOnlyWhenDifferent="true"
+                      Lines="namespace Smoke.Perf%3B internal static class BuildSdk { internal const string Version = &quot;$(NETCoreSdkVersion)&quot;%3B }" />
+    <ItemGroup>
+      <Compile Include="$(IntermediateOutputPath)BuildSdk.g.cs" />
+    </ItemGroup>
+  </Target>
 </Project>

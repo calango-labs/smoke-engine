@@ -77,9 +77,11 @@ public static class PerformanceComparator
         ArgumentNullException.ThrowIfNull(baseline);
         ArgumentNullException.ThrowIfNull(candidate);
 
-        var budgets = budgetOverride ?? candidate.Budgets ?? baseline.Budgets ?? new PerformanceBudgetPolicy();
+        var budgets = budgetOverride ?? baseline.Budgets ?? new PerformanceBudgetPolicy();
         ValidateBudget(budgets);
 
+        if (baseline.Runs.Count == 0 || candidate.Runs.Count == 0)
+            throw new InvalidDataException("A performance comparison requires measured runs.");
         var mismatches = CheckCompatibility(baseline, candidate);
         var warnings = new List<string>();
         var metrics = new List<PerformanceMetricDelta>();
@@ -107,22 +109,8 @@ public static class PerformanceComparator
                 ShortSummary: summary);
         }
 
-        if (!baseline.Aggregate.AllInvariantsVerified || !candidate.Aggregate.AllInvariantsVerified)
-        {
-            violations.Add(new PerformanceViolation(
-                Code: "PERF_INVARIANT_FAILED",
-                Region: "workload",
-                Metric: "invariants.verified",
-                Unit: "bool",
-                BaselineValue: baseline.Aggregate.AllInvariantsVerified ? 1 : 0,
-                CandidateValue: candidate.Aggregate.AllInvariantsVerified ? 1 : 0,
-                AbsoluteDelta: null,
-                RelativeDelta: null,
-                ThresholdApplied: "all invariants must pass",
-                BaselineSamples: baseline.Aggregate.RunCount,
-                CandidateSamples: candidate.Aggregate.RunCount,
-                Message: "Workload invariant verification failed; timing results cannot be trusted."));
-        }
+        baseline = PerformanceReportSerializer.Recompute(baseline);
+        candidate = PerformanceReportSerializer.Recompute(candidate);
 
         if (baseline.Aggregate.HighNoiseWarning)
             warnings.Add($"Baseline high noise: {baseline.Aggregate.NoiseNote}");
@@ -133,12 +121,14 @@ public static class PerformanceComparator
         if (baseline.Environment.VulkanValidationEnabled == true || candidate.Environment.VulkanValidationEnabled == true)
             warnings.Add("Vulkan validation layers were enabled; treat this run as correctness-only, not a performance gate.");
 
-        var baseSamples = baseline.Aggregate.PooledWallFrameMs.Count;
-        var candSamples = candidate.Aggregate.PooledWallFrameMs.Count;
+        var baseSamples = baseline.Runs.Sum(r => r.WallFrameTimeMs.Count);
+        var candSamples = candidate.Runs.Sum(r => r.WallFrameTimeMs.Count);
 
         // 1. Apply existing BenchmarkRegressionEvaluator strictly for observed equivalent core metrics.
         string? coreEvaluatorSummary = null;
-        if (CanApplyCoreEvaluator(baseline, candidate))
+        if (CanApplyCoreEvaluator(baseline, candidate) &&
+            baseline.Aggregate.ThreadAllocatedBytesMax is long baseBytes &&
+            candidate.Aggregate.ThreadAllocatedBytesMax is long candidateBytes)
         {
             var baseSnapshot = new BenchmarkSnapshot(
                 WorkloadName: baseline.ScenarioId,
@@ -146,7 +136,7 @@ public static class PerformanceComparator
                 CpuP95Ms: baseline.Aggregate.WallFrameP95Ms.Median,
                 GpuMeanMs: baseline.Aggregate.GpuTotalMeanMs.Value!.Value,
                 DrawCalls: (int)Math.Round(baseline.Aggregate.DrawCalls.Value!.Value),
-                AllocatedBytes: baseline.Aggregate.ThreadAllocatedBytesMax,
+                AllocatedBytes: baseBytes,
                 RetainedVramBytes: (ulong)Math.Round(baseline.Aggregate.RetainedDedicatedVramBytes.Value!.Value));
             var candSnapshot = new BenchmarkSnapshot(
                 WorkloadName: candidate.ScenarioId,
@@ -154,7 +144,7 @@ public static class PerformanceComparator
                 CpuP95Ms: candidate.Aggregate.WallFrameP95Ms.Median,
                 GpuMeanMs: candidate.Aggregate.GpuTotalMeanMs.Value!.Value,
                 DrawCalls: (int)Math.Round(candidate.Aggregate.DrawCalls.Value!.Value),
-                AllocatedBytes: candidate.Aggregate.ThreadAllocatedBytesMax,
+                AllocatedBytes: candidateBytes,
                 RetainedVramBytes: (ulong)Math.Round(candidate.Aggregate.RetainedDedicatedVramBytes.Value!.Value));
             var coreBudget = new BenchmarkRegressionBudget(
                 MaxCpuMeanRegressionRatio: budgets.MaxCpuMeanRegressionRatio,
@@ -168,14 +158,12 @@ public static class PerformanceComparator
         }
 
         // 2. Managed thread allocations (candidate absolute budget, matching BenchmarkRegressionEvaluator).
-        EvaluateAllocationBudget(
-            baseline.Aggregate.ThreadAllocatedBytesMax,
-            candidate.Aggregate.ThreadAllocatedBytesMax,
-            budgets.MaxAllocatedBytes,
-            baseline.Aggregate.RunCount,
-            candidate.Aggregate.RunCount,
-            metrics,
-            violations);
+        if (baseline.Aggregate.ThreadAllocatedBytesMax is long baseAlloc &&
+            candidate.Aggregate.ThreadAllocatedBytesMax is long candAlloc)
+            EvaluateAllocationBudget(baseAlloc, candAlloc, budgets.MaxAllocatedBytes,
+                baseline.Aggregate.RunCount, candidate.Aggregate.RunCount, metrics, violations);
+        else
+            warnings.Add("Thread allocations were not measured. Allocation budget not evaluated.");
 
         // 3. CPU / wall frame time (mean and mandatory p95).
         EvaluateTimeMetric(
@@ -289,21 +277,23 @@ public static class PerformanceComparator
             budgets.MaxExtraVramBytes, false, metrics, violations);
 
         // 7. Process working set memory (ratio budget).
-        EvaluateTimeMetric(
-            code: "PERF_MEMORY_WORKING_SET_REGRESSION",
-            region: "memory.process",
-            metric: "working_set.median",
-            unit: "bytes",
-            candidateUnit: "bytes",
-            baselineValue: baseline.Aggregate.ProcessWorkingSetBytesMedian,
-            candidateValue: candidate.Aggregate.ProcessWorkingSetBytesMedian,
-            maxRegressionRatio: budgets.MaxWorkingSetRegressionRatio,
-            zeroBaselineTolerance: 16.0 * 1024 * 1024,
-            baselineSamples: baseline.Aggregate.RunCount,
-            candidateSamples: candidate.Aggregate.RunCount,
-            required: false,
-            metrics,
-            violations);
+        if (baseline.Aggregate.ProcessWorkingSetBytesMedian is long baseWs &&
+            candidate.Aggregate.ProcessWorkingSetBytesMedian is long candWs)
+            EvaluateTimeMetric(
+                code: "PERF_MEMORY_WORKING_SET_REGRESSION",
+                region: "memory.process",
+                metric: "working_set.median",
+                unit: "bytes",
+                candidateUnit: "bytes",
+                baselineValue: baseWs,
+                candidateValue: candWs,
+                maxRegressionRatio: budgets.MaxWorkingSetRegressionRatio,
+                zeroBaselineTolerance: 16.0 * 1024 * 1024,
+                baselineSamples: baseline.Aggregate.RunCount,
+                candidateSamples: candidate.Aggregate.RunCount,
+                required: false,
+                metrics,
+                violations);
 
         var hasUnitMismatch = violations.Any(static v => v.Code == "PERF_UNIT_MISMATCH");
         var status = hasUnitMismatch
@@ -341,7 +331,8 @@ public static class PerformanceComparator
         var directory = Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(directory))
             Directory.CreateDirectory(directory);
-        File.WriteAllText(path, Serialize(report), Utf8NoBom);
+        using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write);
+        file.Write(Utf8NoBom.GetBytes(Serialize(report)));
     }
 
     private static List<CompatibilityMismatch> CheckCompatibility(PerformanceReport baseline, PerformanceReport candidate)
@@ -363,6 +354,40 @@ public static class PerformanceComparator
             baseline.Seed.ToString(CultureInfo.InvariantCulture),
             candidate.Seed.ToString(CultureInfo.InvariantCulture), "Different deterministic seeds.");
         CheckField(list, "PERF_INCOMPATIBLE_METHODOLOGY", "methodology", baseline.Methodology, candidate.Methodology, "Different measurement methodologies.");
+
+        CheckField(list, "PERF_INCOMPATIBLE_SDK", "environment.sdkVersion", baseline.Environment.SdkVersion,
+            candidate.Environment.SdkVersion, "Different build SDKs.");
+        if (baseline.Config != candidate.Config)
+            list.Add(new("PERF_INCOMPATIBLE_CONFIG", "config", baseline.Config.ToString(), candidate.Config.ToString(),
+                "Match the measurement window, repetitions, timing and allocation settings."));
+        CheckField(list, "PERF_INCOMPATIBLE_CPU_COUNT", "environment.logicalCpuCount",
+            baseline.Environment.LogicalCpuCount.ToString(CultureInfo.InvariantCulture),
+            candidate.Environment.LogicalCpuCount.ToString(CultureInfo.InvariantCulture), "Different logical processor counts.");
+        static string Instrumentation(PerformanceReport report) =>
+            string.Join(",", report.Environment.ActiveInstrumentation.Order(StringComparer.Ordinal));
+        CheckField(list, "PERF_INCOMPATIBLE_INSTRUMENTATION", "activeInstrumentation",
+            Instrumentation(baseline), Instrumentation(candidate), "Use identical instrumentation.");
+        static string Regions(PerformanceReport report) =>
+            string.Join(",", report.Runs.SelectMany(r => r.Regions).Select(r => r.Name).Distinct().Order(StringComparer.Ordinal));
+        CheckField(list, "PERF_INCOMPATIBLE_REGIONS", "regions", Regions(baseline), Regions(candidate),
+            "Measured CPU regions changed.");
+        if (baseline.Runs.Count > 0 && candidate.Runs.Count > 0)
+        {
+            var a = baseline.Runs[0];
+            var b = candidate.Runs[0];
+            if (baseline.ScenarioId is "sim-workload" or "gameplay-patrol" && baseline.Methodology == "headless-simulation")
+                CheckField(list, "PERF_INCOMPATIBLE_STATE", "invariants.stateChecksum",
+                    a.Invariants.StateChecksum ?? "", b.Invariants.StateChecksum ?? "", "Simulation results differ.");
+            CheckField(list, "PERF_INCOMPATIBLE_SCOPE", "allocationScope", a.Memory.AllocationScope,
+                b.Memory.AllocationScope, "Allocation scopes differ.");
+            CheckField(list, "PERF_INCOMPATIBLE_OBJECTS", "objectCount",
+                a.Invariants.ObjectCount.ToString(CultureInfo.InvariantCulture),
+                b.Invariants.ObjectCount.ToString(CultureInfo.InvariantCulture), "Different workload sizes.");
+        }
+        if (baseline.Aggregate.WallFrameMeanMs.Unit != "ms" || candidate.Aggregate.WallFrameMeanMs.Unit != "ms" ||
+            baseline.Aggregate.WallFrameP95Ms.Unit != "ms" || candidate.Aggregate.WallFrameP95Ms.Unit != "ms")
+            list.Add(new("PERF_UNIT_MISMATCH", "wallFrameTime", baseline.Aggregate.WallFrameMeanMs.Unit,
+                candidate.Aggregate.WallFrameMeanMs.Unit, "Frame measurements must use milliseconds."));
 
         // Check scenario parameters
         var allParamKeys = new SortedSet<string>(baseline.ScenarioParameters.Keys, StringComparer.Ordinal);
@@ -805,7 +830,8 @@ public static class PerformanceComparator
         sb.Append(CultureInfo.InvariantCulture, $" | frame mean {baseline.Aggregate.WallFrameMeanMs.Median:F3}->{candidate.Aggregate.WallFrameMeanMs.Median:F3} ms, p95 {baseline.Aggregate.WallFrameP95Ms.Median:F3}->{candidate.Aggregate.WallFrameP95Ms.Median:F3} ms");
         if (baseline.Aggregate.GpuTotalMeanMs.Value is { } bg && candidate.Aggregate.GpuTotalMeanMs.Value is { } cg)
             sb.Append(CultureInfo.InvariantCulture, $" | GPU mean {bg:F3}->{cg:F3} ms");
-        sb.Append(CultureInfo.InvariantCulture, $" | alloc max {candidate.Aggregate.ThreadAllocatedBytesMax} B");
+        sb.Append(candidate.Aggregate.ThreadAllocatedBytesMax is long bytes
+            ? FormattableString.Invariant($" | alloc max {bytes} B") : " | allocations not measured");
         if (violations.Count > 0)
             sb.Append(CultureInfo.InvariantCulture, $" | first violation: {violations[0].Code} [{violations[0].Region}.{violations[0].Metric}] {violations[0].Message}");
         if (warnings.Count > 0)

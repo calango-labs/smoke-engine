@@ -117,9 +117,10 @@ public sealed record MemoryMeasurementSummary(
     int GcGen0Collections,
     int GcGen1Collections,
     int GcGen2Collections,
-    long ManagedHeapBytes,
-    long ProcessWorkingSetBytes,
-    long PeakWorkingSetBytes);
+    long? ManagedHeapBytes,
+    long? ProcessWorkingSetBytes,
+    long PeakWorkingSetBytes,
+    long? ProcessGcAllocatedBytes = null);
 
 /// <summary>Metrics captured during a single repetition of a benchmark scenario.</summary>
 public sealed record PerformanceRunMeasurement(
@@ -155,10 +156,10 @@ public sealed record PerformanceAggregateSummary(
     GpuTimingSampleAccounting? GpuSampleAccounting,
     OptionalMetricValue DrawCalls,
     OptionalMetricValue RetainedDedicatedVramBytes,
-    long ThreadAllocatedBytesMedian,
-    long ThreadAllocatedBytesMax,
-    long ManagedHeapBytesMedian,
-    long ProcessWorkingSetBytesMedian,
+    long? ThreadAllocatedBytesMedian,
+    long? ThreadAllocatedBytesMax,
+    long? ManagedHeapBytesMedian,
+    long? ProcessWorkingSetBytesMedian,
     long PeakWorkingSetBytesMax,
     int GcGen0Total,
     int GcGen1Total,
@@ -245,7 +246,8 @@ public static class PerformanceReportSerializer
         var directory = Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(directory))
             Directory.CreateDirectory(directory);
-        File.WriteAllText(path, Serialize(report), Utf8NoBom);
+        using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write);
+        file.Write(Utf8NoBom.GetBytes(Serialize(report)));
     }
 
     public static PerformanceReport ReadFromFile(string path)
@@ -286,8 +288,8 @@ public static class PerformanceReportSerializer
         ValidateFiniteNonNegative(external.PeakMemoryMb, nameof(external.PeakMemoryMb));
         ValidateFiniteNonNegative(external.GcAllocatedMb, nameof(external.GcAllocatedMb));
 
-        var allocBytes = (long)Math.Round(external.GcAllocatedMb * 1024.0 * 1024.0);
-        var peakBytes = (long)Math.Round(external.PeakMemoryMb * 1024.0 * 1024.0);
+        var allocBytes = checked((long)Math.Round(external.GcAllocatedMb * 1024.0 * 1024.0));
+        var peakBytes = checked((long)Math.Round(external.PeakMemoryMb * 1024.0 * 1024.0));
         var dist = new SampleDistributionSummary(
             Count: external.Frames,
             Mean: external.AvgMs,
@@ -320,9 +322,10 @@ public static class PerformanceReportSerializer
                 GcGen0Collections: external.Gen0,
                 GcGen1Collections: external.Gen1,
                 GcGen2Collections: external.Gen2,
-                ManagedHeapBytes: allocBytes,
-                ProcessWorkingSetBytes: peakBytes,
-                PeakWorkingSetBytes: peakBytes),
+                ManagedHeapBytes: null,
+                ProcessWorkingSetBytes: null,
+                PeakWorkingSetBytes: peakBytes,
+                ProcessGcAllocatedBytes: allocBytes),
             GpuTiming: null,
             RenderCounters: null,
             GpuMemory: null,
@@ -333,41 +336,8 @@ public static class PerformanceReportSerializer
                 ObjectCount: 0,
                 StateChecksum: null));
 
-        var singleMean = MakeSingleRunSummary("ms", external.AvgMs);
-        var singleP50 = MakeSingleRunSummary("ms", external.P50Ms);
-        var singleP95 = MakeSingleRunSummary("ms", external.P95Ms);
-        var singleP99 = MakeSingleRunSummary("ms", external.P99Ms);
-        var unavailable = new OptionalMetricValue(null, "ms", 0, "Not reported by external smoke-benchmarks result.");
-
-        var aggregate = new PerformanceAggregateSummary(
-            RunCount: 1,
-            HighNoiseWarning: false,
-            NoiseNote: "Single imported run; cross-run dispersion unavailable.",
-            WallFrameMeanMs: singleMean,
-            WallFrameP50Ms: singleP50,
-            WallFrameP95Ms: singleP95,
-            WallFrameP99Ms: singleP99,
-            PooledWallFrameMs: dist,
-            RegionMeanMs: new Dictionary<string, CrossRunMetricSummary>(StringComparer.Ordinal),
-            RegionP95Ms: new Dictionary<string, CrossRunMetricSummary>(StringComparer.Ordinal),
-            GpuTotalMeanMs: unavailable,
-            GpuTotalP95Ms: unavailable,
-            GpuShadowMeanMs: unavailable,
-            GpuSceneMeanMs: unavailable,
-            GpuEstimatedPostMeanMs: unavailable,
-            GpuSampleAccounting: null,
-            DrawCalls: new OptionalMetricValue(null, "count", 0, "Not reported by external smoke-benchmarks result."),
-            RetainedDedicatedVramBytes: new OptionalMetricValue(null, "bytes", 0, "Not reported by external smoke-benchmarks result."),
-            ThreadAllocatedBytesMedian: allocBytes,
-            ThreadAllocatedBytesMax: allocBytes,
-            ManagedHeapBytesMedian: allocBytes,
-            ProcessWorkingSetBytesMedian: peakBytes,
-            PeakWorkingSetBytesMax: peakBytes,
-            GcGen0Total: external.Gen0,
-            GcGen1Total: external.Gen1,
-            GcGen2Total: external.Gen2,
-            AllInvariantsVerified: true);
-
+        var policy = budgets ?? new PerformanceBudgetPolicy();
+        var aggregate = AggregateRuns([run], policy);
         return new PerformanceReport(
             SchemaVersion: PerformanceReport.CurrentSchemaVersion,
             ScenarioId: external.Scenario,
@@ -411,7 +381,82 @@ public static class PerformanceReportSerializer
                 RegionTimingEnabled: false),
             Runs: [run],
             Aggregate: aggregate,
-            Budgets: budgets ?? new PerformanceBudgetPolicy(MaxAllocatedBytes: long.MaxValue));
+            Budgets: policy);
+    }
+
+    internal static PerformanceReport Recompute(PerformanceReport report)
+    {
+        var config = report.Config;
+        if (config.Runs < 1 || config.WarmupFrames < 0 || config.MeasuredFrames < 1 ||
+            report.Runs.Count != config.Runs || report.Aggregate.RunCount != config.Runs)
+            throw new InvalidDataException("Run count or measurement window is invalid.");
+
+        var regionNames = report.Runs[0].Regions.Select(r => r.Name).ToHashSet(StringComparer.Ordinal);
+        for (var i = 0; i < report.Runs.Count; i++)
+        {
+            var run = report.Runs[i];
+            var invariant = run.Invariants;
+            if (run.RunIndex != i + 1 || !invariant.Verified || invariant.ObjectCount < 0 ||
+                invariant.ExpectedSteps != invariant.ActualSteps || run.SimulationSteps < 0 ||
+                (report.Methodology == "vulkan-rendered"
+                    ? invariant.ExpectedSteps != config.MeasuredFrames
+                    : invariant.ActualSteps != run.SimulationSteps) ||
+                invariant.ObjectCount != report.Runs[0].Invariants.ObjectCount)
+                throw new InvalidDataException($"Invalid workload or step count in run {i + 1}.");
+
+            ValidateDistribution(run.WallFrameTimeMs, config.MeasuredFrames);
+            var memory = run.Memory;
+            if (memory.ThreadAllocatedBytes.HasValue != config.FrameAllocationsMeasured ||
+                memory.ThreadAllocatedBytesPerFrame.HasValue != config.FrameAllocationsMeasured ||
+                memory.ThreadAllocatedBytes < 0 || memory.ManagedHeapBytes < 0 ||
+                memory.ProcessWorkingSetBytes < 0 || memory.PeakWorkingSetBytes < 0 ||
+                memory.ProcessGcAllocatedBytes < 0 || memory.GcGen0Collections < 0 ||
+                memory.GcGen1Collections < 0 || memory.GcGen2Collections < 0)
+                throw new InvalidDataException($"Invalid memory measurements in run {i + 1}.");
+            if (memory.ThreadAllocatedBytesPerFrame is double bytes)
+                ValidateFiniteNonNegative(bytes, "threadAllocatedBytesPerFrame");
+            ValidateFiniteNonNegative(run.DiscardedTimeMs, "discardedTimeMs");
+
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var region in run.Regions)
+            {
+                if (!config.RegionTimingEnabled || string.IsNullOrWhiteSpace(region.Name) || !names.Add(region.Name))
+                    throw new InvalidDataException("Invalid or duplicate timing region.");
+                if (region.Unit != "ms" || region.ThreadAllocatedBytesTotal < 0)
+                    throw new InvalidDataException($"Invalid region measurements for {region.Name}.");
+                ValidateDistribution(region.Distribution, region.Distribution.Count);
+            }
+            if (!regionNames.SetEquals(names))
+                throw new InvalidDataException("Timing regions changed between runs.");
+            if (run.RenderCounters is { } counters && (counters.SampleCount != config.MeasuredFrames ||
+                counters.DrawCallsMean < 0 || counters.DrawCallsMax < counters.DrawCallsMean ||
+                counters.VisibleInstancesMean < 0 || counters.SubmittedTrianglesMean < 0))
+                throw new InvalidDataException("Incomplete render counter samples.");
+            if (config.GpuRequired && report.Runs.Count > 1 &&
+                (run.GpuTiming?.TotalMs is null || run.RenderCounters is null))
+                throw new InvalidDataException("A required GPU run has no timestamps or render counters.");
+            if (run.GpuTiming is { } gpu)
+            {
+                var a = gpu.Accounting;
+                if (a.RequestedSamples != config.MeasuredFrames || a.ValidSamples < 0 ||
+                    a.MissingSamples < 0 || a.ValidSamples != a.RequestedSamples - a.MissingSamples ||
+                    a.DuplicateSamples < 0 || a.DiscardedSamples < 0)
+                    throw new InvalidDataException("GPU sample accounting is inconsistent.");
+                foreach (var distribution in new[] { gpu.TotalMs, gpu.ShadowMs, gpu.SceneMs, gpu.EstimatedPostMs })
+                    if (distribution is { } value) ValidateDistribution(value, a.ValidSamples);
+            }
+        }
+
+        // Per-run measurements are authoritative. Never gate a build on a cached aggregate.
+        return report with { Aggregate = AggregateRuns(report.Runs, report.Budgets) };
+    }
+
+    private static void ValidateDistribution(SampleDistributionSummary d, int expected)
+    {
+        if (expected < 1 || d.Count != expected || d.Mean < 0 || !double.IsFinite(d.Mean) || !double.IsFinite(d.StandardDeviation) ||
+            d.StandardDeviation < 0 || !(0 <= d.Min && d.Min <= d.P50 && d.P50 <= d.P95 &&
+            d.P95 <= d.P99 && d.P99 <= d.Max && double.IsFinite(d.Max)))
+            throw new InvalidDataException("Invalid timing distribution or sample count.");
     }
 
     public static PerformanceAggregateSummary AggregateRuns(
@@ -465,12 +510,13 @@ public static class PerformanceReportSerializer
             p95s[i] = run.WallFrameTimeMs.P95;
             p99s[i] = run.WallFrameTimeMs.P99;
 
-            var threadAlloc = run.Memory.ThreadAllocatedBytes ?? 0L;
-            allocs[i] = threadAlloc;
-            if (threadAlloc > allocMax)
-                allocMax = threadAlloc;
-            heaps[i] = run.Memory.ManagedHeapBytes;
-            workingSets[i] = run.Memory.ProcessWorkingSetBytes;
+            if (run.Memory.ThreadAllocatedBytes is long threadAlloc)
+            {
+                allocs[i] = threadAlloc;
+                allocMax = Math.Max(allocMax, threadAlloc);
+            }
+            if (run.Memory.ManagedHeapBytes is long heap) heaps[i] = heap;
+            if (run.Memory.ProcessWorkingSetBytes is long workingSet) workingSets[i] = workingSet;
             if (run.Memory.PeakWorkingSetBytes > peakWsMax)
                 peakWsMax = run.Memory.PeakWorkingSetBytes;
 
@@ -578,10 +624,10 @@ public static class PerformanceReportSerializer
             GpuSampleAccounting: hasGpuAccounting ? new GpuTimingSampleAccounting(gpuReq, gpuValid, gpuDup, gpuDisc, gpuMiss) : null,
             DrawCalls: ToOptionalMedian(drawCalls, "count", drawCalls.Count, drawReason),
             RetainedDedicatedVramBytes: ToOptionalMedian(vramBytes, "bytes", vramBytes.Count, vramReason),
-            ThreadAllocatedBytesMedian: (long)Math.Round(Median(allocs)),
-            ThreadAllocatedBytesMax: allocMax,
-            ManagedHeapBytesMedian: (long)Math.Round(Median(heaps)),
-            ProcessWorkingSetBytesMedian: (long)Math.Round(Median(workingSets)),
+            ThreadAllocatedBytesMedian: runs.All(r => r.Memory.ThreadAllocatedBytes is not null) ? (long)Math.Round(Median(allocs)) : null,
+            ThreadAllocatedBytesMax: runs.All(r => r.Memory.ThreadAllocatedBytes is not null) ? allocMax : null,
+            ManagedHeapBytesMedian: runs.All(r => r.Memory.ManagedHeapBytes is not null) ? (long)Math.Round(Median(heaps)) : null,
+            ProcessWorkingSetBytesMedian: runs.All(r => r.Memory.ProcessWorkingSetBytes is not null) ? (long)Math.Round(Median(workingSets)) : null,
             PeakWorkingSetBytesMax: peakWsMax,
             GcGen0Total: gc0,
             GcGen1Total: gc1,
@@ -614,9 +660,6 @@ public static class PerformanceReportSerializer
             RelativeSpread: spread,
             HighNoise: highNoise);
     }
-
-    private static CrossRunMetricSummary MakeSingleRunSummary(string unit, double value) =>
-        new(unit, 1, value, value, value, value, 0.0, 0.0, false);
 
     private static OptionalMetricValue ToOptionalMedian(List<double> values, string unit, int validSamples, string unavailableReason)
     {

@@ -29,6 +29,7 @@ internal sealed record MeasureOptions(
 internal static class HeadlessScenarios
 {
     public const string SimEmptyControl = "sim-empty-control";
+    public const string Gameplay = "gameplay-patrol";
     public const string SimWorkload = "sim-workload";
     public const string PhysicsRigid = "physics-rigid";
     public const string PhysicsVehicleOff = "physics-vehicle-off";
@@ -36,6 +37,7 @@ internal static class HeadlessScenarios
 
     public static bool IsHeadlessScenario(string id) =>
         string.Equals(id, SimEmptyControl, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(id, Gameplay, StringComparison.OrdinalIgnoreCase) ||
         string.Equals(id, SimWorkload, StringComparison.OrdinalIgnoreCase) ||
         string.Equals(id, PhysicsRigid, StringComparison.OrdinalIgnoreCase) ||
         string.Equals(id, PhysicsVehicleOff, StringComparison.OrdinalIgnoreCase) ||
@@ -55,7 +57,7 @@ internal static class HeadlessScenarios
             var run = scenarioId switch
             {
                 SimEmptyControl => RunEmptyHostControl(runIndex, options, fixedDt, cancellationToken),
-                SimWorkload => RunSimulationWorkload(runIndex, options, fixedDt, cancellationToken),
+                SimWorkload or Gameplay => RunSimulationWorkload(runIndex, options, fixedDt, cancellationToken),
                 PhysicsRigid => RunPhysicsRigid(runIndex, options, (float)fixedDt, cancellationToken),
                 PhysicsVehicleOff => RunPhysicsVehicle(runIndex, options, (float)fixedDt, trackContacts: false, cancellationToken),
                 PhysicsVehicleOn => RunPhysicsVehicle(runIndex, options, (float)fixedDt, trackContacts: true, cancellationToken),
@@ -76,9 +78,9 @@ internal static class HeadlessScenarios
             ["measuredFrames"] = options.MeasuredFrames.ToString(CultureInfo.InvariantCulture),
             ["fixedHz"] = "60"
         };
-        if (scenarioId is SimWorkload or PhysicsRigid)
+        if (scenarioId is SimWorkload or Gameplay or PhysicsRigid)
             parameters["entities"] = options.Entities.ToString(CultureInfo.InvariantCulture);
-        if (scenarioId is PhysicsRigid or PhysicsVehicleOff or PhysicsVehicleOn)
+        if (scenarioId is Gameplay or PhysicsRigid or PhysicsVehicleOff or PhysicsVehicleOn)
             parameters["workers"] = options.Workers.ToString(CultureInfo.InvariantCulture);
         if (scenarioId == PhysicsVehicleOff)
             parameters["vehicleContactTracking"] = "false";
@@ -98,7 +100,7 @@ internal static class HeadlessScenarios
             vSyncEnabled: null,
             renderScale: null,
             fixedFrequencyHz: 60.0,
-            workerCount: scenarioId.StartsWith("physics-", StringComparison.Ordinal) ? options.Workers : 1,
+            workerCount: scenarioId == Gameplay || scenarioId.StartsWith("physics-", StringComparison.Ordinal) ? options.Workers : 1,
             vulkanValidationEnabled: null,
             activeInstrumentation: instrumentation.ToArray());
 
@@ -217,8 +219,15 @@ internal static class HeadlessScenarios
         CancellationToken cancellationToken)
     {
         var initStart = Stopwatch.GetTimestamp();
+        var patrol = options.ScenarioId == Gameplay;
+        using var world = patrol ? new PhysicsWorld(new Vector3(0, -9.81f, 0), workerThreadCount: options.Workers) : null;
+        if (world is not null)
+            world.AddStaticBox(new Vector3(80, 1, 80), new Vector3(0, -.5f, 0));
+        using var character = world is null ? null : new CharacterController(world, new CharacterControllerSettings(), Vector3.Zero);
         var recorder = options.EnableRegions
-            ? new PerformanceRegionRecorder(["simulation.kinematics", "simulation.spatial_query"], options.MeasuredFrames, options.EnableAllocations)
+            ? new PerformanceRegionRecorder(patrol
+                ? ["simulation.kinematics", "simulation.spatial_query", "gameplay.character", "physics.world_step"]
+                : ["simulation.kinematics", "simulation.spatial_query"], options.MeasuredFrames, options.EnableAllocations)
             : null;
         var state = new DeterministicParticleState(options.Entities, options.Seed);
         var kinematics = new KinematicsSubsystem(state, recorder, regionIndex: 0);
@@ -227,6 +236,8 @@ internal static class HeadlessScenarios
         using var builder = new GameHostBuilder();
         builder.AddSubsystem(kinematics);
         builder.AddSubsystem(spatial);
+        var player = world is null ? null : new PatrolSubsystem(world, character!, recorder);
+        if (player is not null) builder.AddSubsystem(player);
         using var host = builder.Build();
         host.Initialize();
         var initMs = Stopwatch.GetElapsedTime(initStart).TotalMilliseconds;
@@ -239,6 +250,7 @@ internal static class HeadlessScenarios
         }
         var warmupMs = Stopwatch.GetElapsedTime(warmupStart).TotalMilliseconds;
 
+        if (player is not null) player.Measuring = true;
         kinematics.RecordingEnabled = options.EnableRegions;
         spatial.RecordingEnabled = options.EnableRegions;
 
@@ -272,7 +284,10 @@ internal static class HeadlessScenarios
         var checksum = state.ComputeChecksum();
         var verified = actualTicks == options.MeasuredFrames &&
                        state.Count == options.Entities &&
-                       spatial.LastNeighborPairs > 0 &&
+                       kinematics.Updates == options.WarmupFrames + actualTicks &&
+                       spatial.Queries == (long)(options.WarmupFrames + actualTicks) * state.Count * (Math.Min(state.Count, 32) - 1) &&
+                       (player is null || (player.Steps == actualTicks && player.Distance > 0 &&
+                           float.IsFinite(player.Distance) && character!.State.IsGrounded)) &&
                        double.IsFinite(checksum);
 
         return new PerformanceRunMeasurement(
@@ -297,8 +312,8 @@ internal static class HeadlessScenarios
                 Verified: verified,
                 ExpectedSteps: options.MeasuredFrames,
                 ActualSteps: actualTicks,
-                ObjectCount: state.Count,
-                StateChecksum: string.Create(CultureInfo.InvariantCulture, $"posSum={checksum:F4};pairs={spatial.LastNeighborPairs}"),
+                ObjectCount: state.Count + (patrol ? 1 : 0),
+                StateChecksum: string.Create(CultureInfo.InvariantCulture, $"posSum={checksum:F4};pairs={spatial.LastNeighborPairs};queries={spatial.Queries};patrolSteps={player?.Steps ?? 0}"),
                 FailureReason: verified ? null : "Simulation workload failed step, entity, or neighbor invariants."));
     }
 
@@ -310,16 +325,20 @@ internal static class HeadlessScenarios
     {
         var initStart = Stopwatch.GetTimestamp();
         using var world = new PhysicsWorld(new Vector3(0f, -9.81f, 0f), workerThreadCount: options.Workers);
-        world.AddStaticBox(new Vector3(200f, 1f, 200f), new Vector3(0f, -0.5f, 0f));
+
 
         var rng = new Random(options.Seed);
         var handles = new PhysicsBodyId[options.Entities];
+        double initialHeight = 0;
         var grid = Math.Max(1, (int)Math.Ceiling(Math.Sqrt(options.Entities)));
+        var floorSize = Math.Max(200f, grid * 1.15f + 4);
+        world.AddStaticBox(new Vector3(floorSize, 1, floorSize), new Vector3(0, -.5f, 0));
         for (var i = 0; i < options.Entities; i++)
         {
             var x = (i % grid - grid * 0.5f) * 1.15f + (float)(rng.NextDouble() - 0.5) * 0.05f;
             var z = (i / grid - grid * 0.5f) * 1.15f + (float)(rng.NextDouble() - 0.5) * 0.05f;
             var y = 0.6f + (i % 4) * 1.05f;
+            initialHeight += y;
             handles[i] = world.AddDynamicBox(new Vector3(1f, 1f, 1f), new Vector3(x, y, z), Quaternion.Identity, 10f);
         }
         var initMs = Stopwatch.GetElapsedTime(initStart).TotalMilliseconds;
@@ -341,6 +360,7 @@ internal static class HeadlessScenarios
         var gc2Before = GC.CollectionCount(2);
         var allocBefore = options.EnableAllocations ? GC.GetAllocatedBytesForCurrentThread() : 0L;
 
+        var measuredSteps = 0;
         for (var i = 0; i < options.MeasuredFrames; i++)
         {
             if ((i & 15) == 0)
@@ -348,6 +368,7 @@ internal static class HeadlessScenarios
             var t0 = Stopwatch.GetTimestamp();
             var token = recorder is not null ? recorder.BeginRegion(0) : default;
             world.Step(fixedDt);
+            measuredSteps++;
             if (recorder is not null)
                 recorder.EndRegion(in token);
             var t1 = Stopwatch.GetTimestamp();
@@ -363,13 +384,14 @@ internal static class HeadlessScenarios
         for (var i = 0; i < handles.Length; i++)
         {
             var pose = world.GetBodyState(handles[i]);
-            if (float.IsFinite(pose.Position.X) && float.IsFinite(pose.Position.Y) && float.IsFinite(pose.Position.Z))
+            if (float.IsFinite(pose.Position.X) && float.IsFinite(pose.Position.Y) && pose.Position.Y > 0 && float.IsFinite(pose.Position.Z))
             {
                 finiteCount++;
                 heightSum += pose.Position.Y;
             }
         }
-        var verified = finiteCount == handles.Length && heightSum > 0.0;
+        var verified = finiteCount == handles.Length && heightSum < initialHeight &&
+                       heightSum > handles.Length * .35 && measuredSteps == options.MeasuredFrames;
 
         return new PerformanceRunMeasurement(
             RunIndex: runIndex,
@@ -383,7 +405,7 @@ internal static class HeadlessScenarios
                 PipelineCreationMs: null),
             WallFrameTimeMs: frameDist,
             Regions: recorder?.SummarizeAll() ?? [],
-            SimulationSteps: options.MeasuredFrames,
+            SimulationSteps: measuredSteps,
             DiscardedTimeMs: 0.0,
             Memory: memory,
             GpuTiming: null,
@@ -392,7 +414,7 @@ internal static class HeadlessScenarios
             Invariants: new WorkloadInvariantSummary(
                 Verified: verified,
                 ExpectedSteps: options.MeasuredFrames,
-                ActualSteps: options.MeasuredFrames,
+                ActualSteps: measuredSteps,
                 ObjectCount: handles.Length,
                 StateChecksum: string.Create(CultureInfo.InvariantCulture, $"bodies={finiteCount};ySum={heightSum:F3}"),
                 FailureReason: verified ? null : "Physics rigid-body invariants failed (non-finite or collapsed bodies)."));
@@ -434,12 +456,14 @@ internal static class HeadlessScenarios
             : null;
         var frameSamples = new double[options.MeasuredFrames];
         var startPos = vehicle.State.Position;
+        var contactReads = 0;
         var drainedTotal = 0;
         var gc0Before = GC.CollectionCount(0);
         var gc1Before = GC.CollectionCount(1);
         var gc2Before = GC.CollectionCount(2);
         var allocBefore = options.EnableAllocations ? GC.GetAllocatedBytesForCurrentThread() : 0L;
 
+        var measuredSteps = 0;
         for (var i = 0; i < options.MeasuredFrames; i++)
         {
             if ((i & 15) == 0)
@@ -452,12 +476,16 @@ internal static class HeadlessScenarios
 
             var wTok = recorder is not null ? recorder.BeginRegion(1) : default;
             world.Step(fixedDt);
+            measuredSteps++;
             if (recorder is not null) recorder.EndRegion(in wTok);
 
             var rTok = recorder is not null ? recorder.BeginRegion(2) : default;
             vehicle.RefreshState();
             if (trackContacts)
+            {
                 drainedTotal += vehicle.DrainContacts(contactBuf);
+                contactReads++;
+            }
             if (recorder is not null) recorder.EndRegion(in rTok);
 
             var t1 = Stopwatch.GetTimestamp();
@@ -470,7 +498,8 @@ internal static class HeadlessScenarios
 
         var endPos = vehicle.State.Position;
         var movedDistance = Vector3.Distance(startPos, endPos);
-        var verified = float.IsFinite(movedDistance) && movedDistance > 0.01f;
+        var verified = float.IsFinite(movedDistance) && movedDistance > 0 &&
+            measuredSteps == options.MeasuredFrames && contactReads == (trackContacts ? measuredSteps : 0);
 
         return new PerformanceRunMeasurement(
             RunIndex: runIndex,
@@ -484,7 +513,7 @@ internal static class HeadlessScenarios
                 PipelineCreationMs: null),
             WallFrameTimeMs: frameDist,
             Regions: recorder?.SummarizeAll() ?? [],
-            SimulationSteps: options.MeasuredFrames,
+            SimulationSteps: measuredSteps,
             DiscardedTimeMs: 0.0,
             Memory: memory,
             GpuTiming: null,
@@ -493,9 +522,9 @@ internal static class HeadlessScenarios
             Invariants: new WorkloadInvariantSummary(
                 Verified: verified,
                 ExpectedSteps: options.MeasuredFrames,
-                ActualSteps: options.MeasuredFrames,
+                ActualSteps: measuredSteps,
                 ObjectCount: 21,
-                StateChecksum: string.Create(CultureInfo.InvariantCulture, $"moved={movedDistance:F3};contacts={drainedTotal}"),
+                StateChecksum: string.Create(CultureInfo.InvariantCulture, $"moved={movedDistance:F3};reads={contactReads};contacts={drainedTotal}"),
                 FailureReason: verified ? null : "Vehicle failed to advance deterministically."));
     }
 
@@ -559,17 +588,49 @@ internal static class HeadlessScenarios
         }
     }
 
+    // A real controller and world share the host with the agent update and proximity queries.
+    private sealed class PatrolSubsystem(PhysicsWorld world, CharacterController character,
+        PerformanceRegionRecorder? recorder) : GameSubsystem
+    {
+        public override int ExecutionOrder => 30;
+        public bool Measuring { get; set; }
+        public int Steps { get; private set; }
+        public float Distance { get; private set; }
+        private float _direction = 1;
+
+        protected override void OnFixedUpdate(in FixedStepContext context)
+        {
+            var timer = Measuring ? recorder : null;
+            var move = timer?.BeginRegion(2) ?? default;
+            var before = character.State.Position;
+            if (before.X >= 10) _direction = -1;
+            if (before.X <= -10) _direction = 1;
+            var after = character.Step(new CharacterInput(new Vector2(3 * _direction, 0), false), context.StepSecondsF);
+            timer?.EndRegion(in move);
+            var physics = timer?.BeginRegion(3) ?? default;
+            world.Step(context.StepSecondsF);
+            timer?.EndRegion(in physics);
+            if (Measuring)
+            {
+                Steps++;
+                Distance += MathF.Abs(after.Position.X - before.X);
+            }
+        }
+    }
+
     private sealed class KinematicsSubsystem(
         DeterministicParticleState state,
         PerformanceRegionRecorder? recorder,
         int regionIndex) : GameSubsystem
     {
         public override int ExecutionOrder => 10;
+        public int Updates { get; private set; }
         public bool RecordingEnabled { get; set; }
 
         protected override void OnFixedUpdate(in FixedStepContext context)
         {
             var token = RecordingEnabled && recorder is not null ? recorder.BeginRegion(regionIndex) : default;
+            Updates++;
             var dt = (float)context.StepSeconds;
             var positions = state.Positions;
             var velocities = state.Velocities;
@@ -593,6 +654,7 @@ internal static class HeadlessScenarios
     {
         public override int ExecutionOrder => 20;
         public bool RecordingEnabled { get; set; }
+        public long Queries { get; private set; }
         public int LastNeighborPairs { get; private set; }
 
         protected override void OnFixedUpdate(in FixedStepContext context)
@@ -602,16 +664,19 @@ internal static class HeadlessScenarios
             var n = positions.Length;
             var window = Math.Min(n, 32);
             var pairs = 0;
+            long comparisons = 0;
             for (var i = 0; i < n; i++)
             {
                 var a = positions[i];
                 for (var offset = 1; offset < window; offset++)
                 {
+                    comparisons++;
                     var b = positions[(i + offset) % n];
                     if (Vector3.DistanceSquared(a, b) < 16f)
                         pairs++;
                 }
             }
+            Queries += comparisons;
             LastNeighborPairs = pairs;
             if (RecordingEnabled && recorder is not null)
                 recorder.EndRegion(in token);

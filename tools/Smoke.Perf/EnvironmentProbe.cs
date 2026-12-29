@@ -24,7 +24,7 @@ internal static class EnvironmentProbe
             GitCommit: TryGetGitCommit(),
             BuildConfiguration: GetBuildConfiguration(),
             RuntimeDescription: RuntimeInformation.FrameworkDescription,
-            SdkVersion: Environment.Version.ToString(),
+            SdkVersion: BuildSdk.Version,
             OsDescription: SanitizeOsDescription(),
             ProcessArchitecture: RuntimeInformation.ProcessArchitecture.ToString(),
             CpuDescription: GetCpuDescription(),

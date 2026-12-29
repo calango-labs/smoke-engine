@@ -118,14 +118,18 @@ dotnet run --project tools/Smoke.Perf -c Release -- compare --baseline "$run/bas
 
 Run `dotnet run --project tools/Smoke.Perf -c Release -- list-scenarios` to inspect built-in scenarios:
 
-- Headless: `sim-empty-control` (empty `GameHost` control), `sim-workload` (`GameHost` with two opt-in regions: `simulation.kinematics` and `simulation.spatial_query`), `physics-rigid` (`PhysicsWorld` with vehicles disabled), and the optional feature pair `physics-vehicle-off` / `physics-vehicle-on` (vehicle contact tracking off vs on).
+- Headless: `sim-empty-control` (empty `GameHost` control), `sim-workload` (`GameHost` with two opt-in regions: `simulation.kinematics` and `simulation.spatial_query`), `physics-rigid` (`PhysicsWorld` with vehicles disabled), `gameplay-patrol` (agent updates, proximity queries, character movement and a real physics step inside the same fixed-step host), and the optional feature pair `physics-vehicle-off` / `physics-vehicle-on` (vehicle contact tracking off vs on).
 - Rendered GPU (explicit Windows/macOS Vulkan): `render-shadows-scene` (instanced 3D geometry with directional shadows and GPU timestamps) and the optional feature pair `render-clouds-off` / `render-clouds-on`.
 
 Each measurement writes a versioned `measurement.json` and `summary.txt` into a fresh output directory without overwriting existing files. Startup, loading, and warmup are recorded separately from the steady-state window; reused in-process runs are labeled `warm-host-reused-process` rather than cold start. GPU timing reuses `VulkanGpuTimer` via `IViewportRendererDiagnostics` and correlates samples strictly to presented frame indices (`GpuTimingCorrelator`) without recycling stale `LastCompletedGpuTiming` values or issuing per-frame `DeviceWaitIdle`. `estimatedPostMs` is reported as a computed residual (`max(0, total - shadow - scene)`), not an independent pass timestamp. Unobserved optional metrics stay `null` with an explicit reason and valid sample count.
 
+Use a different, nonexistent output directory for each invocation. The runner publishes the report and summary together. Exit codes are 0 for success, 1 for regression, 2 for incompatible runs and 3 for invalid data or infrastructure failure. Compare rebuilds statistics from measured runs and applies the baseline budget. Match SDK, runtime, device, driver, frame counts, regions and instrumentation settings. Missing allocation measurements stay null. An uninstrumented run cannot prove a zero-allocation budget.
+
+The patrol summary orders CPU regions by median of per-run means. Compare the same seed and entity count with identical switches. Inspect the per-run distributions and repeat noisy measurements before attributing a change to a subsystem. Rendered workloads verify presented frames separately from fixed simulation steps. The graphics API version and the device's raw driver version are separate fields.
+
 ### External consumers
 
-Games and external tools can reference `Smoke.Diagnostics` (without any test assembly references) to record opt-in regions (`PerformanceRegionRecorder`), correlate GPU timestamps (`GpuTimingCorrelator`), serialize a `PerformanceReport`, or import a `smoke-benchmarks` `BenchmarkResult` via `PerformanceReportSerializer.FromExternalSmokeBenchmarkJson` and evaluate regressions with `PerformanceComparator.Compare`.
+Games and external tools can reference `Smoke.Diagnostics` (without any test assembly references) to record opt-in regions (`PerformanceRegionRecorder`), correlate GPU timestamps (`GpuTimingCorrelator`), serialize a `PerformanceReport`, or import a `smoke-benchmarks` `BenchmarkResult` via `PerformanceReportSerializer.FromExternalSmokeBenchmarkJson` and evaluate regressions with `PerformanceComparator.Compare`. Imported GC allocation is process-wide. Thread allocation, retained heap and current working set remain unavailable. Match external hardware and build settings before importing, since the external format omits them.
 
 ## Windows x64 Native AOT
 

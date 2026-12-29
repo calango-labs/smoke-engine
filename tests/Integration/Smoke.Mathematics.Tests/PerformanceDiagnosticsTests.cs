@@ -1,5 +1,4 @@
 using Smoke.Diagnostics;
-using System.Diagnostics;
 using System.Globalization;
 using Xunit;
 
@@ -100,6 +99,9 @@ public sealed class PerformanceDiagnosticsTests
     public void RegionRecorderDistinguishesTwoRegionsWithoutAllocating()
     {
         var recorder = new PerformanceRegionRecorder(["region.fast", "region.slow"], maxSamplesPerRegion: 10, measureThreadAllocations: true);
+        var warm = recorder.BeginRegion(0);
+        recorder.EndRegion(in warm);
+        recorder.Reset();
         var beforeAlloc = GC.GetAllocatedBytesForCurrentThread();
         for (var i = 0; i < 10; i++)
         {
@@ -107,7 +109,6 @@ public sealed class PerformanceDiagnosticsTests
             recorder.EndRegion(in fast);
 
             var slow = recorder.BeginRegion(1);
-            Thread.SpinWait(500);
             recorder.EndRegion(in slow);
         }
         var allocated = GC.GetAllocatedBytesForCurrentThread() - beforeAlloc;
@@ -119,7 +120,19 @@ public sealed class PerformanceDiagnosticsTests
         Assert.Equal("region.slow", summaries[1].Name);
         Assert.Equal(10, summaries[0].Distribution.Count);
         Assert.Equal(10, summaries[1].Distribution.Count);
-        Assert.True(summaries[1].Distribution.Mean >= summaries[0].Distribution.Mean);
+    }
+
+    [Fact]
+    public void RegionRecorderKeepsIndependentDistributions()
+    {
+        var recorder = new PerformanceRegionRecorder(["fast", "slow"], 2);
+        recorder.RecordMilliseconds(1, 8);
+        recorder.RecordMilliseconds(0, 1);
+        recorder.RecordMilliseconds(1, 4);
+        recorder.RecordMilliseconds(0, 3);
+        var summaries = recorder.SummarizeAll();
+        Assert.Equal(2, summaries[0].Distribution.Mean);
+        Assert.Equal(6, summaries[1].Distribution.Mean);
     }
 
     [Fact]
@@ -199,7 +212,7 @@ public sealed class PerformanceDiagnosticsTests
         var unitRes = PerformanceComparator.Compare(baseline, badUnit);
         Assert.Equal(PerformanceDecisionStatus.Inconclusive, unitRes.Status);
         Assert.Equal(2, unitRes.ExitCode);
-        Assert.Contains(unitRes.Violations, static v => v.Code == "PERF_UNIT_MISMATCH");
+        Assert.Contains(unitRes.CompatibilityMismatches, static v => v.Code == "PERF_UNIT_MISMATCH");
 
         // 8. Divergent GPU driver -> Inconclusive
         var badDriver = same with
@@ -213,10 +226,7 @@ public sealed class PerformanceDiagnosticsTests
         // 9. Optional missing metric does NOT mask mandatory failure
         var optMissingAndP95Fail = p95Only with
         {
-            Aggregate = p95Only.Aggregate with
-            {
-                GpuShadowMeanMs = new OptionalMetricValue(null, "ms", 0, "Shadow pass disabled.")
-            }
+            Runs = [p95Only.Runs[0] with { GpuTiming = p95Only.Runs[0].GpuTiming!.Value with { ShadowMs = null } }]
         };
         var optMaskRes = PerformanceComparator.Compare(baseline, optMissingAndP95Fail);
         Assert.Equal(PerformanceDecisionStatus.Regression, optMaskRes.Status);
@@ -225,10 +235,7 @@ public sealed class PerformanceDiagnosticsTests
         // 10. Required GPU metric missing -> fails
         var reqMissing = same with
         {
-            Aggregate = same.Aggregate with
-            {
-                GpuTotalMeanMs = new OptionalMetricValue(null, "ms", 0, "GPU timer failed.")
-            }
+            Runs = [same.Runs[0] with { GpuTiming = null }]
         };
         var reqMissingRes = PerformanceComparator.Compare(baseline, reqMissing);
         Assert.Equal(PerformanceDecisionStatus.Regression, reqMissingRes.Status);
@@ -240,8 +247,8 @@ public sealed class PerformanceDiagnosticsTests
     {
         // Demonstrates an external game/tool consumer feeding typed samples using ONLY Smoke.Diagnostics
         // (zero references to Smoke.Testing) and pinpointing a controlled regression in one region.
-        var baseReport = CreateExternalConsumerReport(commit: "base-rev", extraWorkIterations: 0);
-        var regressedReport = CreateExternalConsumerReport(commit: "cand-rev", extraWorkIterations: 4000);
+        var baseReport = CreateExternalConsumerReport(commit: "base-rev", navigationMs: 1);
+        var regressedReport = CreateExternalConsumerReport(commit: "cand-rev", navigationMs: 2);
 
         var comparison = PerformanceComparator.Compare(baseReport, regressedReport);
         Assert.Equal(PerformanceDecisionStatus.Regression, comparison.Status);
@@ -253,14 +260,21 @@ public sealed class PerformanceDiagnosticsTests
     public void ExternalSmokeBenchmarksFixtureImportsCleanlyAndCompares()
     {
         const string baseLine =
-            """ENGINE_RESULT:{"engine":"smoke","mode":"aot","scenario":"physics_box_rain","startupMs":14.2,"frames":300,"avgMs":1.20,"p50Ms":1.15,"p95Ms":1.45,"p99Ms":1.70,"fps":833.3,"peakMemoryMb":42.5,"gcAllocatedMb":0.0,"gen0":0,"gen1":0,"gen2":0}""";
+            """ENGINE_RESULT:{"engine":"smoke","mode":"aot","scenario":"physics_box_rain","startupMs":14.2,"frames":300,"avgMs":1.20,"p50Ms":1.15,"p95Ms":1.45,"p99Ms":1.70,"fps":833.3,"peakMemoryMb":42.5,"gcAllocatedMb":2.5,"gen0":0,"gen1":0,"gen2":0}""";
         const string candLine =
-            """ENGINE_RESULT:{"engine":"smoke","mode":"aot","scenario":"physics_box_rain","startupMs":14.0,"frames":300,"avgMs":1.55,"p50Ms":1.50,"p95Ms":1.90,"p99Ms":2.10,"fps":645.2,"peakMemoryMb":43.0,"gcAllocatedMb":0.0,"gen0":0,"gen1":0,"gen2":0}""";
+            """ENGINE_RESULT:{"engine":"smoke","mode":"aot","scenario":"physics_box_rain","startupMs":14.0,"frames":300,"avgMs":1.55,"p50Ms":1.50,"p95Ms":1.90,"p99Ms":2.10,"fps":645.2,"peakMemoryMb":43.0,"gcAllocatedMb":2.5,"gen0":0,"gen1":0,"gen2":0}""";
 
         var baseline = PerformanceReportSerializer.FromExternalSmokeBenchmarkJson(baseLine, seed: 1337, gitCommit: "base123");
         var candidate = PerformanceReportSerializer.FromExternalSmokeBenchmarkJson(candLine, seed: 1337, gitCommit: "cand456");
 
         Assert.Equal("physics_box_rain", baseline.ScenarioId);
+        var memory = Assert.Single(baseline.Runs).Memory;
+        Assert.Equal(2621440L, memory.ProcessGcAllocatedBytes);
+        Assert.Null(memory.ManagedHeapBytes);
+        Assert.Null(memory.ThreadAllocatedBytes);
+        Assert.Null(memory.ProcessWorkingSetBytes);
+        Assert.Null(baseline.Aggregate.ManagedHeapBytesMedian);
+        Assert.Null(baseline.Aggregate.ThreadAllocatedBytesMax);
         Assert.Null(baseline.Aggregate.GpuTotalMeanMs.Value);
         Assert.NotNull(baseline.Aggregate.GpuTotalMeanMs.UnavailableReason);
 
@@ -270,25 +284,46 @@ public sealed class PerformanceDiagnosticsTests
         Assert.Contains(cmp.Violations, static v => v.Code == "PERF_CPU_P95_REGRESSION");
     }
 
-    private static PerformanceReport CreateExternalConsumerReport(string commit, int extraWorkIterations)
+    [Fact]
+    public void RejectsIncompleteWorkAndRebuildsStaleAggregates()
+    {
+        var report = CreateSyntheticReport("base", 1, 2, 0, null);
+        var run = report.Runs.Single();
+        void Reject(PerformanceRunMeasurement invalid) =>
+            Assert.Throws<InvalidDataException>(() => PerformanceComparator.Compare(report, report with { Runs = [invalid] }));
+
+        Reject(run with { SimulationSteps = 59 });
+        Reject(run with { WallFrameTimeMs = run.WallFrameTimeMs with { Count = 10 } });
+        Reject(run with { WallFrameTimeMs = run.WallFrameTimeMs with { Mean = double.NaN } });
+        Reject(run with { Invariants = run.Invariants with { Verified = false } });
+        Reject(run with { Memory = run.Memory with { ThreadAllocatedBytes = null } });
+        var stale = report with { Runs = [run with { Memory = run.Memory with
+            { ThreadAllocatedBytes = 60, ThreadAllocatedBytesPerFrame = 1 } }] };
+        Assert.Equal(PerformanceDecisionStatus.Regression, PerformanceComparator.Compare(report, stale).Status);
+        var differentSdk = report with { Environment = report.Environment with { SdkVersion = "other" } };
+        Assert.Equal(PerformanceDecisionStatus.Inconclusive, PerformanceComparator.Compare(report, differentSdk).Status);
+    }
+
+    [Fact]
+    public void MissingRegionIsNotAnOptimization()
+    {
+        var baseline = CreateExternalConsumerReport("base", 1);
+        var candidate = CreateExternalConsumerReport("candidate", 1);
+        candidate.Runs[0].Regions.RemoveAt(1);
+        var result = PerformanceComparator.Compare(baseline, candidate);
+        Assert.Equal(PerformanceDecisionStatus.Inconclusive, result.Status);
+        Assert.Contains(result.CompatibilityMismatches, m => m.Code == "PERF_INCOMPATIBLE_REGIONS");
+    }
+
+    private static PerformanceReport CreateExternalConsumerReport(string commit, double navigationMs)
     {
         var recorder = new PerformanceRegionRecorder(["game.input_step", "game.ai_navigation"], maxSamplesPerRegion: 30);
         var frameSamples = new double[30];
-        var acc = 0.0;
-        for (var i = 0; i < 30; i++)
+        for (var i = 0; i < frameSamples.Length; i++)
         {
-            var t0 = Stopwatch.GetTimestamp();
-
-            var inputTok = recorder.BeginRegion(0);
-            acc += Math.Sin(i * 0.1);
-            recorder.EndRegion(in inputTok);
-
-            var aiTok = recorder.BeginRegion(1);
-            for (var k = 0; k < 200 + extraWorkIterations; k++)
-                acc += Math.Sqrt(k + 1.0);
-            recorder.EndRegion(in aiTok);
-
-            frameSamples[i] = Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+            recorder.RecordMilliseconds(0, .25);
+            recorder.RecordMilliseconds(1, navigationMs);
+            frameSamples[i] = .25 + navigationMs;
         }
 
         FrameSampleStatistics.TrySummarize(frameSamples, out var frameDist);
@@ -303,7 +338,7 @@ public sealed class PerformanceDiagnosticsTests
             GpuTiming: null,
             RenderCounters: null,
             GpuMemory: null,
-            Invariants: new WorkloadInvariantSummary(true, 30, 30, 1, acc.ToString("F2", CultureInfo.InvariantCulture)));
+            Invariants: new WorkloadInvariantSummary(true, 30, 30, 1, "30 updates"));
 
         var budgets = new PerformanceBudgetPolicy(MaxAllocatedBytes: 0, ZeroBaselineAbsoluteToleranceMs: 0.005);
         var aggregate = PerformanceReportSerializer.AggregateRuns([run], budgets);

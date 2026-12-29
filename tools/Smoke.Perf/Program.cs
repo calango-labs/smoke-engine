@@ -28,6 +28,7 @@ public static class Program
     {
         Console.WriteLine("Headless scenarios (cross-platform, no GPU/window):");
         Console.WriteLine("  sim-empty-control    Empty GameHost control (0 subsystems, 0 steady-state allocations)");
+        Console.WriteLine("  gameplay-patrol      GameHost agents, proximity queries, moving character and physics world");
         Console.WriteLine("  sim-workload         Seeded GameHost simulation with 2 opt-in regions (kinematics, spatial_query)");
         Console.WriteLine("  physics-rigid        PhysicsWorld rigid-body stack with vehicles disabled");
         Console.WriteLine("  physics-vehicle-off  PhysicsWorld vehicle with contact tracking disabled");
@@ -147,8 +148,7 @@ public static class Program
 
             var resolvedOutDir = Path.GetFullPath(outputDir);
             var reportPath = Path.Combine(resolvedOutDir, "measurement.json");
-            var summaryPath = Path.Combine(resolvedOutDir, "summary.txt");
-            if (File.Exists(reportPath))
+            if (Directory.Exists(resolvedOutDir) || File.Exists(resolvedOutDir))
                 return FailInfra($"Refusing to overwrite existing measurement at '{reportPath}'. Use a fresh --output directory.");
 
             var measureOptions = new MeasureOptions(
@@ -192,21 +192,9 @@ public static class Program
             if (!report.Aggregate.AllInvariantsVerified)
                 return FailInfra($"Scenario '{report.ScenarioId}' failed workload invariant verification; refusing to write a valid baseline.");
 
-            Directory.CreateDirectory(resolvedOutDir);
-            var tempReportPath = Path.Combine(resolvedOutDir, $".measurement-{Guid.NewGuid():N}.tmp");
-            try
-            {
-                PerformanceReportSerializer.WriteToFile(tempReportPath, report);
-                File.Move(tempReportPath, reportPath);
-            }
-            finally
-            {
-                if (File.Exists(tempReportPath))
-                    File.Delete(tempReportPath);
-            }
-
+            timeoutCts.Token.ThrowIfCancellationRequested();
             var summary = FormatMeasurementSummary(report);
-            File.WriteAllText(summaryPath, summary + Environment.NewLine, new UTF8Encoding(false));
+            Publish(resolvedOutDir, "measurement.json", path => PerformanceReportSerializer.WriteToFile(path, report), summary);
             Console.WriteLine(summary);
             Console.WriteLine($"Report: {reportPath}");
             return (int)PerformanceDecisionStatus.Passed;
@@ -257,18 +245,14 @@ public static class Program
 
             var resolvedOutDir = Path.GetFullPath(outputDir);
             var comparisonPath = Path.Combine(resolvedOutDir, "comparison.json");
-            var summaryPath = Path.Combine(resolvedOutDir, "summary.txt");
-            if (File.Exists(comparisonPath))
+            if (Directory.Exists(resolvedOutDir) || File.Exists(resolvedOutDir))
                 return FailInfra($"Refusing to overwrite existing comparison at '{comparisonPath}'. Use a fresh --output directory.");
 
             var baseline = PerformanceReportSerializer.ReadFromFile(baselinePath);
             var candidate = PerformanceReportSerializer.ReadFromFile(candidatePath);
             var result = PerformanceComparator.Compare(baseline, candidate);
 
-            Directory.CreateDirectory(resolvedOutDir);
-            PerformanceComparator.WriteToFile(comparisonPath, result);
-            File.WriteAllText(summaryPath, result.ShortSummary + Environment.NewLine, new UTF8Encoding(false));
-
+            Publish(resolvedOutDir, "comparison.json", path => PerformanceComparator.WriteToFile(path, result), result.ShortSummary);
             Console.WriteLine(result.ShortSummary);
             if (result.Violations.Count > 0)
             {
@@ -294,6 +278,30 @@ public static class Program
         }
     }
 
+    // Stage both files beside the destination. Directory.Move refuses an existing target,
+    // including one created by a second runner after the initial check.
+    private static void Publish(string destination, string reportName, Action<string> writeReport, string summary)
+    {
+        destination = Path.TrimEndingDirectorySeparator(destination);
+        var staging = Directory.CreateDirectory(destination + ".tmp-" + Guid.NewGuid().ToString("N"));
+        var reportPath = Path.Combine(staging.FullName, reportName);
+        var summaryPath = Path.Combine(staging.FullName, "summary.txt");
+        try
+        {
+            writeReport(reportPath);
+            using (var file = new FileStream(summaryPath, FileMode.CreateNew, FileAccess.Write))
+                file.Write(Encoding.UTF8.GetBytes(summary + Environment.NewLine));
+            Directory.Move(staging.FullName, destination);
+        }
+        catch
+        {
+            File.Delete(reportPath);
+            File.Delete(summaryPath);
+            staging.Delete();
+            throw;
+        }
+    }
+
     private static string FormatMeasurementSummary(PerformanceReport report)
     {
         var agg = report.Aggregate;
@@ -310,7 +318,9 @@ public static class Program
         if (agg.DrawCalls.Value is { } draws)
             sb.Append(CultureInfo.InvariantCulture, $" | draws={draws:F0}");
         sb.Append(CultureInfo.InvariantCulture,
-            $" | allocMax={agg.ThreadAllocatedBytesMax} B | ws={agg.ProcessWorkingSetBytesMedian / (1024.0 * 1024.0):F1} MB | gc={agg.GcGen0Total}/{agg.GcGen1Total}/{agg.GcGen2Total}");
+            $" | allocMax={agg.ThreadAllocatedBytesMax?.ToString(CultureInfo.InvariantCulture) ?? "not-measured"} | ws={agg.ProcessWorkingSetBytesMedian / (1024.0 * 1024.0):F1} MB | gc={agg.GcGen0Total}/{agg.GcGen1Total}/{agg.GcGen2Total}");
+        foreach (var region in agg.RegionMeanMs.OrderByDescending(pair => pair.Value.Median))
+            sb.Append(CultureInfo.InvariantCulture, $" | {region.Key}={region.Value.Median:F4} ms");
         if (agg.HighNoiseWarning)
             sb.Append(" | HIGH-NOISE-WARNING");
         return sb.ToString();

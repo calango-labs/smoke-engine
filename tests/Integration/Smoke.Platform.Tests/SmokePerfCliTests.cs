@@ -7,6 +7,51 @@ namespace Smoke.Platform.Tests;
 public sealed class SmokePerfCliTests
 {
     [Fact]
+    public async Task PatrolMeasuresActualSubsystemsAndRejectsIncompatibleOrEmptyReports()
+    {
+        var root = Directory.CreateTempSubdirectory("smoke-perf-");
+        try
+        {
+            string PathFor(string name) => Path.Combine(root.FullName, name);
+            Task<int> Measure(string dir, params string[] extra) => Smoke.Perf.Program.Main([
+                "measure", "--scenario", "gameplay-patrol", "--entities", "32", "--warmup", "10",
+                "--frames", "30", "--runs", "1", "--output", PathFor(dir), ..extra]);
+            Task<int> Compare(string candidate, string dir) => Smoke.Perf.Program.Main([
+                "compare", "--baseline", PathFor("base/measurement.json"),
+                "--candidate", PathFor(candidate), "--output", PathFor(dir)]);
+
+            Assert.Equal(0, await Measure("base"));
+            var report = PerformanceReportSerializer.ReadFromFile(PathFor("base/measurement.json"));
+            var run = Assert.Single(report.Runs);
+            Assert.Equal(33, run.Invariants.ObjectCount);
+            Assert.True(run.Invariants.Verified);
+            Assert.Contains("gameplay.character", report.Aggregate.RegionMeanMs.Keys);
+            Assert.Contains("physics.world_step", report.Aggregate.RegionMeanMs.Keys);
+            Assert.Equal(4, run.Regions.Count);
+            Assert.All(run.Regions, r => Assert.Equal(30, r.Distribution.Count));
+            Assert.NotEmpty(report.Environment.SdkVersion);
+
+            Assert.Equal(0, await Measure("off", "--no-allocs", "--no-regions"));
+            var off = PerformanceReportSerializer.ReadFromFile(PathFor("off/measurement.json"));
+            Assert.Null(off.Aggregate.ThreadAllocatedBytesMax);
+            Assert.Null(off.Aggregate.ThreadAllocatedBytesMedian);
+            Assert.Empty(off.Aggregate.RegionMeanMs);
+            Assert.Equal(2, await Compare("off/measurement.json", "different"));
+            PerformanceReportSerializer.WriteToFile(PathFor("empty.json"), report with { Runs = [] });
+            Assert.Equal(3, await Compare("empty.json", "empty"));
+            Directory.CreateDirectory(PathFor("occupied"));
+            File.WriteAllText(PathFor("occupied/summary.txt"), "keep");
+            Assert.Equal(3, await Compare("base/measurement.json", "occupied"));
+            Assert.Equal(3, await Measure("occupied"));
+            Assert.Equal("keep", File.ReadAllText(PathFor("occupied/summary.txt")));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task MeasureAndCompareHeadlessScenariosProduceValidJsonAndExpectedExitCodes()
     {
         var root = Path.Combine(Path.GetTempPath(), $"smoke-perf-test-{Guid.NewGuid():N}");
@@ -84,11 +129,14 @@ public sealed class SmokePerfCliTests
             // Synthetic regression (extra allocations + higher p95) -> exit 1
             var regressed = baseReport with
             {
-                Aggregate = baseReport.Aggregate with
+                Runs = baseReport.Runs.Select(run => run with
                 {
-                    ThreadAllocatedBytesMax = 1024,
-                    WallFrameP95Ms = baseReport.Aggregate.WallFrameP95Ms with { Median = baseReport.Aggregate.WallFrameP95Ms.Median + 5.0 }
-                }
+                    Memory = run.Memory with { ThreadAllocatedBytes = 1024, ThreadAllocatedBytesPerFrame = 1024d / run.WallFrameTimeMs.Count },
+                    WallFrameTimeMs = run.WallFrameTimeMs with
+                    {
+                        P95 = run.WallFrameTimeMs.P95 + 5, P99 = run.WallFrameTimeMs.P99 + 5, Max = run.WallFrameTimeMs.Max + 5
+                    }
+                }).ToList()
             };
             var regPath = Path.Combine(root, "regressed.json");
             PerformanceReportSerializer.WriteToFile(regPath, regressed);

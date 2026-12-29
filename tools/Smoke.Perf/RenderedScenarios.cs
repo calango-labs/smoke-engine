@@ -37,6 +37,7 @@ internal static class RenderedScenarios
 
         string deviceName = "unknown";
         string apiVersion = "unknown";
+        string driverVersion = "unknown";
         uint actualWidth = (uint)options.Width;
         uint actualHeight = (uint)options.Height;
 
@@ -45,7 +46,11 @@ internal static class RenderedScenarios
             cancellationToken.ThrowIfCancellationRequested();
             var outcome = await RunSingleRenderedAsync(runIndex, scenarioId, options, preset, cancellationToken);
             runs.Add(outcome.Run);
+            if (runIndex > 1 && (deviceName != outcome.DeviceName || driverVersion != outcome.DriverVersion ||
+                apiVersion != outcome.ApiVersion || actualWidth != outcome.Width || actualHeight != outcome.Height))
+                throw new InvalidOperationException("Device, driver or viewport changed between runs.");
             deviceName = outcome.DeviceName;
+            driverVersion = outcome.DriverVersion;
             apiVersion = outcome.ApiVersion;
             actualWidth = outcome.Width;
             actualHeight = outcome.Height;
@@ -69,6 +74,7 @@ internal static class RenderedScenarios
             ["measuredFrames"] = options.MeasuredFrames.ToString(CultureInfo.InvariantCulture),
             ["fixedHz"] = "60",
             ["resolution"] = string.Create(CultureInfo.InvariantCulture, $"{actualWidth}x{actualHeight}"),
+            ["graphicsApiVersion"] = apiVersion,
             ["qualityPreset"] = preset.ToString()
         };
         if (scenarioId == RenderShadowsScene)
@@ -81,7 +87,7 @@ internal static class RenderedScenarios
         var env = EnvironmentProbe.Capture(
             graphicsBackend: "Vulkan",
             graphicsDevice: deviceName,
-            graphicsDriverVersion: apiVersion,
+            graphicsDriverVersion: driverVersion,
             resolution: string.Create(CultureInfo.InvariantCulture, $"{actualWidth}x{actualHeight}"),
             qualityPreset: preset.ToString(),
             vSyncEnabled: false,
@@ -122,6 +128,7 @@ internal static class RenderedScenarios
         PerformanceRunMeasurement Run,
         string DeviceName,
         string ApiVersion,
+        string DriverVersion,
         uint Width,
         uint Height);
 
@@ -170,6 +177,7 @@ internal static class RenderedScenarios
         GraphicsQualityLevel preset) : Game
     {
         private VolumetricCloudNoise? _cloudField;
+        private Camera3D _camera;
         private int _objectCount;
 
         public int ObjectCount => _objectCount;
@@ -235,7 +243,7 @@ internal static class RenderedScenarios
                     VerticalFovRadians: 60f * MathF.PI / 180f,
                     NearPlane: 0.1f,
                     FarPlane: 250f);
-                renderer.SetCamera(in cam);
+                _camera = cam;
                 renderer.Atmosphere = new ViewportAtmosphere(
                     horizonColor: new Vector3(0.45f, 0.62f, 0.80f),
                     zenithColor: new Vector3(0.14f, 0.34f, 0.68f),
@@ -259,7 +267,7 @@ internal static class RenderedScenarios
                     VerticalFovRadians: 58f * MathF.PI / 180f,
                     NearPlane: 0.1f,
                     FarPlane: 250f);
-                renderer.SetCamera(in cam);
+                _camera = cam;
                 renderer.Atmosphere = new ViewportAtmosphere(
                     new Vector3(0.47f, 0.78f, 0.95f),
                     new Vector3(0.09f, 0.36f, 0.78f),
@@ -281,9 +289,18 @@ internal static class RenderedScenarios
                     }
                 }
             }
+            EffectsReady = scenarioId == RenderShadowsScene
+                ? renderer.ShadowsEnabled
+                : renderer is IVolumetricCloudRenderer provider &&
+                    (provider.VolumetricClouds is not null) == (scenarioId == RenderCloudsOn);
         }
 
-        protected override void Update(float deltaTime) { }
+        protected override void Draw(IViewportRenderer renderer) => renderer.SetCamera(in _camera);
+
+        public bool EffectsReady { get; private set; }
+
+        public int FixedSteps { get; private set; }
+        protected override void Update(float deltaTime) => FixedSteps++;
     }
 
     private sealed class PerfGameWindow : GameWindow
@@ -306,6 +323,8 @@ internal static class RenderedScenarios
         private double _warmupMs;
         private bool _warmupStarted;
         private int _warmupCount;
+        private int _warmupSteps;
+        private int _measuredSteps;
         private int _measuredCount;
         private int _drainCount;
         private long _measuredThreadAllocatedBytes;
@@ -322,13 +341,14 @@ internal static class RenderedScenarios
         private string _deviceName = "unknown";
         private string _apiVersion = "unknown";
         private uint _width;
+        private string _driverVersion = "unknown";
         private uint _height;
         private string? _pipelineCacheMode;
         private double? _pipelineCreationMs;
         private MemoryMeasurementSummary? _capturedMemory;
 
         public PerfGameWindow(PerfRenderedGame game, GameOptions options, int runIndex, MeasureOptions measureOptions)
-            : base(game, options)
+            : base(game, options, deferLoad: true)
         {
             _game = game;
             _runIndex = runIndex;
@@ -363,7 +383,9 @@ internal static class RenderedScenarios
 
             if (renderer is IViewportRendererDiagnostics diag)
             {
-                _deviceName = diag.DeviceName;
+                var device = renderer.GetSelectedDevice() ?? throw new InvalidOperationException("GPU identity unavailable.");
+                _deviceName = $"{diag.DeviceName} ({device.VendorId:X4}:{device.DeviceId:X4})";
+                _driverVersion = device.DriverVersion.ToString(CultureInfo.InvariantCulture);
                 _apiVersion = diag.ApiVersion?.ToString() ?? "unknown";
                 _width = diag.Width;
                 _height = diag.Height;
@@ -398,6 +420,7 @@ internal static class RenderedScenarios
                     _warmupStartTicks = Stopwatch.GetTimestamp();
                 }
                 _warmupCount++;
+                _warmupSteps = _game.FixedSteps;
                 if (_warmupCount == _options.WarmupFrames)
                     _warmupMs = Stopwatch.GetElapsedTime(_warmupStartTicks).TotalMilliseconds;
                 return true;
@@ -452,6 +475,7 @@ internal static class RenderedScenarios
                 _measuredCount++;
                 if (_measuredCount == _options.MeasuredFrames)
                 {
+                    _measuredSteps = _game.FixedSteps - _warmupSteps;
                     _capturedMemory = HeadlessScenarios.CaptureMemory(
                         _options.EnableAllocations,
                         _measuredThreadAllocatedBytes,
@@ -503,11 +527,6 @@ internal static class RenderedScenarios
             return true;
         }
 
-        public override void OnWindowDisposing()
-        {
-            base.OnWindowDisposing();
-        }
-
         private void DrainAndRestore(IViewportRenderer renderer)
         {
             if (renderer is not IViewportRendererDiagnostics diag || !_diagnosticsConfigured)
@@ -550,8 +569,13 @@ internal static class RenderedScenarios
                     HeapPeaks: _heapTracker.Supported ? _heapTracker.Peaks.ToArray() : null)
                 : new GpuMemorySummary(null, null, null, null, null, "Renderer did not expose a GPU memory snapshot.");
 
-            var verified = _measuredCount == _options.MeasuredFrames &&
-                           (counters is null || counters.DrawCallsMean > 0);
+            var shadows = _options.ScenarioId.Equals(RenderShadowsScene, StringComparison.OrdinalIgnoreCase);
+            if (gpuSummary is not { Accounting.ValidSamples: > 0 })
+                throw new InvalidOperationException("GPU timestamps were required but no measured presents yielded a sample.");
+            var verified = _measuredCount == _options.MeasuredFrames && _game.EffectsReady &&
+                _game.ObjectCount == (shadows ? _options.Entities + 1 : 1) &&
+                counters is { DrawCallsMean: > 0, SubmittedTrianglesMean: > 0 } &&
+                counters.SampleCount == _measuredCount && counters.VisibleInstancesMean >= (shadows ? 2 : 1);
 
             var run = new PerformanceRunMeasurement(
                 RunIndex: _runIndex,
@@ -565,7 +589,7 @@ internal static class RenderedScenarios
                     PipelineCreationMs: _pipelineCreationMs),
                 WallFrameTimeMs: wallDist,
                 Regions: _regionRecorder?.SummarizeAll() ?? [],
-                SimulationSteps: _measuredCount,
+                SimulationSteps: _measuredSteps,
                 DiscardedTimeMs: 0.0,
                 Memory: _capturedMemory ?? HeadlessScenarios.CaptureMemory(false, 0, _measuredCount, 0, 0, 0),
                 GpuTiming: gpuSummary,
@@ -577,9 +601,9 @@ internal static class RenderedScenarios
                     ActualSteps: _measuredCount,
                     ObjectCount: _game.ObjectCount,
                     StateChecksum: string.Create(CultureInfo.InvariantCulture, $"frames={_measuredCount};draws={counters?.DrawCallsMean ?? 0};gpuValid={gpuSummary?.Accounting.ValidSamples ?? 0}"),
-                    FailureReason: verified ? null : "Rendered scenario did not complete all measured frames or produced zero draw calls."));
+                    FailureReason: verified ? null : "Incomplete render workload: check object count, enabled effects and submitted geometry."));
 
-            return new SingleRenderedOutcome(run, _deviceName, _apiVersion, _width, _height);
+            return new SingleRenderedOutcome(run, _deviceName, _apiVersion, _driverVersion, _width, _height);
         }
     }
 }
