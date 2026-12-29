@@ -452,6 +452,7 @@ public sealed class SceneInspectionRequest
     public IReadOnlyList<EntityBinding> Bindings { get; init; } = [];
     public InspectionCameraInput? Camera { get; init; }
     public IReadOnlyList<string>? EntityIds { get; init; }
+    public SubsystemInspectionBundle? Subsystems { get; init; }
 }
 
 /// <summary>Immutable, detached, read-only snapshot of a <see cref="GameScene"/> and optional camera state.</summary>
@@ -476,7 +477,8 @@ public sealed class SceneInspectionSnapshot
         InspectionCaptureMode captureMode,
         InspectionCounts counts,
         CameraInspection? camera,
-        EntityInspection[] entities)
+        EntityInspection[] entities,
+        SubsystemInspectionBundle? subsystems = null)
     {
         Scenario = scenario;
         Checkpoint = checkpoint;
@@ -491,6 +493,7 @@ public sealed class SceneInspectionSnapshot
         Counts = counts;
         Camera = camera;
         _entities = entities;
+        Subsystems = subsystems;
 
         _entitiesById = new Dictionary<string, EntityInspection>(entities.Length, StringComparer.Ordinal);
         for (var i = 0; i < entities.Length; i++)
@@ -512,6 +515,7 @@ public sealed class SceneInspectionSnapshot
     public InspectionCounts Counts { get; }
     public CameraInspection? Camera { get; }
     public IReadOnlyList<EntityInspection> Entities => _entities;
+    public SubsystemInspectionBundle? Subsystems { get; }
 
     public bool TryGetEntity(string id, out EntityInspection? entity)
     {
@@ -613,7 +617,8 @@ public sealed class SceneInspectionSnapshot
             InspectionCaptureMode.Filtered,
             counts,
             Camera,
-            filteredEntities);
+            filteredEntities,
+            Subsystems);
     }
 
     internal static InspectionCounts ComputeCounts(int totalEntities, EntityInspection[] reportedEntities)

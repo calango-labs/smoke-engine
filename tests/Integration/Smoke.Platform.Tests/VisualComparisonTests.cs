@@ -1,4 +1,5 @@
 using Smoke.Graphics.Abstractions;
+using Smoke.Inspection.Visual;
 using Smoke.Mathematics;
 using Smoke.Platform.Tests.VisualTesting;
 using System.Numerics;

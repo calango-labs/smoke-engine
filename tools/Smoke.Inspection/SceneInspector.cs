@@ -86,7 +86,8 @@ public static class SceneInspector
             captureMode,
             counts,
             cameraEval.Inspection,
-            inspected);
+            inspected,
+            request.Subsystems);
     }
 
     /// <summary>Captures a filtered snapshot targeting a single entity identifier.</summary>
@@ -105,7 +106,8 @@ public static class SceneInspector
             PresentedFrameIndex = baseRequest.PresentedFrameIndex,
             Bindings = baseRequest.Bindings,
             Camera = baseRequest.Camera,
-            EntityIds = [entityId]
+            EntityIds = [entityId],
+            Subsystems = baseRequest.Subsystems
         });
     }
 

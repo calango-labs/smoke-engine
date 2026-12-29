@@ -14,8 +14,54 @@ public interface IColliderGeometryVisitor
     void TerrainTriangle(Vector3 a, Vector3 b, Vector3 c);
 }
 
+/// <summary>Read-only inspection snapshot of a single dynamic physics body without mutating simulation state.</summary>
+public readonly record struct PhysicsBodyInfo(
+    string ShapeKind,
+    Vector3 Position,
+    Quaternion Orientation,
+    Vector3 BoundsMin,
+    Vector3 BoundsMax,
+    CollisionLayer Layer,
+    CollisionLayer Mask,
+    bool IsTrigger,
+    bool IsAwake);
+
 public sealed partial class PhysicsWorld
 {
+    /// <summary>Reads shape, bounds, pose, and filter of a dynamic body without mutating or draining events.</summary>
+    public bool TryGetBodyInfo(PhysicsBodyId body, out PhysicsBodyInfo info)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!TryGetValidBodyHandle(body, out var handle))
+        {
+            info = default;
+            return false;
+        }
+
+        var reference = _simulation.Bodies.GetBodyReference(handle);
+        var collidable = new CollidableReference(CollidableMobility.Dynamic, handle);
+        var filter = GetFilter(collidable);
+        var shapeType = reference.Collidable.Shape.Type;
+        var shapeKind = shapeType == Box.Id ? "box"
+            : shapeType == Capsule.Id ? "capsule"
+            : shapeType == Sphere.Id ? "sphere"
+            : shapeType == Cylinder.Id ? "cylinder"
+            : shapeType == Compound.Id || shapeType == BigCompound.Id ? "compound"
+            : "unknown";
+        var bounds = reference.BoundingBox;
+        info = new PhysicsBodyInfo(
+            shapeKind,
+            reference.Pose.Position,
+            reference.Pose.Orientation,
+            bounds.Min,
+            bounds.Max,
+            filter.Layer,
+            filter.Mask,
+            (filter.Layer & CollisionLayer.Trigger) != 0,
+            reference.Awake);
+        return true;
+    }
+
     /// <summary>Visits rigid colliders and character contact proxies from their current simulation poses.</summary>
     public void VisitColliderGeometry(IColliderGeometryVisitor visitor, Vector3 observer, float rigidRange, float terrainRange)
     {

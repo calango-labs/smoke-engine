@@ -22,6 +22,8 @@ public sealed class GameTestSession<TGame> : IAsyncDisposable
     private readonly GamepadState _gamepad;
     private readonly bool _recordCommandHistory;
     private readonly int _maxCommandHistoryEntries;
+    private readonly int? _seed;
+    private readonly IReadOnlyDictionary<string, string>? _parameters;
     private readonly Queue<SimulationCommandRecord>? _commandHistory;
     private readonly List<SimulationIssue> _issues = [];
 
@@ -36,7 +38,9 @@ public sealed class GameTestSession<TGame> : IAsyncDisposable
         KeyboardState keyboard,
         GamepadState gamepad,
         bool recordCommandHistory,
-        int maxCommandHistoryEntries)
+        int maxCommandHistoryEntries,
+        int? seed,
+        IReadOnlyDictionary<string, string>? parameters)
     {
         _window = window;
         _game = game;
@@ -44,6 +48,8 @@ public sealed class GameTestSession<TGame> : IAsyncDisposable
         _gamepad = gamepad;
         _recordCommandHistory = recordCommandHistory;
         _maxCommandHistoryEntries = maxCommandHistoryEntries;
+        _seed = seed;
+        _parameters = parameters;
         if (recordCommandHistory && maxCommandHistoryEntries > 0)
             _commandHistory = new Queue<SimulationCommandRecord>(Math.Min(maxCommandHistoryEntries, 64));
     }
@@ -194,7 +200,9 @@ public sealed class GameTestSession<TGame> : IAsyncDisposable
                 keyboard,
                 gamepad,
                 frozen.RecordCommandHistory,
-                frozen.MaxCommandHistoryEntries);
+                frozen.MaxCommandHistoryEntries,
+                frozen.Seed,
+                frozen.Parameters);
         }
         catch (Exception ex)
         {
@@ -1123,7 +1131,11 @@ public sealed class GameTestSession<TGame> : IAsyncDisposable
             History: history,
             Commands: CommandHistory,
             FirstDivergence: FirstDivergence,
-            Issues: [.. _issues]);
+            Issues: [.. _issues])
+        {
+            Seed = _seed,
+            Parameters = _parameters
+        };
     }
 
     public Task<string> ExportReportAsync(
@@ -1330,7 +1342,11 @@ public sealed class GameTestSession<TGame> : IAsyncDisposable
         try
         {
             var checkpoint = options.DefaultCheckpoint ?? "load";
-            var report = SimulationReport.FromLoadFailure(options.Scenario, checkpoint, exception);
+            var report = SimulationReport.FromLoadFailure(options.Scenario, checkpoint, exception) with
+            {
+                Seed = options.Seed,
+                Parameters = options.Parameters
+            };
             await report.WriteToRunDirectoryAsync(options.EvidenceRunDirectory, CancellationToken.None)
                 .ConfigureAwait(false);
         }

@@ -1,10 +1,10 @@
-using Smoke.Graphics.Abstractions;
+﻿using Smoke.Graphics.Abstractions;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
-namespace Smoke.Platform.Tests.VisualTesting;
+namespace Smoke.Inspection.Visual;
 
 /// <summary>Safe path-segment rules matching the interoperability contract v1 directory convention.</summary>
 public static class VisualPathRules

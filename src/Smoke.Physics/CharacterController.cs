@@ -62,6 +62,8 @@ public sealed class CharacterController : IDisposable
 
     public CharacterControllerSettings Settings => _settings;
 
+    internal BodyHandle? ContactProxy => _contactProxy;
+
     /// <summary>Current capsule height in meters. Settings retains the initial height.</summary>
     public float Height => 2 * _centerHeight;
 
