@@ -181,4 +181,27 @@ public sealed class ArchitectureModularityTests
         Assert.DoesNotContain("Smoke.Assets.Authoring", graph["Smoke.Assets"], StringComparer.OrdinalIgnoreCase);
         Assert.DoesNotContain("Smoke.Assets.Authoring", graph["Smoke.Runtime"], StringComparer.OrdinalIgnoreCase);
     }
+
+    [Fact]
+    public void ShippingAssembliesAndSamplesNeverReferenceTestingLibrary()
+    {
+        var repoRoot = FindRepoRoot();
+        var graph = LoadEngineProjectGraph(repoRoot);
+        foreach (var (project, deps) in graph)
+        {
+            if (string.Equals(project, "Smoke.Testing", StringComparison.OrdinalIgnoreCase))
+                continue;
+            Assert.DoesNotContain("Smoke.Testing", deps, StringComparer.OrdinalIgnoreCase);
+        }
+
+        Assert.DoesNotContain("Smoke.Graphics.Vulkan", graph["Smoke.Testing"], StringComparer.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Smoke.Platform.Windows", graph["Smoke.Testing"], StringComparer.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Smoke.Platform.Sdl", graph["Smoke.Testing"], StringComparer.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Smoke.Runtime", graph["Smoke.Testing"], StringComparer.OrdinalIgnoreCase);
+
+        var beaconRunDoc = XDocument.Load(Path.Combine(repoRoot, "samples", "BeaconRun", "BeaconRun.csproj"));
+        var beaconRefs = beaconRunDoc.Descendants("ProjectReference")
+            .Select(e => e.Attribute("Include")?.Value ?? "");
+        Assert.All(beaconRefs, include => Assert.DoesNotContain("Smoke.Testing", include, StringComparison.OrdinalIgnoreCase));
+    }
 }

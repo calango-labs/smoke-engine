@@ -40,6 +40,8 @@ dotnet build smoke.slnx -c Release
 dotnet test smoke.slnx -c Release --no-build
 ```
 
+Use the [game testing guide](docs/verification.md#game-tests) to drive a game without a window, inspect its scene, check spatial constraints and compare Vulkan captures. The [third-person sample](samples/ThirdPerson) demonstrates camera collision, crouching and landing effects.
+
 ## Optional features and verification
 
 A default `GameHost` runs without gameplay subsystems. Create state only for the mechanics your game uses. The [modularity check](tools/Smoke.Modularity.Bench/verify-optional.ps1) exercises an empty host in Native AOT. See [Build and verification](docs/verification.md) for the checks, performance budget and limitations.

@@ -58,6 +58,39 @@ internal static unsafe class VulkanSwapchainManager
         return true;
     }
 
+    public static bool IsSupportedReadbackFormat(Format format) =>
+        format is Format.B8G8R8A8Srgb or Format.B8G8R8A8Unorm or Format.R8G8B8A8Srgb or Format.R8G8B8A8Unorm;
+
+    public static bool SupportsFrameReadback(in SurfaceCapabilitiesKHR capabilities, Format format) =>
+        (capabilities.SupportedUsageFlags & ImageUsageFlags.TransferSrcBit) != 0 && IsSupportedReadbackFormat(format);
+
+    public static bool TryQueryReadbackSupport(KhrSurface surfaceApi, PhysicalDevice physicalDevice, SurfaceKHR surface)
+    {
+        VulkanResult.EnsureSuccess(
+            surfaceApi.GetPhysicalDeviceSurfaceCapabilities(physicalDevice, surface, out var capabilities),
+            "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
+        uint formatCount = 0;
+        VulkanResult.EnsureSuccess(
+            surfaceApi.GetPhysicalDeviceSurfaceFormats(physicalDevice, surface, &formatCount, null),
+            "vkGetPhysicalDeviceSurfaceFormatsKHR(count)");
+        if (formatCount == 0)
+            return false;
+        var formats = stackalloc SurfaceFormatKHR[(int)formatCount];
+        VulkanResult.EnsureSuccess(
+            surfaceApi.GetPhysicalDeviceSurfaceFormats(physicalDevice, surface, &formatCount, formats),
+            "vkGetPhysicalDeviceSurfaceFormatsKHR");
+        var selectedFormat = formats[0];
+        for (var index = 0; index < formatCount; index++)
+        {
+            if (formats[index].Format == Format.B8G8R8A8Srgb && formats[index].ColorSpace == ColorSpaceKHR.SpaceSrgbNonlinearKhr)
+            {
+                selectedFormat = formats[index];
+                break;
+            }
+        }
+        return SupportsFrameReadback(in capabilities, selectedFormat.Format);
+    }
+
     public static SwapchainKHR CreateSwapchain(
         KhrSwapchain swapchainApi,
         Device device,
@@ -78,8 +111,7 @@ internal static unsafe class VulkanSwapchainManager
         var imageUsage = ImageUsageFlags.ColorAttachmentBit;
         if (frameReadbackEnabled)
         {
-            if ((capabilities.SupportedUsageFlags & ImageUsageFlags.TransferSrcBit) == 0 ||
-                selectedFormat.Format is not (Format.B8G8R8A8Srgb or Format.B8G8R8A8Unorm or Format.R8G8B8A8Srgb or Format.R8G8B8A8Unorm))
+            if (!SupportsFrameReadback(in capabilities, selectedFormat.Format))
                 throw new NotSupportedException("Frame readback requires a transferable RGBA8 or BGRA8 swapchain.");
             imageUsage |= ImageUsageFlags.TransferSrcBit;
         }

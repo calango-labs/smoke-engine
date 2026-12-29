@@ -1,5 +1,6 @@
 using Smoke.Extensions;
 using Smoke.Graphics.Abstractions;
+using Smoke.Mathematics;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -7,13 +8,15 @@ using System.Runtime.InteropServices;
 namespace Smoke.Hosting;
 
 /// <summary>A handle into one append-only scene. Copies share the same transform.</summary>
-public readonly struct Entity
+public readonly struct Entity : IEquatable<Entity>
 {
     internal GameScene Owner { get; }
     internal int Index { get; }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal Entity(GameScene owner, int index) => (Owner, Index) = (owner, index);
+
+    public bool IsValid => Owner is not null;
 
     public Vector3 Position
     {
@@ -30,7 +33,20 @@ public readonly struct Entity
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         set => Owner.SetVisible(Index, value);
     }
+
+    public bool Equals(Entity other) => ReferenceEquals(Owner, other.Owner) && Index == other.Index;
+    public override bool Equals(object? obj) => obj is Entity other && Equals(other);
+    public override int GetHashCode() => HashCode.Combine(RuntimeHelpers.GetHashCode(Owner), Index);
+    public static bool operator ==(Entity left, Entity right) => left.Equals(right);
+    public static bool operator !=(Entity left, Entity right) => !left.Equals(right);
 }
+
+/// <summary>Read-only geometry and entity-relative placement of one visual part belonging to an <see cref="Entity"/>.</summary>
+public readonly record struct EntityPart(
+    string MeshName,
+    Vector3 Offset,
+    Vector3 Scale,
+    BoundingBox3 LocalBounds);
 
 /// <summary>Translation-only scene that batches entities by shared mesh for instanced rendering. Populate during Load.</summary>
 public sealed class GameScene
@@ -62,6 +78,54 @@ public sealed class GameScene
     private readonly List<bool> _visible = [];
     private readonly List<int> _dirty = [];
     private bool[]? _queued;
+
+    public int EntityCount => _visible.Count;
+    public bool IsSealed => _queued is not null;
+
+    public bool Contains(Entity entity) =>
+        ReferenceEquals(entity.Owner, this) && (uint)entity.Index < (uint)_visible.Count;
+
+    /// <summary>Copies all entity handles in append-only creation order into <paramref name="destination"/>.</summary>
+    public void CopyEntities(Span<Entity> destination)
+    {
+        int count = _visible.Count;
+        if (destination.Length < count)
+            throw new ArgumentException("Destination span is too small for the scene's entities.", nameof(destination));
+        for (int i = 0; i < count; i++)
+            destination[i] = new Entity(this, i);
+    }
+
+    /// <summary>Returns the number of visual parts (primary visual plus attachments) owned by <paramref name="entity"/>.</summary>
+    public int GetPartCount(Entity entity)
+    {
+        if (!Contains(entity))
+            throw new ArgumentException("Expected an entity in this scene.", nameof(entity));
+        int count = 0;
+        for (int i = _firstPart[entity.Index]; i >= 0; i = _parts[i].Next)
+            count++;
+        return count;
+    }
+
+    /// <summary>Copies visual parts for <paramref name="entity"/> with the primary visual at index 0 followed by attachments in insertion order.</summary>
+    public int CopyParts(Entity entity, Span<EntityPart> destination)
+    {
+        int count = GetPartCount(entity);
+        if (destination.Length < count)
+            throw new ArgumentException("Destination span is too small for the entity's parts.", nameof(destination));
+        int writeIndex = count;
+        for (int i = _firstPart[entity.Index]; i >= 0; i = _parts[i].Next)
+        {
+            var part = _parts[i];
+            var batch = _batches[part.BatchIndex];
+            var scale = batch.Instances[part.InstanceIndex].Scale;
+            destination[--writeIndex] = new EntityPart(
+                batch.Mesh.Name,
+                part.Offset,
+                scale,
+                new BoundingBox3(batch.BoundsMin, batch.BoundsMax));
+        }
+        return count;
+    }
 
     public Entity Add(MeshVisual visual, Vector3 position = default, Vector3? color = null)
     {

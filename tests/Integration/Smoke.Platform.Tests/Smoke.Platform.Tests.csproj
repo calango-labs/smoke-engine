@@ -8,12 +8,15 @@
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit.v3.mtp-off" />
     <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
+    <ProjectReference Include="../../../samples/ThirdPerson/ThirdPerson.csproj" />
     <ProjectReference Include="../../../src/Smoke.Assets.Authoring/Smoke.Assets.Authoring.csproj" />
     <ProjectReference Include="../../../src/Smoke.Platform/Smoke.Platform.csproj" />
     <ProjectReference Include="../../../src/Smoke.Platform.Windows/Smoke.Platform.Windows.csproj" />
     <ProjectReference Include="../../../src/Smoke.Platform.Sdl/Smoke.Platform.Sdl.csproj" />
     <ProjectReference Include="../../../src/Smoke.GameFramework.Runtime/Smoke.GameFramework.Runtime.csproj" />
     <ProjectReference Include="../../../src/Smoke.Runtime/Smoke.Runtime.csproj" />
+    <ProjectReference Include="../../../tools/Smoke.Inspection/Smoke.Inspection.csproj" />
     <ProjectReference Include="../../../tools/Smoke.ShaderTool/Smoke.ShaderTool.csproj" />
+    <ProjectReference Include="../../../src/Smoke.Testing/Smoke.Testing.csproj" />
   </ItemGroup>
 </Project>

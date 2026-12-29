@@ -696,11 +696,30 @@ public interface IUIRenderer
     void SetUIDrawList(UIDrawList? drawList);
 }
 
+/// <summary>Snapshot of the current opt-in frame readback state reported by an <see cref="IFrameCapture"/> backend.</summary>
+public readonly record struct FrameReadbackState(
+    bool IsSupported,
+    bool IsEnabled,
+    bool IsRequestPending,
+    bool HasSubmittedCapture,
+    bool IsCaptureReady,
+    ulong CapturedPresentedFrame,
+    uint CapturedWidth,
+    uint CapturedHeight,
+    TextureColorSpace CapturedColorSpace = TextureColorSpace.Srgb);
+
 /// <summary>Frame readback and screenshot capture contract.</summary>
 public interface IFrameCapture
 {
+    bool FrameReadbackSupported => false;
     bool FrameReadbackEnabled { get => false; set { } }
+    FrameReadbackState GetFrameReadbackState() => default;
     void RequestFrameReadback() { }
+    bool TryReadCapturedFrame(out RgbaTextureImage image, TimeSpan timeout = default)
+    {
+        image = default;
+        return false;
+    }
     void SaveScreenshot(string filePath) { }
 }
 

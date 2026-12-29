@@ -27,9 +27,9 @@ public sealed class CharacterController : IDisposable
 
     private readonly PhysicsWorld _world;
     private readonly CharacterControllerSettings _settings;
-    private readonly Capsule _queryShape;
+    private Capsule _queryShape;
     private readonly BodyHandle? _contactProxy;
-    private readonly float _centerHeight;
+    private float _centerHeight;
     private readonly float _minGroundNormalY;
     private readonly List<CollidableReference> _ignored = new(MaxIgnoredOverlaps);
     private readonly List<CollidableReference> _pushed = new(MaxSlideIterations);
@@ -61,6 +61,34 @@ public sealed class CharacterController : IDisposable
     }
 
     public CharacterControllerSettings Settings => _settings;
+
+    /// <summary>Current capsule height in meters. Settings retains the initial height.</summary>
+    public float Height => 2 * _centerHeight;
+
+    /// <summary>Changes total height at fixed feet. A blocked expansion leaves the capsule unchanged.</summary>
+    public bool TrySetHeight(float height)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var radius = _settings.Radius;
+        if (!float.IsFinite(height) || height <= 2 * radius)
+            throw new ArgumentOutOfRangeException(nameof(height));
+        var growth = height - Height;
+        if (growth == 0)
+            return true;
+
+        // The new volume is exactly the path of the upper hemisphere and its equator.
+        if (growth > 0 && _world.SweepCapsule(new Capsule(radius, 0),
+            _position + (Height - radius) * Vector3.UnitY, growth * Vector3.UnitY,
+            ignored: null, _contactProxy, out _))
+            return false;
+
+        var length = height - 2 * radius;
+        if (_contactProxy is { } proxy)
+            _world.ResizeCharacterProxy(proxy, new Capsule(radius, length), _position + height * .5f * Vector3.UnitY);
+        _queryShape = new Capsule(radius - _settings.ContactSkin, length);
+        _centerHeight = height * .5f;
+        return true;
+    }
 
     public CharacterState State => new(_position, _velocity, _grounded, _grounded ? _groundNormal : Vector3.UnitY);
 
@@ -142,7 +170,7 @@ public sealed class CharacterController : IDisposable
 
         _ignored.Clear();
         _pushed.Clear();
-        _liftBudget = _settings.Height;
+        _liftBudget = Height;
         var start = _position;
         if (_contactProxy is { } proxy)
         {
@@ -199,7 +227,7 @@ public sealed class CharacterController : IDisposable
 
         _ignored.Clear();
         _pushed.Clear();
-        _liftBudget = _settings.Height;
+        _liftBudget = Height;
         var start = _position;
         if (_contactProxy is { } proxy)
             Slide(_world.TakeCharacterPush(proxy), horizontal: false, deltaSeconds, push: false);
