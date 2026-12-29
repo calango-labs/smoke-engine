@@ -275,6 +275,15 @@ public sealed class OggVorbisCodecTests
     }
 
     [Fact]
+    public void RejectsDamagedAudioPageBeforePlayback()
+    {
+        var data = OggVorbisFixtures.Mono440Hz;
+        Assert.Throws<InvalidDataException>(() => new OggVorbisStreamSource(data.AsMemory(0, data.Length - 1)));
+        data[^1] ^= 1;
+        Assert.Throws<InvalidDataException>(() => new OggVorbisStreamSource(data));
+    }
+
+    [Fact]
     public void RejectsMalformedCorruptAndTruncatedStreams()
     {
         // Empty input.

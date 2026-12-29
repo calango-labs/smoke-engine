@@ -9,7 +9,6 @@ internal sealed class OggPageReader
 {
     private const uint CapturePattern = 0x5367674Fu; // "OggS" little-endian
     private const int MinPageHeaderSize = 27;
-    private const int InitialPacketBufferCapacity = 16 * 1024;
     private const int MaxPacketSize = 4 * 1024 * 1024;
 
     private static readonly uint[] CrcTable = BuildCrcTable();
@@ -37,7 +36,7 @@ internal sealed class OggPageReader
     public OggPageReader(ReadOnlyMemory<byte> data)
     {
         _data = data;
-        _packetBuffer = new byte[InitialPacketBufferCapacity];
+        _packetBuffer = [];
         _nextPageOffset = 0;
         _audioStartPageOffset = 0;
     }
@@ -50,11 +49,21 @@ internal sealed class OggPageReader
     /// <summary>Marks the current position as the start of audio packets (after the 3 Vorbis headers).</summary>
     public void MarkAudioStart()
     {
-        // If we are mid-page (unusual for Vorbis since setup header flushes its page), stay on current page;
-        // otherwise start at _nextPageOffset.
-        _audioStartPageOffset = _hasPage && _segmentIndex < _segmentCount
-            ? _segmentTableOffset - MinPageHeaderSize
-            : _nextPageOffset;
+        if (_segmentIndex != _segmentCount)
+            throw new InvalidDataException("Vorbis setup must end its page.");
+
+        _audioStartPageOffset = _nextPageOffset;
+        // Validate pages and grow continuation storage before the mixer reads its first block.
+        while (TryReadNextPacket(out _, out _, out _, out _))
+        {
+            if (IsCurrentPageEos && IsLastPacketOnPage)
+            {
+                ResetToAudioStart();
+                return;
+            }
+        }
+
+        throw new InvalidDataException("Missing complete final Vorbis audio page.");
     }
 
     /// <summary>Resets reading back to the first audio page with zero allocations.</summary>
@@ -191,7 +200,7 @@ internal sealed class OggPageReader
         if (required <= _packetBuffer.Length)
             return;
 
-        var newSize = _packetBuffer.Length;
+        var newSize = Math.Max(256, _packetBuffer.Length);
         while (newSize < required)
             newSize = Math.Min(MaxPacketSize, newSize * 2);
 
