@@ -238,7 +238,8 @@ public static class PerformanceReportSerializer
     internal static PerformanceReport Recompute(PerformanceReport report)
     {
         var config = report.Config;
-        if (config.Runs < 1 || config.WarmupFrames < 0 || config.MeasuredFrames < 1 ||
+        if (config.FixedDeltaSeconds is double dt && (!double.IsFinite(dt) || dt <= 0) ||
+            config.Runs < 1 || config.WarmupFrames < 0 || config.MeasuredFrames < 1 ||
             report.Runs.Count != config.Runs || report.Aggregate.RunCount != config.Runs)
             throw new InvalidDataException("Run count or measurement window is invalid.");
 
@@ -247,7 +248,12 @@ public static class PerformanceReportSerializer
         {
             var run = report.Runs[i];
             var invariant = run.Invariants;
-            if (run.RunIndex != i + 1 || !invariant.Verified || invariant.ObjectCount < 0 ||
+            if ((report.Methodology is "headless-simulation" or "headless-physics" &&
+                 invariant.ExpectedSteps != config.MeasuredFrames) ||
+                (report.Methodology == "headless-simulation" && report.ScenarioId is "sim-workload" or "gameplay-patrol" &&
+                 (string.IsNullOrWhiteSpace(invariant.StateChecksum) ||
+                  invariant.StateChecksum != report.Runs[0].Invariants.StateChecksum)) ||
+                run.RunIndex != i + 1 || !invariant.Verified || invariant.ObjectCount < 0 ||
                 invariant.ExpectedSteps != invariant.ActualSteps || run.SimulationSteps < 0 ||
                 (report.Methodology == "vulkan-rendered"
                     ? invariant.ExpectedSteps != config.MeasuredFrames
@@ -257,15 +263,17 @@ public static class PerformanceReportSerializer
 
             ValidateDistribution(run.WallFrameTimeMs, config.MeasuredFrames);
             var memory = run.Memory;
-            if (memory.ThreadAllocatedBytes.HasValue != config.FrameAllocationsMeasured ||
+            if (memory.AllocationScope != report.Runs[0].Memory.AllocationScope ||
+                memory.ThreadAllocatedBytes.HasValue != config.FrameAllocationsMeasured ||
                 memory.ThreadAllocatedBytesPerFrame.HasValue != config.FrameAllocationsMeasured ||
                 memory.ThreadAllocatedBytes < 0 || memory.ManagedHeapBytes < 0 ||
                 memory.ProcessWorkingSetBytes < 0 || memory.PeakWorkingSetBytes < 0 ||
                 memory.GcGen0Collections < 0 ||
                 memory.GcGen1Collections < 0 || memory.GcGen2Collections < 0)
                 throw new InvalidDataException($"Invalid memory measurements in run {i + 1}.");
-            if (memory.ThreadAllocatedBytesPerFrame is double bytes)
-                ValidateFiniteNonNegative(bytes, "threadAllocatedBytesPerFrame");
+            if (memory.ThreadAllocatedBytesPerFrame is double bytes &&
+                bytes != (double)memory.ThreadAllocatedBytes!.Value / config.MeasuredFrames)
+                throw new InvalidDataException("Per-frame allocations disagree with the measured total.");
             ValidateFiniteNonNegative(run.DiscardedTimeMs, "discardedTimeMs");
 
             var names = new HashSet<string>(StringComparer.Ordinal);
@@ -283,13 +291,11 @@ public static class PerformanceReportSerializer
                 counters.DrawCallsMean < 0 || counters.DrawCallsMax < counters.DrawCallsMean ||
                 counters.VisibleInstancesMean < 0 || counters.SubmittedTrianglesMean < 0))
                 throw new InvalidDataException("Incomplete render counter samples.");
-            if (config.GpuRequired && report.Runs.Count > 1 &&
-                (run.GpuTiming?.TotalMs is null || run.RenderCounters is null))
-                throw new InvalidDataException("A required GPU run has no timestamps or render counters.");
             if (run.GpuTiming is { } gpu)
             {
                 var a = gpu.Accounting;
-                if (a.RequestedSamples != config.MeasuredFrames || a.ValidSamples < 0 ||
+                if (!config.GpuTimingEnabled || (a.ValidSamples > 0) != gpu.TotalMs.HasValue ||
+                    a.RequestedSamples != config.MeasuredFrames || a.ValidSamples < 0 ||
                     a.MissingSamples < 0 || a.ValidSamples != a.RequestedSamples - a.MissingSamples ||
                     a.DuplicateSamples < 0 || a.DiscardedSamples < 0)
                     throw new InvalidDataException("GPU sample accounting is inconsistent.");
@@ -304,7 +310,7 @@ public static class PerformanceReportSerializer
 
     private static void ValidateDistribution(SampleDistributionSummary d, int expected)
     {
-        if (expected < 1 || d.Count != expected || d.Mean < 0 || !double.IsFinite(d.Mean) || !double.IsFinite(d.StandardDeviation) ||
+        if (expected < 1 || d.Count != expected || d.Mean < d.Min - 1e-10 || d.Mean > d.Max + 1e-10 || !double.IsFinite(d.Mean) || !double.IsFinite(d.StandardDeviation) ||
             d.StandardDeviation < 0 || !(0 <= d.Min && d.Min <= d.P50 && d.P50 <= d.P95 &&
             d.P95 <= d.P99 && d.P99 <= d.Max && double.IsFinite(d.Max)))
             throw new InvalidDataException("Invalid timing distribution or sample count.");
@@ -456,6 +462,11 @@ public static class PerformanceReportSerializer
         var drawReason = "Render counters not applicable for this scenario.";
         var vramReason = vramUnavailableReason ?? "GPU memory snapshot not applicable for this scenario.";
 
+        // A subset of repetitions cannot represent the same measurement window.
+        OptionalMetricValue CompleteMedian(List<double> values, string unit, int samples, string reason) =>
+            values.Count == n ? new(Median(values.ToArray()), unit, samples, null)
+                : new(null, unit, 0, values.Count == 0 ? reason : "Missing in one or more runs.");
+
         return new PerformanceAggregateSummary(
             RunCount: n,
             HighNoiseWarning: highNoise,
@@ -467,14 +478,14 @@ public static class PerformanceReportSerializer
             PooledWallFrameMs: representative,
             RegionMeanMs: regionMeanMap,
             RegionP95Ms: regionP95Map,
-            GpuTotalMeanMs: ToOptionalMedian(gpuTotalMeans, "ms", gpuValid, gpuReason),
-            GpuTotalP95Ms: ToOptionalMedian(gpuTotalP95s, "ms", gpuValid, gpuReason),
-            GpuShadowMeanMs: ToOptionalMedian(gpuShadowMeans, "ms", gpuValid, gpuReason),
-            GpuSceneMeanMs: ToOptionalMedian(gpuSceneMeans, "ms", gpuValid, gpuReason),
-            GpuEstimatedPostMeanMs: ToOptionalMedian(gpuPostMeans, "ms", gpuValid, gpuReason),
+            GpuTotalMeanMs: CompleteMedian(gpuTotalMeans, "ms", gpuValid, gpuReason),
+            GpuTotalP95Ms: CompleteMedian(gpuTotalP95s, "ms", gpuValid, gpuReason),
+            GpuShadowMeanMs: CompleteMedian(gpuShadowMeans, "ms", gpuValid, gpuReason),
+            GpuSceneMeanMs: CompleteMedian(gpuSceneMeans, "ms", gpuValid, gpuReason),
+            GpuEstimatedPostMeanMs: CompleteMedian(gpuPostMeans, "ms", gpuValid, gpuReason),
             GpuSampleAccounting: hasGpuAccounting ? new GpuTimingSampleAccounting(gpuReq, gpuValid, gpuDup, gpuDisc, gpuMiss) : null,
-            DrawCalls: ToOptionalMedian(drawCalls, "count", drawCalls.Count, drawReason),
-            RetainedDedicatedVramBytes: ToOptionalMedian(vramBytes, "bytes", vramBytes.Count, vramReason),
+            DrawCalls: CompleteMedian(drawCalls, "count", drawCalls.Count, drawReason),
+            RetainedDedicatedVramBytes: CompleteMedian(vramBytes, "bytes", vramBytes.Count, vramReason),
             ThreadAllocatedBytesMedian: runs.All(r => r.Memory.ThreadAllocatedBytes is not null) ? (long)Math.Round(Median(allocs)) : null,
             ThreadAllocatedBytesMax: runs.All(r => r.Memory.ThreadAllocatedBytes is not null) ? allocMax : null,
             ManagedHeapBytesMedian: runs.All(r => r.Memory.ManagedHeapBytes is not null) ? (long)Math.Round(Median(heaps)) : null,
@@ -498,25 +509,19 @@ public static class PerformanceReportSerializer
         var copy = new double[values.Length];
         Array.Copy(values, copy, values.Length);
         FrameSampleStatistics.TrySummarize(copy, out var dist);
-        var spread = dist.P50 > 1e-9 ? (dist.Max - dist.Min) / dist.P50 : 0.0;
+        var median = (copy[(copy.Length - 1) / 2] + copy[copy.Length / 2]) * 0.5;
+        var spread = median > 1e-9 ? (dist.Max - dist.Min) / median : 0.0;
         var highNoise = values.Length > 1 && spread > noiseThreshold;
         return new CrossRunMetricSummary(
             Unit: unit,
             RunCount: values.Length,
-            Median: dist.P50,
+            Median: median,
             Mean: dist.Mean,
             Min: dist.Min,
             Max: dist.Max,
             StandardDeviation: dist.StandardDeviation,
             RelativeSpread: spread,
             HighNoise: highNoise);
-    }
-
-    private static OptionalMetricValue ToOptionalMedian(List<double> values, string unit, int validSamples, string unavailableReason)
-    {
-        if (values.Count == 0 || validSamples == 0)
-            return new OptionalMetricValue(null, unit, 0, unavailableReason);
-        return new OptionalMetricValue(Median(values.ToArray()), unit, validSamples, null);
     }
 
     private static double Median(double[] values)
@@ -540,6 +545,9 @@ public static class PerformanceReportSerializer
 
 [JsonSourceGenerationOptions(
     WriteIndented = true,
+    RespectRequiredConstructorParameters = true,
+    RespectNullableAnnotations = true,
+    AllowDuplicateProperties = false,
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     UseStringEnumConverter = true,
     DefaultIgnoreCondition = JsonIgnoreCondition.Never)]

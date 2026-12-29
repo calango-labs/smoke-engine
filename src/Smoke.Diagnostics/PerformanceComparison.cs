@@ -77,7 +77,7 @@ public static class PerformanceComparator
         ArgumentNullException.ThrowIfNull(baseline);
         ArgumentNullException.ThrowIfNull(candidate);
 
-        var budgets = budgetOverride ?? baseline.Budgets ?? new PerformanceBudgetPolicy();
+        var budgets = budgetOverride ?? baseline.Budgets ?? throw new InvalidDataException("Missing baseline budgets.");
         ValidateBudget(budgets);
 
         if (baseline.Runs.Count == 0 || candidate.Runs.Count == 0)
@@ -109,8 +109,8 @@ public static class PerformanceComparator
                 ShortSummary: summary);
         }
 
-        baseline = PerformanceReportSerializer.Recompute(baseline);
-        candidate = PerformanceReportSerializer.Recompute(candidate);
+        baseline = PerformanceReportSerializer.Recompute(baseline with { Budgets = budgets });
+        candidate = PerformanceReportSerializer.Recompute(candidate with { Budgets = budgets });
 
         if (baseline.Aggregate.HighNoiseWarning)
             warnings.Add($"Baseline high noise: {baseline.Aggregate.NoiseNote}");
@@ -410,6 +410,10 @@ public static class PerformanceComparator
         CheckField(list, "PERF_INCOMPATIBLE_RUNTIME", "environment.runtimeDescription", baseline.Environment.RuntimeDescription, candidate.Environment.RuntimeDescription, "Different .NET runtimes.");
         CheckField(list, "PERF_INCOMPATIBLE_OS", "environment.osDescription", baseline.Environment.OsDescription, candidate.Environment.OsDescription, "Different operating systems.");
         CheckField(list, "PERF_INCOMPATIBLE_ARCH", "environment.processArchitecture", baseline.Environment.ProcessArchitecture, candidate.Environment.ProcessArchitecture, "Different CPU architectures.");
+        static bool Unknown(string value) => IsNotApplicable(value) || value.Equals("unknown", StringComparison.OrdinalIgnoreCase);
+        if (Unknown(baseline.Environment.CpuDescription) || baseline.Environment.CpuDescription.EndsWith(" logical cores)", StringComparison.Ordinal))
+            list.Add(new("PERF_UNKNOWN_CPU", "environment.cpuDescription", baseline.Environment.CpuDescription,
+                candidate.Environment.CpuDescription, "CPU model unavailable."));
         CheckField(list, "PERF_INCOMPATIBLE_CPU", "environment.cpuDescription", baseline.Environment.CpuDescription, candidate.Environment.CpuDescription, "Different CPU hardware.");
 
         if (baseline.Environment.FixedFrequencyHz != candidate.Environment.FixedFrequencyHz)
@@ -436,6 +440,9 @@ public static class PerformanceComparator
             !IsNotApplicable(baseline.Environment.GraphicsBackend) || !IsNotApplicable(candidate.Environment.GraphicsBackend);
         if (isGpuComparison)
         {
+            if (Unknown(baseline.Environment.GraphicsDevice) || Unknown(baseline.Environment.GraphicsDriverVersion))
+                list.Add(new("PERF_UNKNOWN_GPU", "environment.graphicsDevice", baseline.Environment.GraphicsDevice,
+                    candidate.Environment.GraphicsDevice, "GPU model or driver unavailable."));
             CheckField(list, "PERF_INCOMPATIBLE_BACKEND", "environment.graphicsBackend", baseline.Environment.GraphicsBackend, candidate.Environment.GraphicsBackend, "Different graphics backends.");
             CheckField(list, "PERF_INCOMPATIBLE_GPU_DEVICE", "environment.graphicsDevice", baseline.Environment.GraphicsDevice, candidate.Environment.GraphicsDevice, "Different GPU devices.");
             CheckField(list, "PERF_INCOMPATIBLE_GPU_DRIVER", "environment.graphicsDriverVersion", baseline.Environment.GraphicsDriverVersion, candidate.Environment.GraphicsDriverVersion, "Different GPU driver/API versions.");
@@ -841,14 +848,22 @@ public static class PerformanceComparator
 
     private static void ValidateBudget(PerformanceBudgetPolicy budget)
     {
-        if (!double.IsFinite(budget.MaxCpuMeanRegressionRatio) || budget.MaxCpuMeanRegressionRatio < 0)
-            throw new ArgumentOutOfRangeException(nameof(budget), "MaxCpuMeanRegressionRatio must be finite and non-negative.");
-        if (!double.IsFinite(budget.MaxCpuP95RegressionRatio) || budget.MaxCpuP95RegressionRatio < 0)
-            throw new ArgumentOutOfRangeException(nameof(budget), "MaxCpuP95RegressionRatio must be finite and non-negative.");
-        if (!double.IsFinite(budget.MaxGpuMeanRegressionRatio) || budget.MaxGpuMeanRegressionRatio < 0)
-            throw new ArgumentOutOfRangeException(nameof(budget), "MaxGpuMeanRegressionRatio must be finite and non-negative.");
-        if (!double.IsFinite(budget.ZeroBaselineAbsoluteToleranceMs) || budget.ZeroBaselineAbsoluteToleranceMs < 0)
-            throw new ArgumentOutOfRangeException(nameof(budget), "ZeroBaselineAbsoluteToleranceMs must be finite and non-negative.");
+        static void ValidateRatio(double value, string name)
+        {
+            if (!double.IsFinite(value) || value < 0)
+                throw new ArgumentOutOfRangeException(name, "Budget must be finite and non-negative.");
+        }
+
+        ValidateRatio(budget.MaxCpuMeanRegressionRatio, nameof(budget.MaxCpuMeanRegressionRatio));
+        ValidateRatio(budget.MaxCpuP95RegressionRatio, nameof(budget.MaxCpuP95RegressionRatio));
+        ValidateRatio(budget.MaxGpuMeanRegressionRatio, nameof(budget.MaxGpuMeanRegressionRatio));
+        ValidateRatio(budget.MaxGpuP95RegressionRatio, nameof(budget.MaxGpuP95RegressionRatio));
+        ValidateRatio(budget.MaxGpuShadowMeanRegressionRatio, nameof(budget.MaxGpuShadowMeanRegressionRatio));
+        ValidateRatio(budget.MaxGpuSceneMeanRegressionRatio, nameof(budget.MaxGpuSceneMeanRegressionRatio));
+        ValidateRatio(budget.MaxRegionMeanRegressionRatio, nameof(budget.MaxRegionMeanRegressionRatio));
+        ValidateRatio(budget.MaxWorkingSetRegressionRatio, nameof(budget.MaxWorkingSetRegressionRatio));
+        ValidateRatio(budget.HighNoiseRelativeSpreadThreshold, nameof(budget.HighNoiseRelativeSpreadThreshold));
+        ValidateRatio(budget.ZeroBaselineAbsoluteToleranceMs, nameof(budget.ZeroBaselineAbsoluteToleranceMs));
         ArgumentOutOfRangeException.ThrowIfNegative(budget.MaxExtraDrawCalls);
         ArgumentOutOfRangeException.ThrowIfNegative(budget.MaxAllocatedBytes);
     }

@@ -125,6 +125,8 @@ Each measurement writes a versioned `measurement.json` and `summary.txt` into a 
 
 Use a different, nonexistent output directory for each invocation. The runner publishes the report and summary together. Exit codes are 0 for success, 1 for regression, 2 for incompatible runs and 3 for invalid data or infrastructure failure. Compare rebuilds statistics from measured runs and applies the baseline budget. Match SDK, runtime, device, driver, frame counts, regions and instrumentation settings. Missing allocation measurements stay null. An uninstrumented run cannot prove a zero-allocation budget.
 
+Each repetition must supply required GPU timings and draw counters. Optional metrics missing from any repetition are reported as unavailable. For an even number of repetitions, the comparator averages the two middle values for each median. Unknown CPU models or missing GPU identity on rendered runs make comparisons inconclusive.
+
 The patrol summary orders CPU regions by median of per-run means. Compare the same seed and entity count with identical switches. Inspect the per-run distributions and repeat noisy measurements before attributing a change to a subsystem. Rendered workloads verify presented frames separately from fixed simulation steps. The graphics API version and the device's raw driver version are separate fields.
 
 ### External consumers

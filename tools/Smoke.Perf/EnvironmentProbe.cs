@@ -1,6 +1,6 @@
 using Smoke.Diagnostics;
 using System.Diagnostics;
-using System.Globalization;
+using Microsoft.Win32;
 using System.Runtime.InteropServices;
 
 namespace Smoke.Perf;
@@ -59,17 +59,34 @@ internal static class EnvironmentProbe
 
     private static string GetCpuDescription()
     {
-        var id = Environment.GetEnvironmentVariable("PROCESSOR_IDENTIFIER");
-        if (!string.IsNullOrWhiteSpace(id))
-            return id.Trim();
-        return string.Create(CultureInfo.InvariantCulture, $"{RuntimeInformation.ProcessArchitecture} ({Environment.ProcessorCount} logical cores)");
+        if (OperatingSystem.IsWindows())
+        {
+            var name = Registry.GetValue(@"HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+                "ProcessorNameString", null) as string;
+            if (!string.IsNullOrWhiteSpace(name))
+                return name.Trim();
+        }
+        if (OperatingSystem.IsLinux() && File.Exists("/proc/cpuinfo"))
+        {
+            foreach (var line in File.ReadLines("/proc/cpuinfo"))
+            {
+                var separator = line.IndexOf(':');
+                if (separator > 0 && line[..separator].Trim() is "model name" or "Hardware")
+                    return line[(separator + 1)..].Trim();
+            }
+        }
+        if (OperatingSystem.IsMacOS())
+            return ReadCommand("/usr/sbin/sysctl", "-n machdep.cpu.brand_string");
+        return "unknown";
     }
 
-    private static string TryGetGitCommit()
+    private static string TryGetGitCommit() => ReadCommand("git", "rev-parse --short=12 HEAD");
+
+    private static string ReadCommand(string executable, string arguments)
     {
         try
         {
-            var psi = new ProcessStartInfo("git", "rev-parse --short=12 HEAD")
+            var psi = new ProcessStartInfo(executable, arguments)
             {
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
@@ -79,14 +96,18 @@ internal static class EnvironmentProbe
             using var proc = Process.Start(psi);
             if (proc is null)
                 return "unknown";
+            if (!proc.WaitForExit(3000))
+            {
+                proc.Kill();
+                return "unknown";
+            }
             var output = proc.StandardOutput.ReadToEnd().Trim();
-            proc.WaitForExit(3000);
             if (proc.ExitCode == 0 && output.Length > 0)
                 return output;
         }
         catch
         {
-            // Ignore when git is unavailable or running outside a git repository.
+            // Metadata probes may be unavailable on restricted hosts.
         }
         return "unknown";
     }

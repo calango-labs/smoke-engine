@@ -293,6 +293,11 @@ public sealed class PerformanceDiagnosticsTests
             Assert.Throws<InvalidDataException>(() => PerformanceComparator.Compare(report, report with { Runs = [invalid] }));
 
         Reject(run with { SimulationSteps = 59 });
+        Reject(run with { SimulationSteps = 0, Invariants = run.Invariants with { ExpectedSteps = 0, ActualSteps = 0 } });
+        Reject(run with { Memory = run.Memory with { ThreadAllocatedBytesPerFrame = 1 } });
+        Reject(run with { WallFrameTimeMs = run.WallFrameTimeMs with { Mean = 100 } });
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            PerformanceComparator.Compare(report, report, report.Budgets with { MaxRegionMeanRegressionRatio = double.NaN }));
         Reject(run with { WallFrameTimeMs = run.WallFrameTimeMs with { Count = 10 } });
         Reject(run with { WallFrameTimeMs = run.WallFrameTimeMs with { Mean = double.NaN } });
         Reject(run with { Invariants = run.Invariants with { Verified = false } });
@@ -300,8 +305,49 @@ public sealed class PerformanceDiagnosticsTests
         var stale = report with { Runs = [run with { Memory = run.Memory with
             { ThreadAllocatedBytes = 60, ThreadAllocatedBytesPerFrame = 1 } }] };
         Assert.Equal(PerformanceDecisionStatus.Regression, PerformanceComparator.Compare(report, stale).Status);
+        var unknown = report with { Environment = report.Environment with { CpuDescription = "unknown" } };
+        Assert.Equal(PerformanceDecisionStatus.Inconclusive, PerformanceComparator.Compare(unknown, unknown).Status);
         var differentSdk = report with { Environment = report.Environment with { SdkVersion = "other" } };
         Assert.Equal(PerformanceDecisionStatus.Inconclusive, PerformanceComparator.Compare(report, differentSdk).Status);
+    }
+
+    [Fact]
+    public void MissingOrDuplicateReportFieldsCannotSilentlyDefault()
+    {
+        var json = PerformanceReportSerializer.Serialize(CreateSyntheticReport("base", 1, 2, 0, null));
+        Assert.Throws<System.Text.Json.JsonException>(() =>
+            PerformanceReportSerializer.Deserialize(json.Replace("\"budgets\"", "\"omitted\"")));
+        Assert.Throws<System.Text.Json.JsonException>(() =>
+            PerformanceReportSerializer.Deserialize(json.Insert(1, "\"seed\": 42,")));
+    }
+
+    [Fact]
+    public void BudgetRequiresGpuCoverageAcrossAllRepetitions()
+    {
+        var report = CreateSyntheticReport("base", 1, 2, 0, 5, 6, 1, 2, 100);
+        var first = report.Runs.Single();
+        var second = first with { RunIndex = 2 };
+        var baseline = report with
+        {
+            Config = report.Config with { Runs = 2, GpuRequired = false },
+            Runs = [first, second],
+            Aggregate = PerformanceReportSerializer.AggregateRuns([first, second], report.Budgets)
+        };
+        var candidate = baseline with { Runs = [first, second with { GpuTiming = null }] };
+        var comparison = PerformanceComparator.Compare(baseline, candidate);
+        Assert.Equal(PerformanceDecisionStatus.Regression, comparison.Status);
+        Assert.Contains(comparison.Violations, v => v.Code == "PERF_REQUIRED_METRIC_MISSING");
+        Assert.Equal(PerformanceDecisionStatus.Passed, PerformanceComparator.Compare(baseline, candidate,
+            report.Budgets with { RequireGpuMetrics = false }).Status);
+    }
+
+    [Fact]
+    public void EvenRunCountUsesBothMiddleValuesForCpuBudget()
+    {
+        var report = CreateSyntheticReport("base", 1, 2, 0, null);
+        var slower = CreateSyntheticReport("candidate", 3, 4, 0, null);
+        var aggregate = PerformanceReportSerializer.AggregateRuns([report.Runs[0], slower.Runs[0]], report.Budgets);
+        Assert.Equal(2, aggregate.WallFrameMeanMs.Median);
     }
 
     [Fact]
