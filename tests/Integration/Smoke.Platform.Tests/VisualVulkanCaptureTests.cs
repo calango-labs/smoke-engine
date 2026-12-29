@@ -6,7 +6,7 @@ using Xunit;
 
 namespace Smoke.Platform.Tests;
 
-public sealed class VisualVulkanCaptureTests
+public sealed partial class VisualVulkanCaptureTests
 {
     private const string RequireVulkanEnv = "SMOKE_VISUAL_REQUIRE_VULKAN";
     private const string ModeEnv = "SMOKE_VISUAL_MODE";

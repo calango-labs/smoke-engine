@@ -44,7 +44,6 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
     partial void DestroyGrass();
 
     // The compiler removes these calls when the GPU particles module is excluded.
-    partial void InitializeGpuParticles();
     partial void CheckGpuParticlesActive(ref bool active, ref bool needsOpaqueDepth);
     partial void PrepareAndRecordGpuParticleSimulation(int frameSlot);
     partial void RecordGpuParticlesPass(int frameSlot, in SceneConstants constants, ref int drawCount);
@@ -299,7 +298,6 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
         _hiZPyramid = new VulkanHiZPyramid(this);
         _gpuCuller = new VulkanGpuDrivenCuller(this, MaxFramesInFlight);
         InitializeGrass();
-        InitializeGpuParticles();
         _autoExposureLut = new VulkanAutoExposureAndLut(this);
         InitializeFog();
         _bindlessTable = new VulkanBindlessMaterialTable(this, MaxFramesInFlight);

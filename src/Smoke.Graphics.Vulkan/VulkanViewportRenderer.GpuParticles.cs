@@ -5,29 +5,28 @@ namespace Smoke.Graphics.Vulkan;
 
 public sealed unsafe partial class VulkanViewportRenderer
 {
-    private VulkanGpuParticlePass _gpuParticlePass = null!;
+    private VulkanGpuParticlePass? _gpuParticlePass;
 
-    partial void InitializeGpuParticles() => _gpuParticlePass = new VulkanGpuParticlePass(this, MaxFramesInFlight);
 
     partial void CheckGpuParticlesActive(ref bool active, ref bool needsOpaqueDepth)
     {
-        active = _gpuParticlePass.IsActive;
-        needsOpaqueDepth = _gpuParticlePass.NeedsOpaqueDepth;
+        active = _gpuParticlePass?.IsActive == true;
+        needsOpaqueDepth = _gpuParticlePass?.NeedsOpaqueDepth == true;
     }
 
-    partial void DestroyGpuParticlePipelines() => _gpuParticlePass.DestroyPipelines();
+    partial void DestroyGpuParticlePipelines() => _gpuParticlePass?.DestroyPipelines();
 
-    partial void DestroyGpuParticles() => _gpuParticlePass.Destroy();
+    partial void DestroyGpuParticles() => _gpuParticlePass?.Destroy();
 
     partial void PrepareAndRecordGpuParticleSimulation(int frameSlot)
     {
-        _gpuParticlePass.Prepare(_hdrFormat, _depthFormat, _msaaSamples, _shadowSetLayout, (uint)sizeof(SceneConstants));
+        _gpuParticlePass!.Prepare(_hdrFormat, _depthFormat, _msaaSamples, _shadowSetLayout, (uint)sizeof(SceneConstants));
         _gpuParticlePass.RecordSimulation(_commandBuffer, frameSlot);
     }
 
     partial void RecordGpuParticlesPass(int frameSlot, in SceneConstants constants, ref int drawCount)
     {
-        _gpuParticlePass.BindGraphics(_commandBuffer);
+        _gpuParticlePass!.BindGraphics(_commandBuffer);
         var layout = _gpuParticlePass.GraphicsLayout;
         var particleSet = _gpuParticlePass.GetGraphicsDescriptorSet(frameSlot);
         var scene = _shadowSet;
@@ -45,8 +44,11 @@ public sealed unsafe partial class VulkanViewportRenderer
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         description?.Validate();
-        if (_device.Handle != 0)
+        if (_gpuParticlePass is null && description is null)
+            return true;
+        if (_gpuParticlePass is not null && _device.Handle != 0)
             EnsureSuccess(_vk!.DeviceWaitIdle(_device), "vkDeviceWaitIdle(gpu particles)");
+        _gpuParticlePass ??= new VulkanGpuParticlePass(this, MaxFramesInFlight);
         _gpuParticlePass.SetSystem(description);
         return true;
     }
@@ -54,12 +56,12 @@ public sealed unsafe partial class VulkanViewportRenderer
     public void EmitGpuParticleBurst(in GpuParticleBurst burst)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        _gpuParticlePass.QueueBurst(in burst);
+        _gpuParticlePass?.QueueBurst(in burst);
     }
 
     public void StepGpuParticles(float deltaSeconds)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        _gpuParticlePass.AccumulateStep(deltaSeconds);
+        _gpuParticlePass?.AccumulateStep(deltaSeconds);
     }
 }
