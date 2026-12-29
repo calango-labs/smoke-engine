@@ -638,6 +638,16 @@ public interface IRenderSettings
     /// </summary>
     float MotionBlurSeconds { get => 0f; set { } }
     /// <summary>
+    /// Optional camera and per-object motion blur configuration (disabled by default). Provides shutter duration,
+    /// intensity scaling, maximum velocity clamp, and sample count control.
+    /// </summary>
+    MotionBlurSettings MotionBlur { get => default; set { } }
+    /// <summary>
+    /// Optional depth-of-field post-processing settings (disabled by default). Computes a depth-based Circle of Confusion
+    /// and gathers out-of-focus foreground and background regions before bloom and tone mapping.
+    /// </summary>
+    DepthOfFieldSettings DepthOfField { get => default; set { } }
+    /// <summary>
     /// Thin haze between the camera and <see cref="ViewportAtmosphere.FogStart"/>, as optical depth at
     /// <see cref="ViewportAtmosphere.FogEnd"/>. It separates near, middle and far ground; 0, the default, leaves the air clear
     /// until the fog starts.

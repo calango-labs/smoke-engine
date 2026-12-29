@@ -102,7 +102,10 @@ internal static unsafe class VulkanPostProcessRecorder
         bool ColorGradingLut3DEnabled,
         ToneMapper ToneMapper,
         float MotionBlurShutter,
-        Image FsrEasuImage = default);
+        MotionBlurSettings MotionBlur = default,
+        DepthOfFieldSettings DepthOfField = default,
+        Image FsrEasuImage = default,
+        Image DofImage = default);
 
     public static void Record(
         IVulkanPassHost host,
@@ -183,7 +186,7 @@ internal static unsafe class VulkanPostProcessRecorder
         var taaOut = computePost.RecordOffscreenPasses(
             cmd, extent, maxExtent, halfExtent, maxHalfExtent, in ctx,
             ssaoTargets, bloomPyramid, taaTargets, sceneDepthImage, hdrColorImage,
-            runFsrEasu, ctx.FsrEasuImage, outputExtent, out var fsrEasuActive);
+            runFsrEasu, ctx.FsrEasuImage, outputExtent, ctx.DofImage, out var fsrEasuActive, out var dofActive);
 
         // The composite upsamples the scene to the swapchain; overlays and UI draw at the swapchain size.
         VulkanDynamicRendering.TransitionImageLayout2(
@@ -201,7 +204,9 @@ internal static unsafe class VulkanPostProcessRecorder
         vk.CmdBindPipeline(cmd, PipelineBindPoint.Graphics, pipelines.Post);
         var postSet = fsrEasuActive
             ? descriptors.PostFsrSet
-            : (taaOut >= 0 ? descriptors.GetPostTaaSet(taaOut) : descriptors.PostSet);
+            : (dofActive
+                ? descriptors.PostDofSet
+                : (taaOut >= 0 ? descriptors.GetPostTaaSet(taaOut) : descriptors.PostSet));
         vk.CmdBindDescriptorSets(cmd, PipelineBindPoint.Graphics, layouts.PostPipelineLayout, 0, 1, &postSet, 0, null);
         var upscalerFlags = (int)ctx.UpscalerMode
             | (isUpscaling ? 4 : 0)

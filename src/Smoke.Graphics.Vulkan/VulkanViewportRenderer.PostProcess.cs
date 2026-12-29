@@ -21,16 +21,48 @@ public sealed unsafe partial class VulkanViewportRenderer
     /// <summary>Screen-space contact shadows from the sun: the length of the ray in metres; 0 turns them off.</summary>
     public float ContactShadowMeters { get; set; } = 0.6f;
 
-    private float _motionBlurSeconds;
+    private MotionBlurSettings _motionBlur = MotionBlurSettings.Disabled;
+    private DepthOfFieldSettings _depthOfField = DepthOfFieldSettings.Disabled;
 
     /// <inheritdoc />
     public float MotionBlurSeconds
     {
-        get => _motionBlurSeconds;
+        get => _motionBlur.IsActive ? _motionBlur.ShutterSeconds * _motionBlur.Intensity : 0f;
         set
         {
             ArgumentOutOfRangeException.ThrowIfNotFiniteNonNegative(value);
-            _motionBlurSeconds = value;
+            if (value <= 0f)
+            {
+                _motionBlur = MotionBlurSettings.Disabled;
+                return;
+            }
+            var maxVel = _motionBlur.MaxVelocityFraction > 0f ? _motionBlur.MaxVelocityFraction : 0.045f;
+            var samples = _motionBlur.SampleCount is >= MotionBlurSettings.MinSampleCount and <= MotionBlurSettings.MaxSampleCount
+                ? _motionBlur.SampleCount
+                : 10;
+            _motionBlur = new MotionBlurSettings(Enabled: true, ShutterSeconds: value, Intensity: 1f, MaxVelocityFraction: maxVel, SampleCount: samples);
+        }
+    }
+
+    /// <inheritdoc />
+    public MotionBlurSettings MotionBlur
+    {
+        get => _motionBlur;
+        set
+        {
+            value.Validate();
+            _motionBlur = value;
+        }
+    }
+
+    /// <inheritdoc />
+    public DepthOfFieldSettings DepthOfField
+    {
+        get => _depthOfField;
+        set
+        {
+            value.Validate();
+            _depthOfField = value;
         }
     }
 
@@ -61,12 +93,16 @@ public sealed unsafe partial class VulkanViewportRenderer
     }
 
     // The resolved MSAA image has lost the motion of each object.
-    private bool MotionBlurRequested => MotionBlurSeconds > 0f && _msaaSamples == SampleCountFlags.Count1Bit;
+    private bool MotionBlurRequested => _motionBlur.IsActive && _msaaSamples == SampleCountFlags.Count1Bit;
 
     private readonly VulkanTaaPass _taa = new();
     private VulkanFsrUpscaleTarget? _fsrUpscaleTarget;
+    private VulkanDofTarget? _dofTarget;
 
     internal bool HasFsrUpscaleAllocation => _fsrUpscaleTarget?.IsCreated == true;
+    internal bool HasDepthOfFieldAllocation => _dofTarget?.IsCreated == true;
+    internal bool HasDepthOfFieldPipeline => _computePost.HasDepthOfFieldPipeline;
+    internal bool HasMotionBlurPipeline => _computePost.HasMotionBlurPipeline;
 
     private Vector4 ContactShadowConstant(Vector3 eye, float modelScale)
     {
@@ -145,6 +181,8 @@ public sealed unsafe partial class VulkanViewportRenderer
         var needSsao = PostProcessingEnabled && hasAtmo && (AmbientOcclusionEnabled || ContactShadowMeters > 0f);
         var needBloom = PostProcessingEnabled && hasAtmo && (BloomEnabled || BackdropBlur > 1e-3f);
         var needTaa = TemporalAARequested && hasAtmo;
+        var needMotionBlur = needTaa && MotionBlurRequested;
+        var needDof = PostProcessingEnabled && hasAtmo && _depthOfField.Enabled;
         var needAutoExposure = PostProcessingEnabled && _autoExposure.Enabled && hasAtmo;
         var isUpscaling = _renderExtent.Width < _extent.Width || _renderExtent.Height < _extent.Height;
         var needFsrEasu = PostProcessingEnabled && hasAtmo && isUpscaling &&
@@ -160,6 +198,14 @@ public sealed unsafe partial class VulkanViewportRenderer
         {
             _autoExposureLut.EnsureAutoExposurePipelines(_pipelineCache, _hdrColorView, _postLayouts.NearestClampSampler);
         }
+        if (needMotionBlur)
+            _computePost.EnsureMotionBlurPipeline(_pipelineCache, _shaderOverrideDirectory);
+        if (needDof)
+        {
+            _computePost.EnsureDepthOfFieldPipeline(_pipelineCache, _shaderOverrideDirectory);
+            _dofTarget ??= new VulkanDofTarget(this);
+            _dofTarget.Create(_maxRenderExtent);
+        }
         if (needFsrEasu)
         {
             _computePost.EnsureFsrEasuPipeline(_pipelineCache, _shaderOverrideDirectory);
@@ -172,20 +218,21 @@ public sealed unsafe partial class VulkanViewportRenderer
 
         _ssaoTargets.Create(needSsao ? _postHalfExtent : placeholder);
         _bloomPyramid.Create(needBloom ? _postHalfExtent : placeholder, _hdrFormat);
-        _taaTargets.Create(needTaa ? _maxRenderExtent : placeholder, needTaa && MotionBlurRequested ? _maxRenderExtent : placeholder);
+        _taaTargets.Create(needTaa ? _maxRenderExtent : placeholder, needMotionBlur ? _maxRenderExtent : placeholder);
         _shadowDescriptors.UpdateReflectionHistory(_taaTargets.GetView(0), _taaTargets.GetView(1));
         _taa.Reset();
 
         var fsrView = _fsrUpscaleTarget?.View ?? default;
+        var dofView = _dofTarget?.View ?? default;
         _autoExposureLut.UpdateHdrColorDescriptor(_hdrColorView, _postLayouts.NearestClampSampler);
         _postDescriptors.Create(
             _postLayouts, _ssaoTargets, _bloomPyramid, _taaTargets, _hdrColorView, _sceneDepthSampledView,
             _autoExposureLut.LutView, _autoExposureLut.LutSampler,
-            _autoExposureLut.ExposureBufferHandle, VulkanAutoExposureAndLut.ExposureBufferBytes, fsrView);
+            _autoExposureLut.ExposureBufferHandle, VulkanAutoExposureAndLut.ExposureBufferBytes, fsrView, dofView);
         _postPipelines.Create(_postLayouts, _surfaceFormat);
         // TAA binding 5 needs a valid sampler even in builds without volumetric clouds.
         _computePost.SetCloudDistance(_postLayouts.NearestClampSampler, _defaultTextures.BlackView, ImageLayout.ShaderReadOnlyOptimal);
-        _computePost.CreateDescriptorSets(_postLayouts, _ssaoTargets, _bloomPyramid, _taaTargets, _hdrColorView, _sceneDepthSampledView, fsrView);
+        _computePost.CreateDescriptorSets(_postLayouts, _ssaoTargets, _bloomPyramid, _taaTargets, _hdrColorView, _sceneDepthSampledView, fsrView, dofView);
         if (GpuDrivenCullingEnabled || IsGrassActive || _hiZAndCullerPipelinesCreated)
         {
             EnsureHiZAndGpuCuller(requireTargets: false);
@@ -193,13 +240,17 @@ public sealed unsafe partial class VulkanViewportRenderer
             _gpuCuller.InvalidateDescriptors();
             InvalidateGrassHiZ();
         }
-        InitializePostImageLayouts(ssao: true, bloom: true, taa: true, fsrEasu: needFsrEasu);
+        InitializePostImageLayouts(ssao: true, bloom: true, taa: true, fsrEasu: needFsrEasu, dof: needDof);
     }
 
-    private void EnsurePostProcessTargetsForFrame(bool needSsao, bool needBloom, bool needTaa, bool needAutoExposure, bool needFsrEasu = false)
+    private void EnsurePostProcessTargetsForFrame(bool needSsao, bool needBloom, bool needTaa, bool needAutoExposure, bool needFsrEasu = false, bool needDof = false)
     {
         if (needAutoExposure)
             _autoExposureLut.EnsureAutoExposurePipelines(_pipelineCache, _hdrColorView, _postLayouts.NearestClampSampler);
+        if (needTaa && MotionBlurRequested)
+            _computePost.EnsureMotionBlurPipeline(_pipelineCache, _shaderOverrideDirectory);
+        if (needDof)
+            _computePost.EnsureDepthOfFieldPipeline(_pipelineCache, _shaderOverrideDirectory);
         if (needFsrEasu)
             _computePost.EnsureFsrEasuPipeline(_pipelineCache, _shaderOverrideDirectory);
 
@@ -212,7 +263,9 @@ public sealed unsafe partial class VulkanViewportRenderer
              || (MotionBlurRequested && (_taaTargets.MotionBlurExtent.Width < _maxRenderExtent.Width || _taaTargets.MotionBlurExtent.Height < _maxRenderExtent.Height)));
         var upgradeFsr = needFsrEasu &&
             (_fsrUpscaleTarget is not { IsCreated: true } fsr || fsr.CurrentExtent.Width < _extent.Width || fsr.CurrentExtent.Height < _extent.Height);
-        if (!upgradeSsao && !upgradeBloom && !upgradeTaa && !upgradeFsr)
+        var upgradeDof = needDof &&
+            (_dofTarget is not { IsCreated: true } dof || dof.CurrentExtent.Width < _maxRenderExtent.Width || dof.CurrentExtent.Height < _maxRenderExtent.Height);
+        if (!upgradeSsao && !upgradeBloom && !upgradeTaa && !upgradeFsr && !upgradeDof)
             return;
 
         EnsureSuccess(_vk!.DeviceWaitIdle(_device), "vkDeviceWaitIdle(post target upgrade)");
@@ -240,16 +293,23 @@ public sealed unsafe partial class VulkanViewportRenderer
             _fsrUpscaleTarget.Destroy();
             _fsrUpscaleTarget.Create(_extent);
         }
+        if (upgradeDof)
+        {
+            _dofTarget ??= new VulkanDofTarget(this);
+            _dofTarget.Destroy();
+            _dofTarget.Create(_maxRenderExtent);
+        }
         var fsrView = _fsrUpscaleTarget?.View ?? default;
+        var dofView = _dofTarget?.View ?? default;
         _postDescriptors.Create(
             _postLayouts, _ssaoTargets, _bloomPyramid, _taaTargets, _hdrColorView, _sceneDepthSampledView,
             _autoExposureLut.LutView, _autoExposureLut.LutSampler,
-            _autoExposureLut.ExposureBufferHandle, VulkanAutoExposureAndLut.ExposureBufferBytes, fsrView);
-        _computePost.CreateDescriptorSets(_postLayouts, _ssaoTargets, _bloomPyramid, _taaTargets, _hdrColorView, _sceneDepthSampledView, fsrView);
-        InitializePostImageLayouts(upgradeSsao, upgradeBloom, upgradeTaa, upgradeFsr);
+            _autoExposureLut.ExposureBufferHandle, VulkanAutoExposureAndLut.ExposureBufferBytes, fsrView, dofView);
+        _computePost.CreateDescriptorSets(_postLayouts, _ssaoTargets, _bloomPyramid, _taaTargets, _hdrColorView, _sceneDepthSampledView, fsrView, dofView);
+        InitializePostImageLayouts(upgradeSsao, upgradeBloom, upgradeTaa, upgradeFsr, upgradeDof);
     }
 
-    private void InitializePostImageLayouts(bool ssao, bool bloom, bool taa, bool fsrEasu = false)
+    private void InitializePostImageLayouts(bool ssao, bool bloom, bool taa, bool fsrEasu = false, bool dof = false)
     {
         var allocateInfo = new CommandBufferAllocateInfo
         {
@@ -267,7 +327,7 @@ public sealed unsafe partial class VulkanViewportRenderer
                 Flags = CommandBufferUsageFlags.OneTimeSubmitBit
             };
             EnsureSuccess(_vk.BeginCommandBuffer(command, &beginInfo), "vkBeginCommandBuffer(post layout)");
-            var barriers = stackalloc ImageMemoryBarrier2[4 + VulkanTaaTargets.Count];
+            var barriers = stackalloc ImageMemoryBarrier2[5 + VulkanTaaTargets.Count];
             var count = 0;
             var barrier = new ImageMemoryBarrier2
             {
@@ -303,6 +363,8 @@ public sealed unsafe partial class VulkanViewportRenderer
             }
             if (fsrEasu && _fsrUpscaleTarget is { IsCreated: true } fsrTarget)
                 barriers[count++] = barrier with { Image = fsrTarget.Image };
+            if (dof && _dofTarget is { IsCreated: true } dofTarget)
+                barriers[count++] = barrier with { Image = dofTarget.Image };
             var dep = new DependencyInfo
             {
                 SType = StructureType.DependencyInfo,
@@ -343,8 +405,11 @@ public sealed unsafe partial class VulkanViewportRenderer
             _taa.Resolve(eye, modelScale, projection, _renderExtent, _maxRenderExtent), ContactShadowConstant(eye, modelScale),
             ColorGrade, _upscalerMode, _upscalerSharpness,
             autoExposureActive, ColorGradingLut3DEnabled, ToneMapper,
-            MotionBlurRequested ? MathF.Min(MotionBlurSeconds / MathF.Max((float)elapsed.TotalSeconds, 1e-4f), 4f) : 0f,
-            _fsrUpscaleTarget?.Image ?? default);
+            MotionBlurRequested ? _motionBlur.ComputeEffectiveShutterScale((float)elapsed.TotalSeconds) : 0f,
+            _motionBlur,
+            _depthOfField,
+            _fsrUpscaleTarget?.Image ?? default,
+            _dofTarget?.Image ?? default);
 
         var sampledDepthImage = _msaaSamples != SampleCountFlags.Count1Bit ? _hdrSceneTarget.ResolvedDepthImage : _depthImage;
         VulkanPostProcessRecorder.Record(
@@ -366,6 +431,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         _ssaoTargets.Destroy();
         _taaTargets.Destroy();
         _fsrUpscaleTarget?.Destroy();
+        _dofTarget?.Destroy();
         _hdrSceneTarget.Destroy();
     }
 }
