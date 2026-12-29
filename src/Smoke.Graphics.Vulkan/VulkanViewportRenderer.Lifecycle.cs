@@ -361,6 +361,13 @@ public sealed unsafe partial class VulkanViewportRenderer
                 _debugDrawPass.CreatePipelines(template, colorFormat, depthFormat, (byte*)entryPoint));
     }
 
+    private void EnsureWorldSpaceUIPipelines()
+    {
+        if (_worldSpaceUIPass is not { IsPipelineCreated: false } pass || _device.Handle == 0)
+            return;
+        pass.CreatePipelines(_hdrFormat, _depthFormat, _msaaSamples);
+    }
+
     string? IViewportShaderHotReload.DefaultShaderDirectory
     {
         get
@@ -452,6 +459,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         DestroyGrassPipelines();
         _overlayPass.DestroyPipeline();
         _uiMsdfPass.DestroyPipeline();
+        _worldSpaceUIPass?.DestroyPipelines();
         VulkanShadowPipelines.Destroy(_vk!, _device, ref _prelimSkinnedPipeline);
         foreach (var imageView in _imageViews)
             _vk!.DestroyImageView(_device, imageView, null);
@@ -527,6 +535,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             _overlayPass.DestroyBuffers();
             _debugDrawPass.DestroyBuffers();
             DestroyGrass();
+            _worldSpaceUIPass?.DestroyResources();
             _uiMsdfPass.DestroyResources();
             DestroySkinningResources();
             DestroyShadowResources();
