@@ -13,8 +13,9 @@ public readonly record struct ActivityPose
     {
         ArgumentOutOfRangeException.ThrowIfNotFinite(position);
         ArgumentOutOfRangeException.ThrowIfNotFinite(orientation);
-        if (orientation.LengthSquared() < 1e-12f)
-            throw new ArgumentOutOfRangeException(nameof(orientation), "Orientation quaternion must be non-zero.");
+        var lengthSquared = orientation.LengthSquared();
+        if (!float.IsFinite(lengthSquared) || lengthSquared < 1e-12f)
+            throw new ArgumentOutOfRangeException(nameof(orientation), "Orientation must have a finite, non-negligible squared length.");
 
         Position = position;
         Orientation = Quaternion.Normalize(orientation);

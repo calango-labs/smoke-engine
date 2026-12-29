@@ -7,6 +7,15 @@ namespace Smoke.Platform.Tests;
 
 public sealed class ActivityOpportunityRegistryTests
 {
+    [Theory]
+    [InlineData(float.MaxValue)]
+    [InlineData(float.Epsilon)]
+    public void PoseRejectsUnnormalizableFiniteOrientations(float magnitude)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new ActivityPose(Vector3.Zero, new Quaternion(magnitude, 0, 0, 0)));
+    }
+
     private enum SyntheticActivity : byte
     {
         None = 0,
