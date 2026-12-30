@@ -207,6 +207,7 @@ layout(std430, set = 1, binding = 7) readonly buffer ReflectionProbeBuffer {
     GpuReflectionProbe probes[16];
 } reflectionProbes;
 
+#ifndef SMOKE_LEAN_OPAQUE
 struct GpuLightProbeSh {
     vec4 c[9];
 };
@@ -219,6 +220,7 @@ layout(std430, set = 1, binding = 15) readonly buffer LightProbeVolumeBuffer {
     uvec4 gridInfo;
     GpuLightProbeSh probes[];
 } lightProbeVolume;
+#endif
 
 layout(push_constant) uniform SceneConstants {
     vec4 baseColor;
@@ -266,6 +268,7 @@ vec3 skyIrradiance(vec3 n) {
     return max(e, vec3(0.0));
 }
 
+#ifndef SMOKE_LEAN_OPAQUE
 vec3 evalLightProbeCorner(uint idx, float b0, float b1, float b2, float b3, float b4, float b5, float b6, float b7, float b8) {
     return lightProbeVolume.probes[idx].c[0].rgb * b0
          + lightProbeVolume.probes[idx].c[1].rgb * b1
@@ -348,6 +351,7 @@ vec4 sampleLightProbeVolume(vec3 worldPos, vec3 n) {
     vec3 irradiance = max(mix(c0, c1, f.z), vec3(0.0)) * lightProbeVolume.boundsMinIntensity.w;
     return vec4(irradiance, weight);
 }
+#endif
 
 // Negative finite normal half values carry 31 signed levels per axis, with finer
 // steps near rest. The largest magnitude is reserved for invalid history.
@@ -922,10 +926,12 @@ void main() {
         // Under a roof the sky reaches only through the openings: interiors fall dim, and their floors stop mirroring the sky.
         float sky = skyVisibility(coverPoint, geomNormal.y);
         ambientIrradiance *= sky;
+#ifndef SMOKE_LEAN_OPAQUE
         if (lightProbeVolume.probes.length() > 0) {
             vec4 probeGi = sampleLightProbeVolume(trueWorldPos, normal);
             ambientIrradiance = mix(ambientIrradiance, probeGi.rgb, probeGi.a);
         }
+#endif
         float nDotV = clamp(dot(normal, viewDirection), 1e-4, 1.0);
         if (!specularEnabled) {
             ambient = baseColor * ambientIrradiance;
@@ -1021,10 +1027,12 @@ void main() {
         }
     } else if (!specularEnabled) {
         ambient = baseColor * 0.20;
+#ifndef SMOKE_LEAN_OPAQUE
         if (lightProbeVolume.probes.length() > 0) {
             vec4 probeGi = sampleLightProbeVolume(trueWorldPos, normal);
             ambient = mix(ambient, baseColor * probeGi.rgb, probeGi.a);
         }
+#endif
         directTerm = baseColor * max(dot(normal, lightDirection), 0.0) * 0.78;
     } else {
         float diffuse = max(dot(normal, lightDirection), 0.0);
@@ -1032,10 +1040,12 @@ void main() {
         float specularPower = mix(128.0, 2.0, roughness * roughness);
         float specular = pow(max(dot(normal, halfDirection), 0.0), specularPower) * step(0.0, dot(normal, lightDirection));
         ambient = baseColor * mix(0.20, 0.16, metallic);
+#ifndef SMOKE_LEAN_OPAQUE
         if (lightProbeVolume.probes.length() > 0) {
             vec4 probeGi = sampleLightProbeVolume(trueWorldPos, normal);
             ambient = mix(ambient, baseColor * probeGi.rgb * (1.0 - metallic), probeGi.a);
         }
+#endif
         directTerm = baseColor * diffuse * (1.0 - metallic) * 0.78 + f0 * specular * 0.45;
     }
 
