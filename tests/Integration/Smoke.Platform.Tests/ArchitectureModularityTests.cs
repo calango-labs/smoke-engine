@@ -79,6 +79,34 @@ public sealed class ArchitectureModularityTests
         }
     }
 
+    [Fact]
+    public void SolutionAndLiteralProjectReferencesStayInsideRepository()
+    {
+        var root = FindRepoRoot();
+        var solution = XDocument.Load(Path.Combine(root, "smoke.slnx"));
+        foreach (var project in solution.Descendants("Project"))
+        {
+            var path = Resolve(root, project.Attribute("Path")!.Value);
+            foreach (var reference in XDocument.Load(path).Descendants("ProjectReference"))
+            {
+                var include = reference.Attribute("Include")!.Value;
+                if (!include.Contains("$(", StringComparison.Ordinal))
+                    Resolve(Path.GetDirectoryName(path)!, include);
+            }
+        }
+
+        string Resolve(string directory, string include)
+        {
+            var path = Path.GetFullPath(include.Replace('\\', '/'), directory);
+            var relative = Path.GetRelativePath(root, path).Replace('\\', '/');
+            Assert.False(Path.IsPathRooted(relative), relative);
+            Assert.False(relative.StartsWith("../", StringComparison.Ordinal), relative);
+            Assert.False(relative.StartsWith("samples/", StringComparison.OrdinalIgnoreCase), relative);
+            Assert.True(File.Exists(path), path);
+            return path;
+        }
+    }
+
     private static HashSet<string> Dependencies(Dictionary<string, List<string>> graph, string root)
     {
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -183,7 +211,7 @@ public sealed class ArchitectureModularityTests
     }
 
     [Fact]
-    public void ShippingAssembliesAndSamplesNeverReferenceTestingLibrary()
+    public void ShippingAssembliesNeverReferenceTestingLibrary()
     {
         var repoRoot = FindRepoRoot();
         var graph = LoadEngineProjectGraph(repoRoot);
@@ -198,10 +226,5 @@ public sealed class ArchitectureModularityTests
         Assert.DoesNotContain("Smoke.Platform.Windows", graph["Smoke.Testing"], StringComparer.OrdinalIgnoreCase);
         Assert.DoesNotContain("Smoke.Platform.Sdl", graph["Smoke.Testing"], StringComparer.OrdinalIgnoreCase);
         Assert.DoesNotContain("Smoke.Runtime", graph["Smoke.Testing"], StringComparer.OrdinalIgnoreCase);
-
-        var beaconRunDoc = XDocument.Load(Path.Combine(repoRoot, "samples", "BeaconRun", "BeaconRun.csproj"));
-        var beaconRefs = beaconRunDoc.Descendants("ProjectReference")
-            .Select(e => e.Attribute("Include")?.Value ?? "");
-        Assert.All(beaconRefs, include => Assert.DoesNotContain("Smoke.Testing", include, StringComparison.OrdinalIgnoreCase));
     }
 }

@@ -50,7 +50,7 @@ flowchart TD
     RT --> PlatSdl
     Smoke[Smoke] --> GF
     Smoke --> RT
-    Beacon[samples/BeaconRun] --> Smoke
+    Beacon[External consumer: smoke-samples] --> Smoke
 ```
 
 ## Before vs After Internal Coupling

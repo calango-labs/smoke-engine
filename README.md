@@ -40,13 +40,11 @@ dotnet build smoke.slnx -c Release
 dotnet test smoke.slnx -c Release --no-build
 ```
 
-Use the [game testing guide](docs/verification.md#game-tests) to drive a game without a window, inspect its scene, check spatial constraints and compare Vulkan captures. The [third-person sample](samples/ThirdPerson) demonstrates camera collision, crouching and landing effects.
+Use the [game testing guide](docs/verification.md#game-tests) to drive a game without a window, inspect its scene, check spatial constraints and compare Vulkan captures.
 
-## Optional features and verification
+## Official samples
 
-A default `GameHost` runs without gameplay subsystems. Create state only for the mechanics your game uses. The [modularity check](tools/Smoke.Modularity.Bench/verify-optional.ps1) exercises an empty host in Native AOT. See [Build and verification](docs/verification.md) for the checks, performance budget and limitations.
-
-[Volumetric clouds](docs/clouds.md) can generate their weather and density textures from a seed during loading.
+[smoke-samples](https://github.com/calango-labs/smoke-samples) contains Beacon Run (flight, a follow camera and HUD) and Third Person (camera collision, crouching and landing effects). Each runs independently. The engine builds and tests without either example.
 
 ## License
 
