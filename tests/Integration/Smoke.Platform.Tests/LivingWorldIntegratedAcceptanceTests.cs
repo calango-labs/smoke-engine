@@ -301,6 +301,7 @@ public sealed class LivingWorldIntegratedAcceptanceTests
         formation.UpdateAssignments();
 
         Assert.True(opportunities.TryAcquire(stationOpp, (long)scoutId.Value, out var res1, out var slotPose));
+        Assert.False(opportunities.TryAcquire(stationOpp, (long)activeIds[1].Value, out _, out _));
         Assert.True(opportunities.TryStart(res1));
 
         var sync1 = new InteractionSyncCoordinator(InteractionClockAuthority.LeaderDuration, canonicalContactPhase: 0.6f, loop: false);
@@ -310,6 +311,9 @@ public sealed class LivingWorldIntegratedAcceptanceTests
 
         var contacts = new SyncContactEvent[4];
         timeline.Advance(SimulationTime.FromSeconds(0.3));
+        cadence.Step(timeline, maxUpdates: 1);
+        Assert.Single(cadence.LastDispatches.ToArray());
+        scheduler.ScheduleAfter(timeline.CurrentTime, SimulationTime.FromSeconds(4), 101);
         Assert.Equal(0, sync1.Step(0.3f, contacts)); // before contact (0.6s)
         RecordTrace(1);
 
@@ -317,6 +321,7 @@ public sealed class LivingWorldIntegratedAcceptanceTests
         envGraph.SetPassageState(envPassage, 0);
         navPlanner.SetLinkAvailability(navPassage, false);
         opportunities.TrySetEnabled(stationOpp, false);
+        Assert.Equal(ContextualPlanInvalidationReason.LinkUnavailable, navPlanner.ValidatePlan(plan, 1UL));
         sync1.Cancel();
         Assert.True(opportunities.TryInterrupt(res1));
         Assert.Equal(0, opportunities.OccupiedSlotCount);
@@ -392,6 +397,12 @@ public sealed class LivingWorldIntegratedAcceptanceTests
             for (var i = 0; i < 3; i++)
                 materializer.Update();
         }
+        Assert.Equal(activeMembers, counter.LiveReps);
+        Assert.False(scheduler.TryDequeueDue(timeline.CurrentTime, out _));
+        timeline.Advance(SimulationTime.FromSeconds(0.5));
+        Assert.True(scheduler.TryDequeueDue(timeline.CurrentTime, out var due));
+        Assert.Equal(101, due.Payload);
+        Assert.False(scheduler.TryDequeueDue(timeline.CurrentTime, out _));
         RecordTrace(3);
 
         // Step 4: Reopen passage, re-acquire reservation, warp to slot, complete synchronized interaction (1 contact!)
@@ -399,6 +410,7 @@ public sealed class LivingWorldIntegratedAcceptanceTests
         navPlanner.SetLinkAvailability(navPassage, true);
         opportunities.TrySetEnabled(stationOpp, true);
 
+        Assert.Equal(ContextualPlanInvalidationReason.None, navPlanner.ValidatePlan(plan, 1UL));
         Assert.True(opportunities.TryAcquire(stationOpp, (long)scoutId.Value, out var res2, out var slotPose2));
         Assert.True(opportunities.TryStart(res2));
 

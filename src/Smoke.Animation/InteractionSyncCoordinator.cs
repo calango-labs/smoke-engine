@@ -163,7 +163,7 @@ public sealed class InteractionSyncCoordinator
 
     /// <summary>
     /// Advances the authoritative clock by <paramref name="deltaSeconds"/> and writes any triggered
-    /// <see cref="SyncContactEvent"/>s (at most one per cycle) into <paramref name="outContacts"/>.
+    /// <see cref="SyncContactEvent"/>s (at most one per cycle) into <paramref name="outContacts"/>. Excess contacts are counted but not written.
     /// </summary>
     public int Step(float deltaSeconds, Span<SyncContactEvent> outContacts)
     {
@@ -203,47 +203,31 @@ public sealed class InteractionSyncCoordinator
             return emitted;
         }
 
-        // Looping mode: process large update jumps cycle-by-cycle so every expected cycle emits exactly once.
-        var remaining = phaseDelta;
-        while (remaining > 0f)
+        // Count full cycles arithmetically. Subtracting one from a large float can stall forever.
+        var start = _clock.Phase;
+        var end = (double)start + phaseDelta;
+        var cycles = checked((int)Math.Floor(end));
+        var residual = (float)(end - cycles);
+        if (residual >= 1f - ContactPhaseEpsilon)
         {
-            var prevPhase = _clock.Phase;
-            var toCycleEnd = 1f - prevPhase;
-
-            if (remaining >= toCycleEnd - ContactPhaseEpsilon)
-            {
-                // Crosses cycle boundary [prevPhase -> 1.0].
-                if (!_contactFiredThisCycle && CrossedContact(prevPhase, 1f, _startedAtExactZero))
-                {
-                    _contactFiredThisCycle = true;
-                    TotalContactsEmitted++;
-                    if (emitted < outContacts.Length)
-                        outContacts[emitted++] = new SyncContactEvent(_cycleIndex, _canonicalContactPhase, _participants.Count);
-                }
-
-                remaining = MathF.Max(0f, remaining - toCycleEnd);
-                _cycleIndex++;
-                _contactFiredThisCycle = false;
-                _startedAtExactZero = true;
-                _clock.Reset(0f);
-            }
-            else
-            {
-                var nextPhase = prevPhase + remaining;
-                if (!_contactFiredThisCycle && CrossedContact(prevPhase, nextPhase, _startedAtExactZero))
-                {
-                    _contactFiredThisCycle = true;
-                    TotalContactsEmitted++;
-                    if (emitted < outContacts.Length)
-                        outContacts[emitted++] = new SyncContactEvent(_cycleIndex, _canonicalContactPhase, _participants.Count);
-                }
-
-                _startedAtExactZero = false;
-                _clock.Reset(nextPhase);
-                remaining = 0f;
-            }
+            cycles = checked(cycles + 1);
+            residual = 0f;
         }
 
+        var first = !_contactFiredThisCycle &&
+            CrossedContact(start, cycles > 0 ? 1f : residual, _startedAtExactZero);
+        var last = cycles > 0 && residual > 0f && CrossedContact(0f, residual, true);
+        var count = checked(Math.Max(0, cycles - 1) + (first ? 1 : 0) + (last ? 1 : 0));
+        var nextCycle = checked(_cycleIndex + cycles);
+        TotalContactsEmitted = checked(TotalContactsEmitted + count);
+        emitted = Math.Min(count, outContacts.Length);
+        for (var i = 0; i < emitted; i++)
+            outContacts[i] = new SyncContactEvent(_cycleIndex + (first ? 0 : 1) + i, _canonicalContactPhase, _participants.Count);
+
+        _cycleIndex = nextCycle;
+        _contactFiredThisCycle = cycles == 0 ? _contactFiredThisCycle || first : last;
+        _startedAtExactZero = cycles > 0 && residual == 0f;
+        _clock.Reset(residual);
         return emitted;
     }
 

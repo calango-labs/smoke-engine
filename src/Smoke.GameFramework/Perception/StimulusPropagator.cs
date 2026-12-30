@@ -36,7 +36,7 @@ public readonly record struct DeliveredStimulus(
 /// <summary>
 /// Opt-in, allocation-free (once warmed) stimulus propagator that reuses <see cref="SpatialCellGrid"/>
 /// to filter observers spatially before running consumer-supplied attenuation/obstruction queries.
-/// Deduplicates multiple deliveries of the same <c>(ObserverIndex, EventId)</c> within a propagation cycle.
+/// Deduplicates multiple deliveries of the same <c>(ObserverIndex, EventId)</c> at the same simulation time. Call ResetDeduplication to start another batch at that time.
 /// Requires no audio, physics, or rendering subsystem.
 /// </summary>
 public sealed class StimulusPropagator
@@ -44,8 +44,8 @@ public sealed class StimulusPropagator
     private readonly SpatialCellGrid _grid;
     private readonly StimulusObserverEndpoint[] _observers;
     private readonly int[] _candidateScratch;
-    private readonly ulong[] _lastEventPerObserver;
-    private readonly float[] _bestStrengthPerObserver;
+    private readonly Dictionary<(int Observer, ulong Event), float> _bestStrength = [];
+    private SimulationTime _batchTime;
     private int _observerCount;
 
     public StimulusPropagator(int maxObservers, float cellSizeMeters = 16f, int bucketCount = 256)
@@ -54,8 +54,6 @@ public sealed class StimulusPropagator
         _grid = new SpatialCellGrid(maxObservers, cellSizeMeters, bucketCount);
         _observers = new StimulusObserverEndpoint[maxObservers];
         _candidateScratch = new int[maxObservers];
-        _lastEventPerObserver = new ulong[maxObservers];
-        _bestStrengthPerObserver = new float[maxObservers];
     }
 
     public int Capacity => _observers.Length;
@@ -89,8 +87,7 @@ public sealed class StimulusPropagator
     /// <summary>Resets per-observer deduplication state (call at the start of a new propagation batch or when reusing event IDs).</summary>
     public void ResetDeduplication()
     {
-        Array.Clear(_lastEventPerObserver);
-        Array.Clear(_bestStrengthPerObserver);
+        _bestStrength.Clear();
     }
 
     /// <summary>
@@ -106,6 +103,12 @@ public sealed class StimulusPropagator
         float minimumStrength = 1e-4f)
     {
         ArgumentNullException.ThrowIfNull(evaluateTransmission);
+        if (currentTime != _batchTime)
+        {
+            ResetDeduplication();
+            _batchTime = currentTime;
+        }
+
         LastBroadphaseCandidates = 0;
         LastExpensiveQueries = 0;
         LastDeliveredCount = 0;
@@ -138,8 +141,9 @@ public sealed class StimulusPropagator
                 continue;
 
             // Deduplicate identical EventId for this observer unless a stronger transmission arrives.
-            if (stimulus.EventId != 0 && _lastEventPerObserver[slot] == stimulus.EventId &&
-                stimulus.BaseIntensity * distanceAttenuation <= _bestStrengthPerObserver[slot])
+            var key = (observer.ObserverIndex, stimulus.EventId);
+            if (stimulus.EventId != 0 && _bestStrength.TryGetValue(key, out var previous) &&
+                stimulus.BaseIntensity * distanceAttenuation <= previous)
             {
                 continue;
             }
@@ -155,11 +159,10 @@ public sealed class StimulusPropagator
 
             if (stimulus.EventId != 0)
             {
-                if (_lastEventPerObserver[slot] == stimulus.EventId && strength <= _bestStrengthPerObserver[slot])
+                if (_bestStrength.TryGetValue(key, out previous) && strength <= previous)
                     continue;
 
-                _lastEventPerObserver[slot] = stimulus.EventId;
-                _bestStrengthPerObserver[slot] = strength;
+                _bestStrength[key] = strength;
             }
 
             deliveries[delivered++] = new DeliveredStimulus(

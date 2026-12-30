@@ -237,6 +237,13 @@ public sealed class GroupFormationCoordinator
             return ok;
         }
 
+        // Rotate scarce queries before stable assignments can consume the entire budget.
+        if (tryResolveTarget is not null && maxQueriesPerStep < slotCount)
+        {
+            for (var offset = 0; offset < maxQueriesPerStep; offset++)
+                EnsureSlotEvaluated((_queryCursor + offset) % slotCount);
+        }
+
         // 2. Preserve existing stable assignments first whenever the slot is still reachable and uncontested.
         for (var i = 0; i < memberCount; i++)
         {

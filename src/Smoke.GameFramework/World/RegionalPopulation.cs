@@ -271,6 +271,7 @@ public sealed class RegionalPopulation
         if (_activationScratch.Length < targetCount)
             _activationScratch = new PersistentEntityId[targetCount];
 
+        var failure = RegionalPopulationStatus.Succeeded;
         var spawned = 0;
         try
         {
@@ -279,14 +280,14 @@ public sealed class RegionalPopulation
                 var id = spawnActive(i, eligiblePositions[i]);
                 if (!id.IsValid)
                 {
-                    RollbackBatch(spawned, rollbackActive);
-                    return RegionalPopulationStatus.ActivationRejected;
+                    failure = RegionalPopulationStatus.ActivationRejected;
+                    break;
                 }
 
                 if (!_activeRegions.TryAdd(id, region))
                 {
-                    RollbackBatch(spawned, rollbackActive);
-                    return RegionalPopulationStatus.DuplicateActiveId;
+                    failure = RegionalPopulationStatus.DuplicateActiveId;
+                    break;
                 }
 
                 _activationScratch[spawned++] = id;
@@ -296,6 +297,12 @@ public sealed class RegionalPopulation
         {
             RollbackBatch(spawned, rollbackActive);
             throw;
+        }
+
+        if (failure != RegionalPopulationStatus.Succeeded)
+        {
+            RollbackBatch(spawned, rollbackActive);
+            return failure;
         }
 
         _aggregateCounts[region] -= spawned;
@@ -444,12 +451,23 @@ public sealed class RegionalPopulation
 
     private void RollbackBatch(int spawnedCount, Action<PersistentEntityId>? rollbackActive)
     {
+        Exception? firstError = null;
         for (var i = spawnedCount - 1; i >= 0; i--)
         {
             var id = _activationScratch[i];
             _activeRegions.Remove(id);
-            rollbackActive?.Invoke(id);
+            try
+            {
+                rollbackActive?.Invoke(id);
+            }
+            catch (Exception error)
+            {
+                firstError ??= error;
+            }
         }
+
+        if (firstError is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(firstError);
     }
 
     private bool IsValidRegion(int region) => (uint)region < (uint)_aggregateCounts.Length;

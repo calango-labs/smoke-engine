@@ -54,7 +54,10 @@ public sealed class EnvironmentGraph3D
     private readonly Dictionary<int, EnvironmentVolume3D> _volumes = [];
     private readonly Dictionary<int, EnvironmentPassage3D> _passages = [];
     private readonly Dictionary<int, List<int>> _adjacency = [];
-    private readonly Dictionary<(int From, int To, int ChannelKey), EnvironmentConnectivityResult> _cache = [];
+    private readonly Dictionary<(int From, int To, int ChannelKey, int MaxHops), EnvironmentConnectivityResult> _cache = [];
+
+    private readonly Dictionary<int, int> _fewestHops = [];
+    private readonly PriorityQueue<(int VolId, int Hops), (float Cost, int Hops)> _open = new();
 
     private int _nextVolumeId = 1;
     private int _nextPassageId = 1;
@@ -234,7 +237,7 @@ public sealed class EnvironmentGraph3D
     /// Evaluates best transmission factor in <c>[0, 1]</c> between <paramref name="from"/> and <paramref name="to"/>
     /// across potentially cyclic passages using a consumer-supplied per-channel rule
     /// <paramref name="evaluatePassageTransmission"/> (returning <c>0</c> if blocked, up to <c>1</c> if fully open).
-    /// Results are cached per <c>(from, to, channelKey)</c> and automatically invalidated on topology changes.
+    /// Results are cached per <c>(from, to, channelKey, maxHops)</c> and automatically invalidated on topology changes.
     /// </summary>
     public EnvironmentConnectivityResult QueryConnectivity(
         EnvironmentVolumeId from,
@@ -252,7 +255,8 @@ public sealed class EnvironmentGraph3D
         if (from == to)
             return new EnvironmentConnectivityResult(true, 1f, 0, TopologyVersion);
 
-        var cacheKey = (from.Value, to.Value, channelKey);
+        maxHops = Math.Min(maxHops, _volumes.Count); // A simple path may also visit the exterior.
+        var cacheKey = (from.Value, to.Value, channelKey, maxHops);
         if (_cache.TryGetValue(cacheKey, out var cached) && cached.TopologyVersion == TopologyVersion)
         {
             CacheHits++;
@@ -262,18 +266,18 @@ public sealed class EnvironmentGraph3D
         CacheMisses++;
 
         // Best-first search maximizing multiplicative transmission across cyclic graph (bounded by maxHops).
-        var bestTrans = new Dictionary<int, float> { [from.Value] = 1f };
-        var bestHops = new Dictionary<int, int> { [from.Value] = 0 };
-        var open = new PriorityQueue<(int VolId, int Hops), float>();
-        open.Enqueue((from.Value, 0), -1f);
-
+        _fewestHops.Clear();
+        _open.Clear();
+        _open.Enqueue((from.Value, 0), (-1f, 0));
         var result = new EnvironmentConnectivityResult(false, 0f, -1, TopologyVersion);
 
-        while (open.TryDequeue(out var state, out var negTrans))
+        while (_open.TryDequeue(out var state, out var priority))
         {
-            var curTrans = -negTrans;
-            if (curTrans < bestTrans[state.VolId] - 1e-6f)
+            // Earlier visits are at least as strong. A shorter route may still reach farther.
+            if (_fewestHops.TryGetValue(state.VolId, out var hops) && hops <= state.Hops)
                 continue;
+            _fewestHops[state.VolId] = state.Hops;
+            var curTrans = -priority.Cost;
 
             if (state.VolId == to.Value)
             {
@@ -299,14 +303,8 @@ public sealed class EnvironmentGraph3D
                 var nextTrans = curTrans * clamped;
                 var nextHops = state.Hops + 1;
 
-                if (!bestTrans.TryGetValue(nextVol, out var prevBest) ||
-                    nextTrans > prevBest + 1e-6f ||
-                    (MathF.Abs(nextTrans - prevBest) <= 1e-6f && nextHops < bestHops[nextVol]))
-                {
-                    bestTrans[nextVol] = nextTrans;
-                    bestHops[nextVol] = nextHops;
-                    open.Enqueue((nextVol, nextHops), -nextTrans);
-                }
+                if (nextTrans > 0 && (!_fewestHops.TryGetValue(nextVol, out var previous) || nextHops < previous))
+                    _open.Enqueue((nextVol, nextHops), (-nextTrans, nextHops));
             }
         }
 
