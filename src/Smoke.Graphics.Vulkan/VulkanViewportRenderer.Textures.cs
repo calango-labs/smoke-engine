@@ -51,6 +51,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         public int[] BindlessMaterialSlots = [];
         public OpaqueShader OpaqueShader;
         public bool HasTransmissiveMaterials;
+        public bool HasWaterMaterials;
         public bool AllOpaqueBindlessReady;
         public CullModeFlags OpaqueCullMode = CullModeFlags.BackBit;
         public bool OpaqueHasVertexNormals = true;
@@ -522,12 +523,23 @@ public sealed unsafe partial class VulkanViewportRenderer
         return false;
     }
 
+    internal static bool HasAnyWaterMaterial(ReadOnlySpan<MeshPrimitive> primitives, ReadOnlySpan<MeshMaterial> materials)
+    {
+        foreach (ref readonly var primitive in primitives)
+        {
+            if (materials[(int)primitive.MaterialIndex].ShaderPreset == MaterialShaderPreset.Water)
+                return true;
+        }
+        return false;
+    }
+
     private void PrepareMeshMetadata(MeshResources resources, MeshData mesh)
     {
         var primitives = mesh.Primitives.Span;
         var materials = mesh.Materials.Span;
         resources.OpaqueShader = ClassifyOpaqueShader(mesh.Vertices.Span, primitives, materials);
         resources.HasTransmissiveMaterials = HasAnyTransmissiveMaterial(primitives, materials);
+        resources.HasWaterMaterials = HasAnyWaterMaterial(primitives, materials);
         if (!_bindlessTable.IsReady || resources.BindlessMaterialSlots.Length != materials.Length)
         {
             resources.AllOpaqueBindlessReady = false;

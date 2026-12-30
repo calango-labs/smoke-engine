@@ -73,13 +73,28 @@ public sealed class RenderSettingsTests
     [Fact]
     public void SceneFeaturesSelectMinimumOpaqueShader()
     {
-        Assert.Equal(OpaqueShader.Full, MinimumOpaqueShader(false, 0, 0, 0, false, lightProbes: true));
-        Assert.Equal(OpaqueShader.LeanWithoutSSR, MinimumOpaqueShader(false, 0, 0, 0, false, false));
-        Assert.Equal(OpaqueShader.Lean, MinimumOpaqueShader(false, 0, 0, 0, true, false));
-        Assert.Equal(OpaqueShader.Full, MinimumOpaqueShader(true, 0, 0, 0, false, false));
-        Assert.Equal(OpaqueShader.Full, MinimumOpaqueShader(false, 0.5f, 0, 0, false, false));
-        Assert.Equal(OpaqueShader.Full, MinimumOpaqueShader(false, 0, 1, 0, false, false));
-        Assert.Equal(OpaqueShader.Full, MinimumOpaqueShader(false, 0, 0, 0.2f, false, false));
+        Assert.Equal(OpaqueShader.Full, MinimumOpaqueShader(0, 0, 0, false, lightProbes: true));
+        Assert.Equal(OpaqueShader.LeanWithoutSSR, MinimumOpaqueShader(0, 0, 0, false, false));
+        Assert.Equal(OpaqueShader.Lean, MinimumOpaqueShader(0, 0, 0, true, false));
+        Assert.Equal(OpaqueShader.Full, MinimumOpaqueShader(0.5f, 0, 0, false, false));
+        Assert.Equal(OpaqueShader.Full, MinimumOpaqueShader(0, 1, 0, false, false));
+        Assert.Equal(OpaqueShader.Full, MinimumOpaqueShader(0, 0, 0.2f, false, false));
+    }
+
+    [Fact]
+    public void OpaqueSceneSnapshotRequiresVisibleWaterWhenOnlySwellRefractionIsEnabled()
+    {
+        Assert.False(NeedsOpaqueSceneSnapshot(swellRefraction: true, visibleWater: false, false, false, false, false));
+        Assert.True(NeedsOpaqueSceneSnapshot(swellRefraction: true, visibleWater: true, false, false, false, false));
+        Assert.False(NeedsOpaqueSceneSnapshot(swellRefraction: false, visibleWater: true, false, false, false, false));
+        Assert.True(NeedsOpaqueSceneSnapshot(false, false, hasOpaqueSceneCustomShader: true, false, false, false));
+        Assert.True(NeedsOpaqueSceneSnapshot(false, false, false, gpuParticlesNeedOpaqueDepth: true, false, false));
+        Assert.True(NeedsOpaqueSceneSnapshot(false, false, false, false, hasSoftParticles: true, false));
+        Assert.True(NeedsOpaqueSceneSnapshot(false, false, false, false, false, visibleTransmission: true));
+
+        MeshPrimitive[] primitives = [new(0, 3, 0)];
+        Assert.False(HasAnyWaterMaterial(primitives, [MeshMaterial.PreviewDefault]));
+        Assert.True(HasAnyWaterMaterial(primitives, [MeshMaterial.PreviewDefault with { ShaderPreset = MaterialShaderPreset.Water }]));
     }
 
     [Fact]

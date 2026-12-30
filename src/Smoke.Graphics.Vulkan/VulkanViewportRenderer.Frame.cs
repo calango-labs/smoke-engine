@@ -200,6 +200,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             _orderedBatchDistances = new float[_meshBatches.Count];
         }
         var visibleTransmission = visibleCount > 0 && _geometry?.HasTransmissiveMaterials == true;
+        var visibleWater = visibleCount > 0 && _geometry?.HasWaterMaterials == true;
         _orderedBatchCount = 0;
         foreach (var batch in _meshBatches.Values)
         {
@@ -230,6 +231,7 @@ public sealed unsafe partial class VulkanViewportRenderer
                     batchCullRange,
                     opacityContext);
                 visibleTransmission |= batch.Geometry?.HasTransmissiveMaterials == true;
+                visibleWater |= batch.Geometry?.HasWaterMaterials == true;
                 _orderedBatches[_orderedBatchCount] = batch;
                 _orderedBatchDistances[_orderedBatchCount] = nearestDistSq;
                 _orderedBatchCount++;
@@ -313,11 +315,13 @@ public sealed unsafe partial class VulkanViewportRenderer
         uniforms.Ripple3 = Swell.Ripple3;
         var (gpuParticlesActive, gpuParticlesNeedOpaqueDepth) = QueryGpuParticlesState();
         var hasGpuParticles = gpuParticlesActive && !_loadingFrame;
-        bool refract = Swell.Refraction
-            || (_customMaterialPipelines?.HasOpaqueSceneReader == true)
-            || (hasGpuParticles && gpuParticlesNeedOpaqueDepth)
-            || _primaryHasSoftParticles || _softParticleBatchCount != 0
-            || visibleTransmission;
+        bool refract = NeedsOpaqueSceneSnapshot(
+            Swell.Refraction,
+            visibleWater,
+            _customMaterialPipelines?.HasOpaqueSceneReader == true,
+            hasGpuParticles && gpuParticlesNeedOpaqueDepth,
+            _primaryHasSoftParticles || _softParticleBatchCount != 0,
+            visibleTransmission);
         bool newSnapshot = refract && _hdrSceneTarget.EnsureOpaqueScene(_hdrFormat, _depthFormat);
         _shadowDescriptors.BindOpaqueScene(
             refract ? _hdrSceneTarget.OpaqueColorView : _defaultTextures.BlackView,
@@ -685,7 +689,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         long submittedTriangles = 0;
         var hasTranslucent = false;
         sceneConstants.InstanceEnabled = 1f;
-        var minimumShader = MinimumOpaqueShader(refract, uniforms.RainWeather.X, _rainCellCount,
+        var minimumShader = MinimumOpaqueShader(uniforms.RainWeather.X, _rainCellCount,
             uniforms.SurfaceWetness.X, SpecularLightingEnabled && uniforms.SkyAmbient.W > 0.5f && uniforms.ReflectionCenter.W >= 0f,
             _hasLightProbeVolume);
         var primaryRenderOpacityContext = _meshInstances is null ? default : opacityContext;
@@ -946,8 +950,21 @@ public sealed unsafe partial class VulkanViewportRenderer
         }
     }
 
-    internal static OpaqueShader MinimumOpaqueShader(bool refract, float rain, int rainCells, float wetness, bool ssr, bool lightProbes) =>
-        lightProbes || refract || rain > 0f || rainCells > 0 || wetness > 0f ? OpaqueShader.Full :
+    internal static bool NeedsOpaqueSceneSnapshot(
+        bool swellRefraction,
+        bool visibleWater,
+        bool hasOpaqueSceneCustomShader,
+        bool gpuParticlesNeedOpaqueDepth,
+        bool hasSoftParticles,
+        bool visibleTransmission) =>
+        (swellRefraction && visibleWater)
+        || hasOpaqueSceneCustomShader
+        || gpuParticlesNeedOpaqueDepth
+        || hasSoftParticles
+        || visibleTransmission;
+
+    internal static OpaqueShader MinimumOpaqueShader(float rain, int rainCells, float wetness, bool ssr, bool lightProbes) =>
+        lightProbes || rain > 0f || rainCells > 0 || wetness > 0f ? OpaqueShader.Full :
         ssr ? OpaqueShader.Lean : OpaqueShader.LeanWithoutSSR;
 
     /// <summary>
