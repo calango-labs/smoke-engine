@@ -161,11 +161,14 @@ Install the Visual Studio C++ build tools and Windows SDK. Run from the engine r
 
 ```powershell
 ./tools/Smoke.Modularity.Bench/verify-optional.ps1
+./tools/Smoke.Modularity.Bench/verify-scene-layers.ps1 -BaselineRoot work/reference
 dotnet publish tools/Smoke.Physics.Aot -c Release -r win-x64 --self-contained -p:TrimMode=full -o work/physics
 ./work/physics/Smoke.Physics.Aot.exe
 ```
 
 The [empty host probe](../tools/Smoke.Modularity.Bench/Bench.OptionalGameplay/Program.cs) references the framework and assets. It checks for unexpected subsystem and save registrations, warms up for 10,000 frames, then measures 20 batches of 100,000 frames at a simulated 60 Hz. Any managed allocation on the measured thread fails the check. Compare timings on the same hardware. Shared runner timings are informational.
+
+The [plain scene control probe](../tools/Smoke.Modularity.Bench/Bench.OptionalGameplay/ScenePlainProbe.cs) and [layered scene probe](../tools/Smoke.Modularity.Bench/Bench.OptionalGameplay/SceneLayersProbe.cs) share `Bench.OptionalGameplay.csproj` via compile-time `-p:Probe=ScenePlain|SceneLayers` selection so each Native AOT publish keeps an isolated compilation root. They verify cost-of-absence and steady-state zero allocations for `SceneLayerController` (1,024 roots across persistent, Area A and Area B with shared meshes and attached parts, plus scalability checks across growing independent populations). `verify-scene-layers.ps1` compares `ScenePlain` against `-BaselineRoot` (requiring zero `SceneLayer` symbols in the native map and bounded binary growth) and verifies positive `SceneLayerController` code/metadata presence in `SceneLayers`, writing a reproducible report to `work/scene-layers-bench/report.json`.
 
 The script checks that host methods are present in the generated native map and rejects framework and asset symbols outside the small set of host infrastructure types. New optional gameplay types are checked automatically. Investigate the retention path before allowing another symbol. The initial executable measured 1,576,960 bytes on SDK 11.0.101. The 1,900,000-byte ceiling allows for toolchain variation. Review changes in the map and report before raising it. The report ranks directly attributed native method bytes by type. Inlining, generic sharing, runtime metadata and native dependencies prevent exact per-feature accounting. This check covers the empty host workload only.
 

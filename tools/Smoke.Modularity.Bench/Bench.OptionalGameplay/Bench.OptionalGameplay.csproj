@@ -1,14 +1,27 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <ProbeSource Condition="'$(ProbeSource)' == ''">../../../src</ProbeSource>
+    <Probe Condition="'$(Probe)' == ''">EmptyHost</Probe>
     <OutputType>Exe</OutputType>
     <PublishAot>true</PublishAot>
     <TrimMode>full</TrimMode>
     <IlcGenerateMapFile>true</IlcGenerateMapFile>
     <IsAotCompatible>true</IsAotCompatible>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Probe)' == 'ScenePlain'">
+    <AssemblyName>Bench.ScenePlain</AssemblyName>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Probe)' == 'SceneLayers'">
+    <AssemblyName>Bench.SceneLayers</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="Program.cs" Condition="'$(Probe)' == 'EmptyHost'" />
+    <Compile Include="ScenePlainProbe.cs" Condition="'$(Probe)' == 'ScenePlain'" />
+    <Compile Include="SceneLayersProbe.cs" Condition="'$(Probe)' == 'SceneLayers'" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="$(ProbeSource)/Smoke.GameFramework/Smoke.GameFramework.csproj" />
-    <ProjectReference Include="$(ProbeSource)/Smoke.Assets/Smoke.Assets.csproj" />
+    <ProjectReference Include="$(ProbeSource)/Smoke.Assets/Smoke.Assets.csproj" Condition="'$(Probe)' == 'EmptyHost'" />
   </ItemGroup>
 </Project>
