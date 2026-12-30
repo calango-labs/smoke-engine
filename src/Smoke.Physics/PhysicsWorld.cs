@@ -445,6 +445,14 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
             (_constraints ??= new Dictionary<ConstraintHandle, PhysicsConstraintId>()).EnsureCapacity((_constraints?.Count ?? 0) + constraints);
     }
 
+    /// <summary>Returns whether the specified body handle is currently live in this world.</summary>
+    public bool IsBodyValid(PhysicsBodyId body) =>
+        !_disposed && body.IsValid && _bodyIds.TryGetValue(new BodyHandle(body.Handle), out var current) && current == body;
+
+    /// <summary>Returns whether the specified body is currently kinematic.</summary>
+    public bool IsBodyKinematic(PhysicsBodyId body) =>
+        _simulation.Bodies.GetBodyReference(RequireBody(body)).Kinematic;
+
     /// <summary>Returns whether the specified body is currently awake in the simulation.</summary>
     public bool IsBodyAwake(PhysicsBodyId body) =>
         _simulation.Bodies.GetBodyReference(RequireBody(body)).Awake;
@@ -501,6 +509,86 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
         }
     }
 
+    /// <summary>
+    /// Switches a body between dynamic and kinematic mode without removing it from the simulation.
+    /// Restores the body's saved dynamic inertia when returning to dynamic mode.
+    /// </summary>
+    internal void SetBodyKinematic(PhysicsBodyId body, bool kinematic, bool preserveVelocity = true)
+    {
+        var handle = RequireBody(body);
+        var reference = _simulation.Bodies.GetBodyReference(handle);
+        if (kinematic)
+        {
+            if (!reference.Kinematic)
+            {
+                (_frozenDynamicInertias ??= new Dictionary<BodyHandle, BodyInertia>())[handle] = reference.LocalInertia;
+                if (!preserveVelocity)
+                {
+                    reference.Velocity.Linear = Vector3.Zero;
+                    reference.Velocity.Angular = Vector3.Zero;
+                }
+                reference.BecomeKinematic();
+            }
+            else if (!preserveVelocity)
+            {
+                reference.Velocity.Linear = Vector3.Zero;
+                reference.Velocity.Angular = Vector3.Zero;
+            }
+            return;
+        }
+
+        if (reference.Kinematic && _frozenDynamicInertias is not null && _frozenDynamicInertias.Remove(handle, out var inertia))
+        {
+            reference.SetLocalInertia(inertia);
+            if (!preserveVelocity)
+            {
+                reference.Velocity.Linear = Vector3.Zero;
+                reference.Velocity.Angular = Vector3.Zero;
+            }
+            reference.Awake = true;
+        }
+    }
+
+    /// <summary>
+    /// Sets a kinematic body's linear and angular velocities so the next fixed step of <paramref name="deltaSeconds"/>
+    /// integrates it cleanly onto <paramref name="targetPosition"/> and <paramref name="targetOrientation"/> while
+    /// preserving solver velocity coupling with connected dynamic bodies.
+    /// </summary>
+    public void DriveKinematicBody(PhysicsBodyId body, Vector3 targetPosition, Quaternion targetOrientation, float deltaSeconds)
+    {
+        ValidateFinite(targetPosition, nameof(targetPosition));
+        var unitTarget = ValidateUnitQuaternion(targetOrientation, nameof(targetOrientation));
+        if (!float.IsFinite(deltaSeconds) || deltaSeconds <= 0f || !float.IsFinite(1f / deltaSeconds))
+            throw new ArgumentOutOfRangeException(nameof(deltaSeconds), "Delta time must be finite and positive.");
+
+        var reference = _simulation.Bodies.GetBodyReference(RequireBody(body));
+        if (!reference.Kinematic)
+            throw new InvalidOperationException("DriveKinematicBody requires a kinematic body.");
+
+        var invDt = 1f / deltaSeconds;
+        var linearVelocity = (targetPosition - reference.Pose.Position) * invDt;
+        var currentOrientation = Quaternion.Normalize(reference.Pose.Orientation);
+        var deltaRotation = unitTarget * Quaternion.Conjugate(currentOrientation);
+        var angularVelocity = QuaternionToRotationVector(deltaRotation) * invDt;
+
+        reference.Awake = true;
+        reference.Velocity.Linear = linearVelocity;
+        reference.Velocity.Angular = angularVelocity;
+    }
+
+    private static Vector3 QuaternionToRotationVector(Quaternion q)
+    {
+        q = Quaternion.Normalize(q);
+        if (q.W < 0f)
+            q = new Quaternion(-q.X, -q.Y, -q.Z, -q.W);
+        var imaginary = new Vector3(q.X, q.Y, q.Z);
+        var sinHalf = imaginary.Length();
+        if (sinHalf <= 1e-6f)
+            return imaginary * 2f;
+        var angle = 2f * MathF.Atan2(sinHalf, Math.Clamp(q.W, -1f, 1f));
+        return imaginary * (angle / sinHalf);
+    }
+
     /// <summary>Repositions a dynamic body and optionally clears its linear and angular velocities.</summary>
     public void SetBodyPose(PhysicsBodyId body, Vector3 position, Quaternion orientation, bool resetVelocity = false)
     {
@@ -545,6 +633,58 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
         reference.Awake = true;
         reference.ApplyAngularImpulse(angularImpulse);
     }
+
+    /// <summary>
+    /// Attempts to apply a linear impulse through the body's center of mass. Returns <c>false</c> without mutating
+    /// physics state when the world is disposed, the handle is invalid/stale, the body is kinematic, or the impulse is zero or non-finite.
+    /// </summary>
+    public bool TryApplyLinearImpulse(PhysicsBodyId body, Vector3 impulse)
+    {
+        if (!IsFiniteVector(impulse) || impulse.LengthSquared() <= 0f || !IsBodyValid(body))
+            return false;
+        var reference = _simulation.Bodies.GetBodyReference(new BodyHandle(body.Handle));
+        if (reference.Kinematic)
+            return false;
+        reference.Awake = true;
+        reference.ApplyLinearImpulse(impulse);
+        return true;
+    }
+
+    /// <summary>
+    /// Attempts to apply a world-space impulse at <paramref name="worldPoint"/>, producing the corresponding linear and
+    /// angular velocity change via the native solver. Returns <c>false</c> without mutating physics state on invalid inputs,
+    /// zero impulse, kinematic bodies, or stale handles.
+    /// </summary>
+    public bool TryApplyImpulseAtPoint(PhysicsBodyId body, Vector3 impulse, Vector3 worldPoint)
+    {
+        if (!IsFiniteVector(impulse) || !IsFiniteVector(worldPoint) || impulse.LengthSquared() <= 0f || !IsBodyValid(body))
+            return false;
+        var reference = _simulation.Bodies.GetBodyReference(new BodyHandle(body.Handle));
+        if (reference.Kinematic)
+            return false;
+        reference.Awake = true;
+        reference.ApplyImpulse(impulse, worldPoint - reference.Pose.Position);
+        return true;
+    }
+
+    /// <summary>
+    /// Attempts to apply an angular impulse to a dynamic body. Returns <c>false</c> without mutating physics state on
+    /// invalid inputs, zero impulse, kinematic bodies, or stale handles.
+    /// </summary>
+    public bool TryApplyAngularImpulse(PhysicsBodyId body, Vector3 angularImpulse)
+    {
+        if (!IsFiniteVector(angularImpulse) || angularImpulse.LengthSquared() <= 0f || !IsBodyValid(body))
+            return false;
+        var reference = _simulation.Bodies.GetBodyReference(new BodyHandle(body.Handle));
+        if (reference.Kinematic)
+            return false;
+        reference.Awake = true;
+        reference.ApplyAngularImpulse(angularImpulse);
+        return true;
+    }
+
+    private static bool IsFiniteVector(Vector3 v) =>
+        float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
 
     /// <summary>Wakes a dynamic body and sets its linear velocity.</summary>
     public void SetLinearVelocity(PhysicsBodyId body, Vector3 velocity)
@@ -752,7 +892,6 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
             return RaycastBatchParallel(rays, hits, hitMask, workerCount);
 
         var totalHits = 0;
-        var hasBodies = _bodyIds.Count > 0;
         for (var i = 0; i < count; i++)
         {
             ref readonly var ray = ref rays[i];
@@ -775,15 +914,13 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
             if (closest.Found)
             {
                 var collidable = closest.Collidable;
-                var isCharacter = collidable.Mobility == CollidableMobility.Kinematic;
-                PhysicsBodyId? body = hasBodies && collidable.Mobility == CollidableMobility.Dynamic
-                    ? _bodyIds[collidable.BodyHandle]
-                    : null;
+                var character = GetCharacterProxy(collidable);
+                var body = GetBodyId(collidable);
                 hits[i] = new PhysicsRayHit(closest.Distance, origin + unitDirection * closest.Distance, closest.Normal, body)
                 {
                     Layer = GetFilter(collidable).Layer,
-                    IsCharacter = isCharacter,
-                    Character = isCharacter && _characterContacts is not null ? _characterContacts[collidable.BodyHandle].Controller : null
+                    IsCharacter = character is not null,
+                    Character = character
                 };
                 hitMask[i] = true;
                 totalHits++;
@@ -834,7 +971,6 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
         }
 
         var totalHits = 0;
-        var hasBodies = _bodyIds.Count > 0;
         var scratch = _rayBatchScratch.AsSpan(0, count);
         for (var i = 0; i < count; i++)
         {
@@ -842,15 +978,13 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
             if (raw.Found)
             {
                 var collidable = raw.Collidable;
-                var isCharacter = collidable.Mobility == CollidableMobility.Kinematic;
-                PhysicsBodyId? body = hasBodies && collidable.Mobility == CollidableMobility.Dynamic
-                    ? _bodyIds[collidable.BodyHandle]
-                    : null;
+                var character = GetCharacterProxy(collidable);
+                var body = GetBodyId(collidable);
                 hits[i] = new PhysicsRayHit(raw.Distance, raw.HitPosition, raw.Normal, body)
                 {
                     Layer = GetFilter(collidable).Layer,
-                    IsCharacter = isCharacter,
-                    Character = isCharacter && _characterContacts is not null ? _characterContacts[collidable.BodyHandle].Controller : null
+                    IsCharacter = character is not null,
+                    Character = character
                 };
                 hitMask[i] = true;
                 totalHits++;
@@ -996,15 +1130,13 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
                 return false;
             }
 
-            var isCharacter = closest.Collidable.Mobility == CollidableMobility.Kinematic;
-            PhysicsBodyId? body = closest.Collidable.Mobility == CollidableMobility.Dynamic
-                ? _bodyIds[closest.Collidable.BodyHandle]
-                : null;
+            var character = GetCharacterProxy(closest.Collidable);
+            var body = GetBodyId(closest.Collidable);
             hit = new PhysicsRayHit(closest.Distance, origin + unitDirection * closest.Distance, closest.Normal, body)
             {
                 Layer = GetFilter(closest.Collidable).Layer,
-                IsCharacter = isCharacter,
-                Character = isCharacter && _characterContacts is not null ? _characterContacts[closest.Collidable.BodyHandle].Controller : null
+                IsCharacter = character is not null,
+                Character = character
             };
             return true;
         }
@@ -1049,15 +1181,13 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
             return false;
         }
 
-        var isCharacter = closest.Collidable.Mobility == CollidableMobility.Kinematic;
-        PhysicsBodyId? body = closest.Collidable.Mobility == CollidableMobility.Dynamic
-            ? _bodyIds[closest.Collidable.BodyHandle]
-            : null;
+        var character = GetCharacterProxy(closest.Collidable);
+        var body = GetBodyId(closest.Collidable);
         hit = new PhysicsRayHit(closest.Distance, origin + unitDirection * closest.Distance, closest.Normal, body)
         {
             Layer = GetFilter(closest.Collidable).Layer,
-            IsCharacter = isCharacter,
-            Character = isCharacter && _characterContacts is not null ? _characterContacts[closest.Collidable.BodyHandle].Controller : null
+            IsCharacter = character is not null,
+            Character = character
         };
         return true;
     }
@@ -1482,10 +1612,8 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
 
         public readonly bool AllowTest(CollidableReference collidable) =>
             (World.GetFilter(collidable).Layer & Mask) != 0 &&
-            (IgnoredCharacter is null || collidable.Mobility != CollidableMobility.Kinematic ||
-                World._characterContacts is null ||
-                !ReferenceEquals(World._characterContacts[collidable.BodyHandle].Controller, IgnoredCharacter)) &&
-            (!HasIgnoredBody || collidable.Mobility != CollidableMobility.Dynamic ||
+            (IgnoredCharacter is null || !ReferenceEquals(World.GetCharacterProxy(collidable), IgnoredCharacter)) &&
+            (!HasIgnoredBody || collidable.Mobility == CollidableMobility.Static ||
                 collidable.BodyHandle.Value != IgnoredBodyHandle);
 
         public readonly bool AllowTest(CollidableReference collidable, int childIndex) => AllowTest(collidable);
@@ -1530,8 +1658,7 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
 
             if (collidable.Mobility == CollidableMobility.Kinematic)
             {
-                if (IgnoredCharacter is not null && World._characterContacts is not null &&
-                    ReferenceEquals(World._characterContacts[collidable.BodyHandle].Controller, IgnoredCharacter))
+                if (IgnoredCharacter is not null && ReferenceEquals(World.GetCharacterProxy(collidable), IgnoredCharacter))
                 {
                     return false;
                 }
