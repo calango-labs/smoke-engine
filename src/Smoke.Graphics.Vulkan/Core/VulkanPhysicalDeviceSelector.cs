@@ -393,20 +393,45 @@ internal static unsafe class VulkanPhysicalDeviceSelector
     }
 
     /// <summary>
-    /// Whether host-writable device-local memory comes from the largest device-local heap. Integrated adapters can instead
-    /// expose a small window (commonly 256 MiB) beside the main heap, which scene geometry would exhaust.
+    /// Whether host-writable device-local memory comes from a unified main heap rather than a small BAR window.
+    /// Integrated adapters (such as AMD APUs on WDDM) can expose a separate 256 MiB host-visible device-local window
+    /// alongside a 256 MiB device-local heap; treating that small separate window as a unified main heap would cause
+    /// static scene geometry to overflow the BAR heap's budget.
     /// </summary>
     public static bool HasHostWritableMainHeap(in PhysicalDeviceMemoryProperties memoryProperties)
     {
         const MemoryPropertyFlags required =
             MemoryPropertyFlags.DeviceLocalBit | MemoryPropertyFlags.HostVisibleBit | MemoryPropertyFlags.HostCoherentBit;
+        const ulong smallSeparateBarCeilingBytes = 512UL * 1024UL * 1024UL;
+
         var largestDeviceHeap = ComputeDeviceLocalMemoryBytes(in memoryProperties);
+        var deviceLocalOnlyHeapIndex = -1;
+        for (var index = 0; index < memoryProperties.MemoryTypeCount; index++)
+        {
+            var type = memoryProperties.MemoryTypes[index];
+            if ((type.PropertyFlags & MemoryPropertyFlags.DeviceLocalBit) != 0 &&
+                (type.PropertyFlags & MemoryPropertyFlags.HostVisibleBit) == 0)
+            {
+                deviceLocalOnlyHeapIndex = (int)type.HeapIndex;
+                break;
+            }
+        }
+
         for (var index = 0; index < memoryProperties.MemoryTypeCount; index++)
         {
             // Buffer allocation takes the first matching type, so only that type's heap matters.
             var type = memoryProperties.MemoryTypes[index];
             if ((type.PropertyFlags & required) == required)
-                return memoryProperties.MemoryHeaps[(int)type.HeapIndex].Size >= largestDeviceHeap;
+            {
+                var heapIndex = (int)type.HeapIndex;
+                var heapSize = memoryProperties.MemoryHeaps[heapIndex].Size;
+                if (heapSize < largestDeviceHeap)
+                    return false;
+                if (deviceLocalOnlyHeapIndex >= 0 && heapIndex != deviceLocalOnlyHeapIndex &&
+                    heapSize <= smallSeparateBarCeilingBytes)
+                    return false;
+                return true;
+            }
         }
         return false;
     }
