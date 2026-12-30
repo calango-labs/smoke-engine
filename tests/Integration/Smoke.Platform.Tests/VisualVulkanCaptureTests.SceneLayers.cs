@@ -11,6 +11,13 @@ namespace Smoke.Platform.Tests;
 
 public sealed partial class VisualVulkanCaptureTests
 {
+    private enum RegionPresenceClassification
+    {
+        Absent,
+        Ambiguous,
+        Present
+    }
+
     private sealed class LayeredAreasGame : Game
     {
         private SceneLayerController _layers = null!;
@@ -67,13 +74,67 @@ public sealed partial class VisualVulkanCaptureTests
         return (sumR / (double)count, sumG / (double)count, sumB / (double)count);
     }
 
+    private static double MaxChannelDelta((double R, double G, double B) a, (double R, double G, double B) b) =>
+        Math.Max(Math.Abs(a.R - b.R), Math.Max(Math.Abs(a.G - b.G), Math.Abs(a.B - b.B)));
+
+    /// <summary>
+    /// Classifies a sampled RGB region into disjoint Present / Ambiguous / Absent bands for a dominant channel
+    /// relative to an unoccluded background sample. Any sample in the middle zone is classified as
+    /// <see cref="RegionPresenceClassification.Ambiguous"/> and fails both Present and Absent assertions.
+    /// </summary>
+    private static RegionPresenceClassification ClassifyChannelPresence(
+        (double R, double G, double B) sample,
+        (double R, double G, double B) background,
+        char channel)
+    {
+        double dom = channel switch
+        {
+            'R' => sample.R,
+            'G' => sample.G,
+            'B' => sample.B,
+            _ => throw new ArgumentOutOfRangeException(nameof(channel))
+        };
+        double other1 = channel == 'R' ? sample.G : sample.R;
+        double other2 = channel == 'B' ? sample.G : sample.B;
+
+        double dominance = Math.Min(dom - other1, dom - other2);
+        double bgDelta = MaxChannelDelta(sample, background);
+
+        if (dominance >= 40.0 && bgDelta >= 40.0)
+            return RegionPresenceClassification.Present;
+
+        if (bgDelta <= 15.0)
+            return RegionPresenceClassification.Absent;
+
+        return RegionPresenceClassification.Ambiguous;
+    }
+
+    [Fact]
+    public void SceneLayerColorClassifierRejectsAmbiguousCounterexample()
+    {
+        // Regression test for PR #58 review finding: RGB (20, 30, 65) previously satisfied both
+        // hidden (< 40/40) and visible (> 40/25) blue predicates simultaneously.
+        var background = (R: 18.0, G: 22.0, B: 28.0);
+        var counterexample = (R: 20.0, G: 30.0, B: 65.0);
+
+        var classification = ClassifyChannelPresence(counterexample, background, 'B');
+        Assert.Equal(RegionPresenceClassification.Ambiguous, classification);
+        Assert.NotEqual(RegionPresenceClassification.Present, classification);
+        Assert.NotEqual(RegionPresenceClassification.Absent, classification);
+
+        // Verify clear present and clear absent bands are disjoint.
+        Assert.Equal(RegionPresenceClassification.Present, ClassifyChannelPresence((25, 45, 200), background, 'B'));
+        Assert.Equal(RegionPresenceClassification.Absent, ClassifyChannelPresence((19, 23, 29), background, 'B'));
+    }
+
     [Fact]
     [Trait("Category", "VisualVulkan")]
     public async Task SceneLayerTransitionsRenderCorrectlyFromFirstFrame()
     {
         EnsureVulkanOrSkipOrFail();
 
-        var tempDir = Directory.CreateTempSubdirectory("smoke-visual-layers-");
+        var evidenceDir = Directory.CreateTempSubdirectory("smoke-visual-layers-");
+        bool passed = false;
         try
         {
             const uint width = 320;
@@ -88,10 +149,10 @@ public sealed partial class VisualVulkanCaptureTests
 
             VisualCaptureStage<LayeredAreasGame>[] stages =
             [
-                new("initial-a", "front", camera, Path.Combine(tempDir.FullName, "0-initial-a.png")),
-                new("additive-ab", "front", camera, Path.Combine(tempDir.FullName, "1-additive-ab.png"), static g => g.ShowAreaB()),
-                new("only-b", "front", camera, Path.Combine(tempDir.FullName, "2-only-b.png"), static g => g.HideAreaA()),
-                new("back-to-a", "front", camera, Path.Combine(tempDir.FullName, "3-back-to-a.png"), static g => g.SwitchBToA())
+                new("initial-a", "front", camera, Path.Combine(evidenceDir.FullName, "0-initial-a.png")),
+                new("additive-ab", "front", camera, Path.Combine(evidenceDir.FullName, "1-additive-ab.png"), static g => g.ShowAreaB()),
+                new("only-b", "front", camera, Path.Combine(evidenceDir.FullName, "2-only-b.png"), static g => g.HideAreaA()),
+                new("back-to-a", "front", camera, Path.Combine(evidenceDir.FullName, "3-back-to-a.png"), static g => g.SwitchBToA())
             ];
 
             var ct = TestContext.Current.CancellationToken;
@@ -116,36 +177,42 @@ public sealed partial class VisualVulkanCaptureTests
             var imgOnlyB = result.Captures[2].Image!;
             var imgBackToA = result.Captures[3].Image!;
 
-            // Sample regions around the left (persistent green), center (Area A red), and right (Area B blue) cubes.
-            // At 320x180, horizontal centers are approx x=85 (left), x=160 (center), x=235 (right), y=90.
+            // Sample regions around the left (persistent green), center (Area A red), right (Area B blue),
+            // and an unoccluded background reference on the same horizon band (far-left edge).
+            static (double R, double G, double B) Background(VisualImageBuffer img) => SampleRegionRgb(img, 4, 80, 24, 100);
             static (double R, double G, double B) Left(VisualImageBuffer img) => SampleRegionRgb(img, 75, 80, 95, 100);
             static (double R, double G, double B) Center(VisualImageBuffer img) => SampleRegionRgb(img, 150, 80, 170, 100);
             static (double R, double G, double B) Right(VisualImageBuffer img) => SampleRegionRgb(img, 225, 80, 245, 100);
 
+            var bg0 = Background(imgInitialA);
             var initL = Left(imgInitialA);
             var initC = Center(imgInitialA);
             var initR = Right(imgInitialA);
 
-            // Stage 0 (Frame 1): Left is green-dominant, Center is red-dominant, Right is NOT blue-dominant.
-            Assert.True(initL.G > initL.R + 25 && initL.G > initL.B + 25, $"Expected persistent green on left, got RGB=({initL.R:F1},{initL.G:F1},{initL.B:F1})");
-            Assert.True(initC.R > initC.G + 25 && initC.R > initC.B + 25, $"Expected Area A red on center, got RGB=({initC.R:F1},{initC.G:F1},{initC.B:F1})");
-            Assert.False(initR.B > initR.R + 40 && initR.B > initR.G + 40, $"Expected Area B hidden on frame 1, got RGB=({initR.R:F1},{initR.G:F1},{initR.B:F1})");
+            // Stage 0 (Frame 1): Left green Present, Center red Present, Right blue Absent (matches background).
+            Assert.Equal(RegionPresenceClassification.Present, ClassifyChannelPresence(initL, bg0, 'G'));
+            Assert.Equal(RegionPresenceClassification.Present, ClassifyChannelPresence(initC, bg0, 'R'));
+            Assert.Equal(RegionPresenceClassification.Absent, ClassifyChannelPresence(initR, bg0, 'B'));
 
-            // Stage 1 (A + B): Left green, Center red, Right blue.
+            // Stage 1 (A + B): Left green Present, Center red Present, Right blue Present with strong delta vs Stage 0.
+            var bg1 = Background(imgAB);
             var abL = Left(imgAB);
             var abC = Center(imgAB);
             var abR = Right(imgAB);
-            Assert.True(abL.G > abL.R + 25 && abL.G > abL.B + 25, $"Expected persistent green in A+B, got RGB=({abL.R:F1},{abL.G:F1},{abL.B:F1})");
-            Assert.True(abC.R > abC.G + 25 && abC.R > abC.B + 25, $"Expected Area A red in A+B, got RGB=({abC.R:F1},{abC.G:F1},{abC.B:F1})");
-            Assert.True(abR.B > abR.R + 40 && abR.B > abR.G + 25, $"Expected Area B blue in A+B, got RGB=({abR.R:F1},{abR.G:F1},{abR.B:F1})");
+            Assert.Equal(RegionPresenceClassification.Present, ClassifyChannelPresence(abL, bg1, 'G'));
+            Assert.Equal(RegionPresenceClassification.Present, ClassifyChannelPresence(abC, bg1, 'R'));
+            Assert.Equal(RegionPresenceClassification.Present, ClassifyChannelPresence(abR, bg1, 'B'));
+            Assert.True(MaxChannelDelta(abR, initR) >= 40.0, $"Expected strong stage delta on Right when showing Area B: initR={initR}, abR={abR}");
 
-            // Stage 2 (B only): Left green, Center hidden (no longer red-dominant), Right blue.
+            // Stage 2 (B only): Left green Present, Center red Absent (matches background + strong delta vs Stage 1), Right blue Present.
+            var bg2 = Background(imgOnlyB);
             var bL = Left(imgOnlyB);
             var bC = Center(imgOnlyB);
             var bR = Right(imgOnlyB);
-            Assert.True(bL.G > bL.R + 25 && bL.G > bL.B + 25, $"Expected persistent green in B-only, got RGB=({bL.R:F1},{bL.G:F1},{bL.B:F1})");
-            Assert.False(bC.R > bC.G + 25 && bC.R > bC.B + 25, $"Expected Area A hidden in B-only, got RGB=({bC.R:F1},{bC.G:F1},{bC.B:F1})");
-            Assert.True(bR.B > bR.R + 40 && bR.B > bR.G + 25, $"Expected Area B blue in B-only, got RGB=({bR.R:F1},{bR.G:F1},{bR.B:F1})");
+            Assert.Equal(RegionPresenceClassification.Present, ClassifyChannelPresence(bL, bg2, 'G'));
+            Assert.Equal(RegionPresenceClassification.Absent, ClassifyChannelPresence(bC, bg2, 'R'));
+            Assert.Equal(RegionPresenceClassification.Present, ClassifyChannelPresence(bR, bg2, 'B'));
+            Assert.True(MaxChannelDelta(bC, abC) >= 40.0, $"Expected strong stage delta on Center when hiding Area A: abC={abC}, bC={bC}");
 
             // Stage 3 (Back to A): matches Stage 0 visually!
             var backToACompare = VisualImageComparer.Compare(imgBackToA, imgInitialA, new VisualComparisonOptions
@@ -157,13 +224,22 @@ public sealed partial class VisualVulkanCaptureTests
             Assert.True(backToACompare.Passed, $"Expected return to Area A to match initial frame: {backToACompare.FailureMessage}");
 
             TestContext.Current.SendDiagnosticMessage(
-                $"Vulkan device={result.Device?.Name} initialL=({initL.R:F0},{initL.G:F0},{initL.B:F0}) " +
-                $"initialC=({initC.R:F0},{initC.G:F0},{initC.B:F0}) initialR=({initR.R:F0},{initR.G:F0},{initR.B:F0}) " +
-                $"abR=({abR.R:F0},{abR.G:F0},{abR.B:F0}) onlyBC=({bC.R:F0},{bC.G:F0},{bC.B:F0})");
+                $"Vulkan device={result.Device?.Name} bg0=({bg0.R:F0},{bg0.G:F0},{bg0.B:F0}) " +
+                $"initialL=({initL.R:F0},{initL.G:F0},{initL.B:F0}) initialC=({initC.R:F0},{initC.G:F0},{initC.B:F0}) " +
+                $"initialR=({initR.R:F0},{initR.G:F0},{initR.B:F0}) abR=({abR.R:F0},{abR.G:F0},{abR.B:F0}) onlyBC=({bC.R:F0},{bC.G:F0},{bC.B:F0})");
+
+            passed = true;
         }
         finally
         {
-            tempDir.Delete(true);
+            if (passed)
+            {
+                evidenceDir.Delete(true);
+            }
+            else
+            {
+                TestContext.Current.SendDiagnosticMessage($"Visual test failed; preserved capture evidence at: {evidenceDir.FullName}");
+            }
         }
     }
 }

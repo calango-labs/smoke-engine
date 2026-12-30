@@ -29,31 +29,42 @@ var sphere = Primitives.Sphere(0.5f);
 }
 
 var renderer = new CountingRenderer();
+var persistentEntities = new Entity[persistentCount];
 var areaA = new Entity[areaACount];
 var areaB = new Entity[areaBCount];
+int areaAAttachments = 0;
+int areaBAttachments = 0;
 
 long b0 = GC.GetAllocatedBytesForCurrentThread();
 long t0 = Stopwatch.GetTimestamp();
 var scene = new GameScene();
 for (int i = 0; i < persistentCount; i++)
-    scene.Add(cube, new(i, 0, 0));
+    persistentEntities[i] = scene.Add(cube, new(i, 0, 0));
 for (int i = 0; i < areaACount; i++)
 {
     var root = scene.Add(cube, new(i, 1, 0));
     if ((i & 7) == 0)
+    {
         scene.Attach(root, sphere, new(0, 1, 0));
+        areaAAttachments++;
+    }
     areaA[i] = root;
 }
 for (int i = 0; i < areaBCount; i++)
 {
     var root = scene.Add(cube, new(i, 2, 0));
     if ((i & 7) == 0)
+    {
         scene.Attach(root, sphere, new(0, 1, 0));
+        areaBAttachments++;
+    }
     root.Visible = false;
     areaB[i] = root;
 }
 long constructBytes = GC.GetAllocatedBytesForCurrentThread() - b0;
 double constructMs = Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+
+long expectedUpdatesPerSwitch = (long)(areaACount + areaAAttachments) + (areaBCount + areaBAttachments);
 
 long b1 = GC.GetAllocatedBytesForCurrentThread();
 long t1 = Stopwatch.GetTimestamp();
@@ -67,7 +78,7 @@ scene.Initialize(renderer);
 long initBytes = GC.GetAllocatedBytesForCurrentThread() - b2;
 double initMs = Stopwatch.GetElapsedTime(t2).TotalMilliseconds;
 
-// First full swap before warmup to verify dirty queue capacity does not allocate.
+// First full swap before warmup to verify dirty queue capacity does not allocate and updates match workload.
 long bFirst = GC.GetAllocatedBytesForCurrentThread();
 long tFirst = Stopwatch.GetTimestamp();
 ToggleGroups(areaA, false, areaB, true);
@@ -75,6 +86,12 @@ scene.Draw(renderer);
 long firstSwapBytes = GC.GetAllocatedBytesForCurrentThread() - bFirst;
 double firstSwapMs = Stopwatch.GetElapsedTime(tFirst).TotalMilliseconds;
 long firstSwapUpdates = renderer.Updates;
+
+if (firstSwapUpdates != expectedUpdatesPerSwitch)
+    throw new InvalidOperationException($"First swap expected {expectedUpdatesPerSwitch} updates, got {firstSwapUpdates}.");
+VerifyVisibility(persistentEntities, expected: true, "firstSwap.persistent");
+VerifyVisibility(areaA, expected: false, "firstSwap.areaA");
+VerifyVisibility(areaB, expected: true, "firstSwap.areaB");
 
 // Restore A active, B hidden.
 ToggleGroups(areaB, false, areaA, true);
@@ -89,7 +106,7 @@ for (int i = 0; i < warmupIterations; i++)
     scene.Draw(renderer);
 }
 
-var noChange = MeasureScenario("noChange", repetitions, () =>
+var noChange = MeasureScenario("noChange", repetitions, expectedUpdates: 0, () =>
 {
     renderer.Reset();
     long before = GC.GetAllocatedBytesForCurrentThread();
@@ -98,10 +115,14 @@ var noChange = MeasureScenario("noChange", repetitions, () =>
         scene.Draw(renderer);
     double ms = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
     long alloc = GC.GetAllocatedBytesForCurrentThread() - before;
+    VerifyVisibility(persistentEntities, expected: true, "noChange.persistent");
+    VerifyVisibility(areaA, expected: true, "noChange.areaA");
+    VerifyVisibility(areaB, expected: false, "noChange.areaB");
     return (ms, alloc, renderer.Updates, renderer.Checksum);
 });
 
-var swapAb = MeasureScenario("swapAb", repetitions, () =>
+long expectedSwapAbUpdates = (long)measuredIterations * expectedUpdatesPerSwitch;
+var swapAb = MeasureScenario("swapAb", repetitions, expectedUpdates: expectedSwapAbUpdates, () =>
 {
     renderer.Reset();
     long before = GC.GetAllocatedBytesForCurrentThread();
@@ -118,11 +139,24 @@ var swapAb = MeasureScenario("swapAb", repetitions, () =>
     }
     double ms = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
     long alloc = GC.GetAllocatedBytesForCurrentThread() - before;
+    VerifyVisibility(persistentEntities, expected: true, "swapAb.persistent");
+    VerifyVisibility(areaA, expected: aActive, "swapAb.areaA");
+    VerifyVisibility(areaB, expected: !aActive, "swapAb.areaB");
     return (ms, alloc, renderer.Updates, renderer.Checksum);
 });
 
-var localAndMove = MeasureScenario("localAndMove", repetitions, () =>
+// Precompute exact expected updates for localAndMove by tracking position & visibility changes from known initial state.
+long expectedLocalAndMoveUpdates = ComputeExpectedLocalAndMoveUpdates(measuredIterations);
+var localAndMove = MeasureScenario("localAndMove", repetitions, expectedUpdates: expectedLocalAndMoveUpdates, () =>
 {
+    // Reset first 64 entities of areaA to known baseline before each repetition so every rep has identical work.
+    for (int i = 0; i < 64; i++)
+    {
+        areaA[i].Position = new(i, 1f, 0f);
+        areaA[i].Visible = true;
+    }
+    scene.Draw(renderer);
+
     renderer.Reset();
     long before = GC.GetAllocatedBytesForCurrentThread();
     long start = Stopwatch.GetTimestamp();
@@ -144,7 +178,43 @@ if (firstSwapBytes != 0 || noChange.AllocatedBytes != 0 || swapAb.AllocatedBytes
         $"Unexpected managed allocations: firstSwap={firstSwapBytes}, noChange={noChange.AllocatedBytes}, swapAb={swapAb.AllocatedBytes}, localAndMove={localAndMove.AllocatedBytes}");
 
 Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
-    $"{{ \"probe\": \"Bench.ScenePlain\", \"roots\": {persistentCount + areaACount + areaBCount}, \"persistent\": {persistentCount}, \"areaA\": {areaACount}, \"areaB\": {areaBCount}, \"batches\": {renderer.BatchCount}, \"instances\": {renderer.InstanceCount}, \"constructBytes\": {constructBytes}, \"constructMs\": {constructMs:F4}, \"sealBytes\": {sealBytes}, \"sealMs\": {sealMs:F4}, \"initBytes\": {initBytes}, \"initMs\": {initMs:F4}, \"firstSwapBytes\": {firstSwapBytes}, \"firstSwapMs\": {firstSwapMs:F4}, \"firstSwapUpdates\": {firstSwapUpdates}, \"warmup\": {warmupIterations}, \"iterations\": {measuredIterations}, \"repetitions\": {repetitions}, \"scenarios\": {{ \"noChange\": {noChange.ToJson()}, \"swapAb\": {swapAb.ToJson()}, \"localAndMove\": {localAndMove.ToJson()} }} }}"));
+    $"{{ \"probe\": \"Bench.ScenePlain\", \"roots\": {persistentCount + areaACount + areaBCount}, \"persistent\": {persistentCount}, \"areaA\": {areaACount}, \"areaB\": {areaBCount}, \"batches\": {renderer.BatchCount}, \"instances\": {renderer.InstanceCount}, \"expectedUpdatesPerSwitch\": {expectedUpdatesPerSwitch}, \"constructBytes\": {constructBytes}, \"constructMs\": {constructMs:F4}, \"sealBytes\": {sealBytes}, \"sealMs\": {sealMs:F4}, \"initBytes\": {initBytes}, \"initMs\": {initMs:F4}, \"firstSwapBytes\": {firstSwapBytes}, \"firstSwapMs\": {firstSwapMs:F4}, \"firstSwapUpdates\": {firstSwapUpdates}, \"warmup\": {warmupIterations}, \"iterations\": {measuredIterations}, \"repetitions\": {repetitions}, \"scenarios\": {{ \"noChange\": {noChange.ToJson()}, \"swapAb\": {swapAb.ToJson()}, \"localAndMove\": {localAndMove.ToJson()} }} }}"));
+
+static long ComputeExpectedLocalAndMoveUpdates(int iterations)
+{
+    var pos = new Vector3[64];
+    var vis = new bool[64];
+    for (int i = 0; i < 64; i++)
+    {
+        pos[i] = new(i, 1f, 0f);
+        vis[i] = true;
+    }
+
+    long expected = 0;
+    for (int i = 0; i < iterations; i++)
+    {
+        int idx = i & 63;
+        int phase = i >> 6;
+        var nextPos = new Vector3(idx, 1f + (phase & 3) * 0.25f, 0f);
+        bool nextVis = (phase & 1) == 0;
+        if (nextPos != pos[idx] || nextVis != vis[idx])
+        {
+            pos[idx] = nextPos;
+            vis[idx] = nextVis;
+            expected += (idx & 7) == 0 ? 2 : 1;
+        }
+    }
+    return expected;
+}
+
+static void VerifyVisibility(Entity[] entities, bool expected, string label)
+{
+    for (int i = 0; i < entities.Length; i++)
+    {
+        if (entities[i].Visible != expected)
+            throw new InvalidOperationException($"Visibility mismatch at {label}[{i}]: expected {expected}, got {entities[i].Visible}.");
+    }
+}
 
 static void ToggleGroups(Entity[] hide, bool hideVisible, Entity[] show, bool showVisible)
 {
@@ -154,7 +224,7 @@ static void ToggleGroups(Entity[] hide, bool hideVisible, Entity[] show, bool sh
         show[i].Visible = showVisible;
 }
 
-static ScenarioStats MeasureScenario(string name, int reps, Func<(double Ms, long Alloc, long Updates, long Checksum)> run)
+static ScenarioStats MeasureScenario(string name, int reps, long expectedUpdates, Func<(double Ms, long Alloc, long Updates, long Checksum)> run)
 {
     var times = new double[reps];
     long maxAlloc = 0;
@@ -163,6 +233,10 @@ static ScenarioStats MeasureScenario(string name, int reps, Func<(double Ms, lon
     for (int r = 0; r < reps; r++)
     {
         var result = run();
+        if (result.Updates != expectedUpdates)
+            throw new InvalidOperationException($"Scenario '{name}' rep {r} expected {expectedUpdates} updates, got {result.Updates}.");
+        if (r > 0 && result.Checksum != checksum)
+            throw new InvalidOperationException($"Scenario '{name}' rep {r} checksum diverged: expected {checksum}, got {result.Checksum}.");
         times[r] = result.Ms;
         if (result.Alloc > maxAlloc)
             maxAlloc = result.Alloc;
