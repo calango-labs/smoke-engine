@@ -71,3 +71,69 @@ public static class MeleeSweepQuery
         return hitCount;
     }
 }
+
+/// <summary>
+/// Opt-in, fixed-capacity deduplication tracker for multi-step melee sweeps.
+/// Separates geometric contact detection from consumer damage application so a single swing
+/// does not inadvertently apply duplicate hits across consecutive simulation steps or adjacent volumes.
+/// </summary>
+public sealed class MeleeContactTracker
+{
+    private readonly long[] _targetIds;
+    private readonly int[] _regionIds;
+    private int _count;
+
+    public MeleeContactTracker(int capacity = 16)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
+        _targetIds = new long[capacity];
+        _regionIds = new int[capacity];
+    }
+
+    public int Capacity => _targetIds.Length;
+    public int Count => _count;
+
+    /// <summary>Resets all recorded contacts at the start or end of a swing.</summary>
+    public void Reset() => _count = 0;
+
+    /// <summary>
+    /// Attempts to record a contact. When <paramref name="deduplicatePerRegion"/> is <c>false</c>,
+    /// each <paramref name="targetId"/> is accepted at most once per swing; when <c>true</c>, each
+    /// <c>(targetId, regionId)</c> pair is accepted at most once.
+    /// </summary>
+    public bool TryRegister(long targetId, int regionId = 0, bool deduplicatePerRegion = false)
+    {
+        for (var i = 0; i < _count; i++)
+        {
+            if (_targetIds[i] == targetId && (!deduplicatePerRegion || _regionIds[i] == regionId))
+                return false;
+        }
+
+        if (_count == _targetIds.Length)
+            return false;
+
+        _targetIds[_count] = targetId;
+        _regionIds[_count] = regionId;
+        _count++;
+        return true;
+    }
+
+    /// <summary>
+    /// Filters swept skeletal hits into <paramref name="accepted"/>, registering each newly contacted
+    /// target (or target-region pair) and skipping already-contacted entries.
+    /// </summary>
+    public int FilterNewContacts(
+        ReadOnlySpan<SkeletalHitResult> candidates,
+        Span<SkeletalHitResult> accepted,
+        bool deduplicatePerRegion = false)
+    {
+        var written = 0;
+        for (var i = 0; i < candidates.Length && written < accepted.Length; i++)
+        {
+            ref readonly var hit = ref candidates[i];
+            if (TryRegister(hit.TargetId, hit.RegionId, deduplicatePerRegion))
+                accepted[written++] = hit;
+        }
+        return written;
+    }
+}

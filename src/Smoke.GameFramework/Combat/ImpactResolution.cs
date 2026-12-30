@@ -367,36 +367,62 @@ public static class ImpactResolver
 }
 
 /// <summary>
-/// Configurable posture/interrupt meter with <see cref="SimulationTime"/> recovery delay and directional reaction classification.
+/// Configurable posture/interrupt meter with <see cref="SimulationTime"/> recovery delay, optional
+/// vulnerability window tracking, and directional reaction classification.
 /// </summary>
 public struct PostureMeter
 {
     private readonly float _threshold;
     private readonly long _recoveryDelayMicroseconds;
     private readonly float _recoveryPerSecond;
+    private readonly long _vulnerabilityDurationMicroseconds;
     private float _buildup;
     private long _lastImpactTimeMicroseconds;
+    private long _vulnerabilityRemainingMicroseconds;
     private bool _hasImpact;
 
     public PostureMeter(float threshold, long recoveryDelayMicroseconds, float recoveryPerSecond)
+        : this(threshold, recoveryDelayMicroseconds, recoveryPerSecond, vulnerabilityDurationMicroseconds: 0)
+    {
+    }
+
+    public PostureMeter(
+        float threshold,
+        long recoveryDelayMicroseconds,
+        float recoveryPerSecond,
+        long vulnerabilityDurationMicroseconds)
     {
         if (!float.IsFinite(threshold) || threshold <= 0f)
             throw new ArgumentOutOfRangeException(nameof(threshold));
         ArgumentOutOfRangeException.ThrowIfNegative(recoveryDelayMicroseconds);
         if (!float.IsFinite(recoveryPerSecond) || recoveryPerSecond < 0f)
             throw new ArgumentOutOfRangeException(nameof(recoveryPerSecond));
+        ArgumentOutOfRangeException.ThrowIfNegative(vulnerabilityDurationMicroseconds);
 
         _threshold = threshold;
         _recoveryDelayMicroseconds = recoveryDelayMicroseconds;
         _recoveryPerSecond = recoveryPerSecond;
+        _vulnerabilityDurationMicroseconds = vulnerabilityDurationMicroseconds;
         _buildup = 0f;
         _lastImpactTimeMicroseconds = 0;
+        _vulnerabilityRemainingMicroseconds = 0;
         _hasImpact = false;
     }
 
     public readonly float Threshold => _threshold;
     public readonly float CurrentBuildup => _buildup;
     public readonly float BuildupRatio => Math.Clamp(_buildup / _threshold, 0f, 1f);
+    public readonly bool IsVulnerable => _vulnerabilityRemainingMicroseconds > 0;
+    public readonly long VulnerabilityRemainingMicroseconds => _vulnerabilityRemainingMicroseconds;
+
+    /// <summary>Clears accumulated buildup, impact history, and any active vulnerability window.</summary>
+    public void Reset()
+    {
+        _buildup = 0f;
+        _lastImpactTimeMicroseconds = 0;
+        _vulnerabilityRemainingMicroseconds = 0;
+        _hasImpact = false;
+    }
 
     public ImpactReactionResponse ApplyImpact(
         float postureImpulse,
@@ -408,20 +434,38 @@ public struct PostureMeter
             postureImpulse = 0f;
 
         var quadrant = ClassifyQuadrant(incomingDirection, targetForward);
+        if (_vulnerabilityRemainingMicroseconds > 0)
+        {
+            // Prevent duplicate posture-break transitions while an active vulnerability window is open.
+            return new ImpactReactionResponse(quadrant, PostureBroken: false, BuildupRatio: 1f, AppliedPostureImpulse: 0f);
+        }
+
         _buildup += postureImpulse;
         _lastImpactTimeMicroseconds = now.Microseconds;
         _hasImpact = true;
 
         bool broken = _buildup >= _threshold;
         if (broken)
+        {
             _buildup = 0f;
+            _vulnerabilityRemainingMicroseconds = _vulnerabilityDurationMicroseconds;
+        }
 
         return new ImpactReactionResponse(quadrant, broken, broken ? 1f : BuildupRatio, postureImpulse);
     }
 
     public void StepRecovery(long deltaMicroseconds, SimulationTime now)
     {
-        if (deltaMicroseconds <= 0 || _buildup <= 0f || !_hasImpact)
+        if (deltaMicroseconds <= 0)
+            return;
+
+        if (_vulnerabilityRemainingMicroseconds > 0)
+        {
+            _vulnerabilityRemainingMicroseconds = Math.Max(0, _vulnerabilityRemainingMicroseconds - deltaMicroseconds);
+            return;
+        }
+
+        if (_buildup <= 0f || !_hasImpact)
             return;
 
         if (now.Microseconds - _lastImpactTimeMicroseconds < _recoveryDelayMicroseconds)

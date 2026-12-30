@@ -199,6 +199,61 @@ public sealed class ObservationMemory
 
     public void Clear() => _count = 0;
 
+    /// <summary>
+    /// Records an observation shared from another observer while preserving its original
+    /// <see cref="ObservationMemoryEntry.ObservedAt"/> and <see cref="ObservationMemoryEntry.ExpiresAt"/>
+    /// timestamps (never refreshing age or lifetime) and attenuating <see cref="ObservationMemoryEntry.Strength"/>
+    /// by <paramref name="confidenceMultiplier"/> in <c>(0, 1)</c> to naturally prevent circular re-sharing loops.
+    /// </summary>
+    public bool TryReceiveShared(
+        in ObservationMemoryEntry sharedObservation,
+        SimulationTime currentTime,
+        float confidenceMultiplier,
+        out ObservationMemoryEntry recorded)
+    {
+        recorded = default;
+        if (!float.IsFinite(confidenceMultiplier) || confidenceMultiplier <= 0f || confidenceMultiplier >= 1f)
+            return false;
+        if (!float.IsFinite(sharedObservation.Strength) || sharedObservation.Strength <= 0f)
+            return false;
+
+        var attenuated = sharedObservation with { Strength = sharedObservation.Strength * confidenceMultiplier };
+        if (attenuated.Strength <= 0f)
+            return false;
+
+        // If we already hold an observation at the exact same timestamp with >= attenuated strength,
+        // TryRecord rejects it, preventing circular echo amplification.
+        if (!TryRecord(in attenuated, currentTime))
+            return false;
+
+        recorded = attenuated;
+        return true;
+    }
+
+    /// <summary>
+    /// Explicitly shares a single non-expired observation for <c>(sourceId, category)</c> from
+    /// <paramref name="sender"/> to <paramref name="receiver"/> with consumer-defined confidence attenuation.
+    /// </summary>
+    public static bool TryShareObservation(
+        ObservationMemory sender,
+        ObservationMemory receiver,
+        ulong sourceId,
+        int category,
+        SimulationTime currentTime,
+        float confidenceMultiplier,
+        out ObservationMemoryEntry received)
+    {
+        ArgumentNullException.ThrowIfNull(sender);
+        ArgumentNullException.ThrowIfNull(receiver);
+        received = default;
+        if (ReferenceEquals(sender, receiver))
+            return false;
+        if (!sender.TryGet(sourceId, category, currentTime, out var entry))
+            return false;
+
+        return receiver.TryReceiveShared(in entry, currentTime, confidenceMultiplier, out received);
+    }
+
     private int SelectEvictionVictim()
     {
         var victim = 0;

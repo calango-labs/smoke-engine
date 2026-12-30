@@ -1,3 +1,4 @@
+using Smoke.Core;
 using Smoke.Extensions;
 using System.Numerics;
 
@@ -128,6 +129,8 @@ public sealed class ActivityOpportunityRegistry
         public int Priority;
         public int SlotCount;
         public int OccupiedSlotCount;
+        public long ExpiresAtMicroseconds;
+        public bool SingleUse;
         public SlotRecord[]? Slots;
     }
 
@@ -189,6 +192,8 @@ public sealed class ActivityOpportunityRegistry
         record.Priority = priority;
         record.SlotCount = slotPoses.Length;
         record.OccupiedSlotCount = 0;
+        record.ExpiresAtMicroseconds = long.MaxValue;
+        record.SingleUse = false;
         record.Slots = slots;
 
         OpportunityCount++;
@@ -234,6 +239,8 @@ public sealed class ActivityOpportunityRegistry
         record.Priority = priority;
         record.SlotCount = capacity;
         record.OccupiedSlotCount = 0;
+        record.ExpiresAtMicroseconds = long.MaxValue;
+        record.SingleUse = false;
         record.Slots = slots;
 
         OpportunityCount++;
@@ -267,6 +274,60 @@ public sealed class ActivityOpportunityRegistry
 
         _opportunities[index].Enabled = enabled;
         return true;
+    }
+
+    /// <summary>Sets an explicit expiration timestamp for a temporary contextual opportunity window.</summary>
+    public bool TrySetExpiration(ActivityOpportunityId opportunityId, SimulationTime expiresAt)
+    {
+        if (!TryGetOpportunityIndex(opportunityId, out var index))
+            return false;
+
+        _opportunities[index].ExpiresAtMicroseconds = expiresAt.Microseconds;
+        return true;
+    }
+
+    /// <summary>Marks an opportunity as single-use so completing a reservation automatically consumes and removes it.</summary>
+    public bool TrySetSingleUse(ActivityOpportunityId opportunityId, bool singleUse)
+    {
+        if (!TryGetOpportunityIndex(opportunityId, out var index))
+            return false;
+
+        _opportunities[index].SingleUse = singleUse;
+        return true;
+    }
+
+    /// <summary>Returns <c>true</c> if <paramref name="opportunityId"/> is invalid or has reached its expiration timestamp.</summary>
+    public bool IsExpired(ActivityOpportunityId opportunityId, SimulationTime currentTime)
+    {
+        if (!TryGetOpportunityIndex(opportunityId, out var index))
+            return true;
+
+        return currentTime.Microseconds >= _opportunities[index].ExpiresAtMicroseconds;
+    }
+
+    /// <summary>
+    /// Deterministically removes all opportunities whose expiration timestamp is at or before <paramref name="currentTime"/>,
+    /// releasing any active or pending reservations and invalidating their handles.
+    /// </summary>
+    public int PruneExpired(SimulationTime currentTime)
+    {
+        if (OpportunityCount == 0)
+            return 0;
+
+        var removed = 0;
+        var nowUs = currentTime.Microseconds;
+        for (var i = 0; i < _highWaterMark; i++)
+        {
+            ref var record = ref _opportunities[i];
+            if (!record.Occupied || nowUs < record.ExpiresAtMicroseconds)
+                continue;
+
+            var id = new ActivityOpportunityId(i, record.Generation);
+            if (RemoveOpportunityInternal(id, Span<ActivityReservationInfo>.Empty, out _))
+                removed++;
+        }
+
+        return removed;
     }
 
     /// <summary>Updates the position and orientation of a slot on a registered opportunity.</summary>
@@ -487,7 +548,11 @@ public sealed class ActivityOpportunityRegistry
         if (slot.State != ActivityReservationState.Active)
             return false;
 
+        var singleUse = record.SingleUse;
+        var oppId = new ActivityOpportunityId(oppIndex, record.Generation);
         ReleaseSlot(ref record, ref slot);
+        if (singleUse)
+            RemoveOpportunityInternal(oppId, Span<ActivityReservationInfo>.Empty, out _);
         return true;
     }
 
