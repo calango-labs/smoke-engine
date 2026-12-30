@@ -10,6 +10,41 @@ namespace Smoke.Platform.Tests;
 
 public sealed class RenderSettingsTests
 {
+    [Theory]
+    [InlineData("viewport.simple.frag.spv", false)]
+    [InlineData("viewport.frag.spv", true)]
+    public void OnlyFullSceneShaderBindsLightProbeVolume(string resource, bool expected)
+    {
+        using var stream = typeof(VulkanViewportRenderer).Assembly.GetManifestResourceStream(
+            $"Smoke.Graphics.Vulkan.Shaders.{resource}");
+        Assert.NotNull(stream);
+        using var reader = new BinaryReader(stream);
+        Assert.Equal(0x07230203u, reader.ReadUInt32());
+        stream.Position = 5 * sizeof(uint); // Skip the SPIR-V header.
+        var sceneSet = new HashSet<uint>();
+        var probeBinding = new HashSet<uint>();
+        while (stream.Position < stream.Length)
+        {
+            var start = stream.Position;
+            var instruction = reader.ReadUInt32();
+            var words = instruction >> 16;
+            Assert.True(words > 0 && start + words * sizeof(uint) <= stream.Length);
+            if ((instruction & 0xffff) == 71 && words == 4) // OpDecorate
+            {
+                var target = reader.ReadUInt32();
+                var decoration = reader.ReadUInt32();
+                var value = reader.ReadUInt32();
+                if (decoration == 34 && value == 1) // DescriptorSet
+                    sceneSet.Add(target);
+                if (decoration == 33 && value == 15) // Binding
+                    probeBinding.Add(target);
+            }
+            stream.Position = start + words * sizeof(uint);
+        }
+
+        Assert.Equal(expected, sceneSet.Overlaps(probeBinding));
+    }
+
     [Fact]
     public void OpaqueVariantKeepsPbrTexturesAndFallsBackForSpecialMaterials()
     {
@@ -36,14 +71,15 @@ public sealed class RenderSettingsTests
     }
 
     [Fact]
-    public void RefractionRainAndResidualWetnessRequireFullShader()
+    public void SceneFeaturesSelectMinimumOpaqueShader()
     {
-        Assert.Equal(OpaqueShader.LeanWithoutSSR, MinimumOpaqueShader(false, 0, 0, 0, false));
-        Assert.Equal(OpaqueShader.Lean, MinimumOpaqueShader(false, 0, 0, 0, true));
-        Assert.Equal(OpaqueShader.Full, MinimumOpaqueShader(true, 0, 0, 0, false));
-        Assert.Equal(OpaqueShader.Full, MinimumOpaqueShader(false, 0.5f, 0, 0, false));
-        Assert.Equal(OpaqueShader.Full, MinimumOpaqueShader(false, 0, 1, 0, false));
-        Assert.Equal(OpaqueShader.Full, MinimumOpaqueShader(false, 0, 0, 0.2f, false));
+        Assert.Equal(OpaqueShader.Full, MinimumOpaqueShader(false, 0, 0, 0, false, lightProbes: true));
+        Assert.Equal(OpaqueShader.LeanWithoutSSR, MinimumOpaqueShader(false, 0, 0, 0, false, false));
+        Assert.Equal(OpaqueShader.Lean, MinimumOpaqueShader(false, 0, 0, 0, true, false));
+        Assert.Equal(OpaqueShader.Full, MinimumOpaqueShader(true, 0, 0, 0, false, false));
+        Assert.Equal(OpaqueShader.Full, MinimumOpaqueShader(false, 0.5f, 0, 0, false, false));
+        Assert.Equal(OpaqueShader.Full, MinimumOpaqueShader(false, 0, 1, 0, false, false));
+        Assert.Equal(OpaqueShader.Full, MinimumOpaqueShader(false, 0, 0, 0.2f, false, false));
     }
 
     [Fact]

@@ -686,7 +686,8 @@ public sealed unsafe partial class VulkanViewportRenderer
         var hasTranslucent = false;
         sceneConstants.InstanceEnabled = 1f;
         var minimumShader = MinimumOpaqueShader(refract, uniforms.RainWeather.X, _rainCellCount,
-            uniforms.SurfaceWetness.X, SpecularLightingEnabled && uniforms.SkyAmbient.W > 0.5f && uniforms.ReflectionCenter.W >= 0f);
+            uniforms.SurfaceWetness.X, SpecularLightingEnabled && uniforms.SkyAmbient.W > 0.5f && uniforms.ReflectionCenter.W >= 0f,
+            _hasLightProbeVolume);
         var primaryRenderOpacityContext = _meshInstances is null ? default : opacityContext;
         var drawCount = visibleCount == 0 ? 0 : RecordMeshCommands(_geometry!, _meshPrimitives.Span, _meshMaterials.Span,
             instances, visibleInstances, primarySceneConstants, instanced, 0, translucentPass: false, useDepthEqual: useDepthPrePass,
@@ -945,8 +946,8 @@ public sealed unsafe partial class VulkanViewportRenderer
         }
     }
 
-    internal static OpaqueShader MinimumOpaqueShader(bool refract, float rain, int rainCells, float wetness, bool ssr) =>
-        refract || rain > 0f || rainCells > 0 || wetness > 0f ? OpaqueShader.Full :
+    internal static OpaqueShader MinimumOpaqueShader(bool refract, float rain, int rainCells, float wetness, bool ssr, bool lightProbes) =>
+        lightProbes || refract || rain > 0f || rainCells > 0 || wetness > 0f ? OpaqueShader.Full :
         ssr ? OpaqueShader.Lean : OpaqueShader.LeanWithoutSSR;
 
     /// <summary>
