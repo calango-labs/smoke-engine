@@ -46,12 +46,21 @@ jobs:
           } else {
             ./tools/Smoke.Modularity.Bench/verify-optional.ps1
           }
+      - name: Check SceneLayerController trimming, growth and workloads
+        run: |
+          if ($env:GITHUB_EVENT_NAME -in 'pull_request','merge_group') {
+            ./tools/Smoke.Modularity.Bench/verify-scene-layers.ps1 -BaselineRoot work/reference
+          } else {
+            ./tools/Smoke.Modularity.Bench/verify-scene-layers.ps1 -AllowNoBaseline
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: native-modularity
           path: |
             work/optional-ci/report.json
+            work/scene-layers-bench/report.json
+            work/scene-layers-bench/runs/*/*.map.xml
             tools/Smoke.Modularity.Bench/Bench.OptionalGameplay/obj/Release/net11.0/win-x64/native/*.map.xml
           retention-days: 7
       - name: Publish and run physics probe

@@ -78,9 +78,13 @@ public sealed class GameScene
     private readonly List<bool> _visible = [];
     private readonly List<int> _dirty = [];
     private bool[]? _queued;
+    private IViewportRenderer? _attachedRenderer;
 
     public int EntityCount => _visible.Count;
+    public int BatchCount => _batches.Count;
     public bool IsSealed => _queued is not null;
+    public bool IsAttachedToRenderer { get; private set; }
+    internal IViewportRenderer? AttachedRenderer => _attachedRenderer;
 
     public bool Contains(Entity entity) =>
         ReferenceEquals(entity.Owner, this) && (uint)entity.Index < (uint)_visible.Count;
@@ -322,8 +326,30 @@ public sealed class GameScene
 
     public void Initialize(IViewportRenderer renderer)
     {
+        InitializeCore(renderer, configurePreview: true);
+    }
+
+    /// <summary>
+    /// Registers this scene's batches with <paramref name="renderer"/> without calling
+    /// <see cref="IViewportRenderer.SetBatchPreview"/>, preserving the active camera, primary mesh,
+    /// and global renderer state for additive multi-scene composition.
+    /// If any batch upload fails, all batches registered by this call are rolled back.
+    /// </summary>
+    public void InitializeAdditive(IViewportRenderer renderer)
+    {
+        InitializeCore(renderer, configurePreview: false);
+    }
+
+    private void InitializeCore(IViewportRenderer renderer, bool configurePreview)
+    {
+        ArgumentNullException.ThrowIfNull(renderer);
         Seal();
-        if (_batches.Count == 0) return;
+        if (_batches.Count == 0)
+        {
+            _attachedRenderer = renderer;
+            IsAttachedToRenderer = true;
+            return;
+        }
 
         Vector3 min = new(float.MaxValue);
         Vector3 max = new(float.MinValue);
@@ -333,23 +359,105 @@ public sealed class GameScene
             var batch = _batches[part.BatchIndex];
             var instance = Resolve(in part, batch.Instances[part.InstanceIndex]);
             batch.Instances[part.InstanceIndex] = instance;
-            min = Vector3.Min(min, instance.Position + batch.BoundsMin * instance.Scale);
-            max = Vector3.Max(max, instance.Position + batch.BoundsMax * instance.Scale);
+            if (configurePreview)
+            {
+                min = Vector3.Min(min, instance.Position + batch.BoundsMin * instance.Scale);
+                max = Vector3.Max(max, instance.Position + batch.BoundsMax * instance.Scale);
+            }
         }
 
-        renderer.SetBatchPreview("Scene", min, max);
-        for (int i = 0; i < _batches.Count; i++)
+        if (configurePreview)
+            renderer.SetBatchPreview("Scene", min, max);
+
+        int registered = 0;
+        try
         {
-            var batch = _batches[i];
-            batch.Handle = renderer.AddMeshBatch(
-                batch.Mesh,
-                CollectionsMarshal.AsSpan(batch.Instances),
-                batch.Images,
-                batch.Textures);
+            for (int i = 0; i < _batches.Count; i++)
+            {
+                var batch = _batches[i];
+                batch.Handle = renderer.AddMeshBatch(
+                    batch.Mesh,
+                    CollectionsMarshal.AsSpan(batch.Instances),
+                    batch.Images,
+                    batch.Textures);
+                registered++;
+            }
+        }
+        catch
+        {
+            for (int i = registered - 1; i >= 0; i--)
+            {
+                var handle = _batches[i].Handle;
+                _batches[i].Handle = default;
+                if (handle.IsValid)
+                {
+                    try { renderer.RemoveMeshBatch(handle); }
+                    catch { /* Best-effort rollback on partial upload failure. */ }
+                }
+            }
+            _attachedRenderer = null;
+            IsAttachedToRenderer = false;
+            throw;
         }
 
         _dirty.Clear();
         Array.Clear(_queued!);
+        _attachedRenderer = renderer;
+        IsAttachedToRenderer = true;
+    }
+
+    /// <summary>
+    /// Removes all mesh batches owned by this scene from <paramref name="renderer"/> via normal
+    /// deferred retirement (<see cref="IViewportRenderer.RemoveMeshBatch"/>). Safe to call repeatedly.
+    /// Throws <see cref="InvalidOperationException"/> without mutating state if <paramref name="renderer"/>
+    /// is not the renderer this scene is currently attached to.
+    /// </summary>
+    public int ReleaseRendererResources(IViewportRenderer renderer)
+    {
+        ArgumentNullException.ThrowIfNull(renderer);
+        if (_attachedRenderer is not null && !ReferenceEquals(_attachedRenderer, renderer))
+        {
+            throw new InvalidOperationException(
+                "Cannot release scene renderer resources using a different renderer than the one it is attached to.");
+        }
+
+        int removed = 0;
+        List<Exception>? errors = null;
+        try
+        {
+            for (int i = 0; i < _batches.Count; i++)
+            {
+                var handle = _batches[i].Handle;
+                _batches[i].Handle = default;
+                if (handle.IsValid)
+                {
+                    try
+                    {
+                        if (renderer.RemoveMeshBatch(handle))
+                            removed++;
+                    }
+                    catch (Exception ex)
+                    {
+                        (errors ??= []).Add(ex);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            _dirty.Clear();
+            if (_queued is not null)
+                Array.Clear(_queued);
+            _attachedRenderer = null;
+            IsAttachedToRenderer = false;
+        }
+
+        if (errors is { Count: 1 })
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(errors[0]).Throw();
+        if (errors is { Count: > 1 })
+            throw new AggregateException(errors);
+
+        return removed;
     }
 
     private ViewportMeshInstance Resolve(in Part part, ViewportMeshInstance current) =>
