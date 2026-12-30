@@ -291,4 +291,42 @@ public sealed class VehicleControllerTests
         Assert.True(vehicle.State.LinearVelocity.Z < -3f,
             $"Vehicle should retain forward velocity during lateral scrape (vz={vehicle.State.LinearVelocity.Z:F2}).");
     }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    public void VehicleFrontalImpactsAt22MetersPerSecondAllocateZeroBytes(int workerThreadCount)
+    {
+        const float dt = 1f / 60f;
+        using var world = new PhysicsWorld(Vector3.Zero, workerThreadCount: workerThreadCount);
+        using var chassis = new VehicleController(world, Vector3.Zero, Quaternion.Identity);
+        chassis.EnableContactTracking();
+        var halfLength = chassis.Settings.ChassisSize.Z * 0.5f;
+        var wall = world.AddStaticBox(new Vector3(3f, 3f, 1f), new Vector3(0f, 0f, -halfLength - 0.7f), Quaternion.Identity);
+        var contacts = new VehicleContact[16];
+
+        // Warm up physics step, narrow-phase callbacks, and contact draining.
+        for (var i = 0; i < 32; i++)
+        {
+            chassis.SetPose(Vector3.Zero, Quaternion.Identity, resetVelocity: true);
+            world.SetLinearVelocity(chassis.ChassisBodyId, -Vector3.UnitZ * 22f);
+            world.Step(dt);
+            Assert.True(chassis.DrainContacts(contacts) > 0);
+        }
+
+        var totalContacts = 0;
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 120; i++)
+        {
+            chassis.SetPose(Vector3.Zero, Quaternion.Identity, resetVelocity: true);
+            world.SetLinearVelocity(chassis.ChassisBodyId, -Vector3.UnitZ * 22f);
+            world.Step(dt);
+            totalContacts += chassis.DrainContacts(contacts);
+        }
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        world.RemoveStatic(wall);
+        Assert.Equal(120, totalContacts);
+        Assert.Equal(0L, allocated);
+    }
 }

@@ -409,4 +409,55 @@ public sealed class HardwareCapabilityTierTests
 
         Assert.Equal(8UL * GiB, VulkanPhysicalDeviceSelector.ComputeDeviceLocalMemoryBytes(in memProps));
     }
+
+    [Fact]
+    public void HasHostWritableMainHeapRejectsSmallSeparateBarWindows()
+    {
+        const ulong mib = 1024UL * 1024UL;
+
+        // 1. True UMA (single shared 8 GiB DeviceLocal heap used by both DeviceLocal and DeviceLocal|HostVisible).
+        PhysicalDeviceMemoryProperties uma = default;
+        uma.MemoryHeapCount = 1;
+        uma.MemoryHeaps[0] = new MemoryHeap { Size = 8UL * GiB, Flags = MemoryHeapFlags.DeviceLocalBit };
+        uma.MemoryTypeCount = 2;
+        uma.MemoryTypes[0] = new MemoryType { HeapIndex = 0, PropertyFlags = MemoryPropertyFlags.DeviceLocalBit };
+        uma.MemoryTypes[1] = new MemoryType
+        {
+            HeapIndex = 0,
+            PropertyFlags = MemoryPropertyFlags.DeviceLocalBit | MemoryPropertyFlags.HostVisibleBit | MemoryPropertyFlags.HostCoherentBit
+        };
+        Assert.True(VulkanPhysicalDeviceSelector.HasHostWritableMainHeap(in uma));
+
+        // 2. Discrete GPU with 8 GiB main VRAM + 256 MiB BAR window.
+        PhysicalDeviceMemoryProperties discrete = default;
+        discrete.MemoryHeapCount = 3;
+        discrete.MemoryHeaps[0] = new MemoryHeap { Size = 8UL * GiB, Flags = MemoryHeapFlags.DeviceLocalBit };
+        discrete.MemoryHeaps[1] = new MemoryHeap { Size = 32UL * GiB, Flags = MemoryHeapFlags.None };
+        discrete.MemoryHeaps[2] = new MemoryHeap { Size = 256UL * mib, Flags = MemoryHeapFlags.DeviceLocalBit };
+        discrete.MemoryTypeCount = 3;
+        discrete.MemoryTypes[0] = new MemoryType { HeapIndex = 0, PropertyFlags = MemoryPropertyFlags.DeviceLocalBit };
+        discrete.MemoryTypes[1] = new MemoryType { HeapIndex = 1, PropertyFlags = MemoryPropertyFlags.HostVisibleBit | MemoryPropertyFlags.HostCoherentBit };
+        discrete.MemoryTypes[2] = new MemoryType
+        {
+            HeapIndex = 2,
+            PropertyFlags = MemoryPropertyFlags.DeviceLocalBit | MemoryPropertyFlags.HostVisibleBit | MemoryPropertyFlags.HostCoherentBit
+        };
+        Assert.False(VulkanPhysicalDeviceSelector.HasHostWritableMainHeap(in discrete));
+
+        // 3. Integrated AMD APU on WDDM: 256 MiB DeviceLocal carveout (heap 0) + 19 GiB RAM (heap 1) + 256 MiB separate BAR (heap 2).
+        PhysicalDeviceMemoryProperties amdApu = default;
+        amdApu.MemoryHeapCount = 3;
+        amdApu.MemoryHeaps[0] = new MemoryHeap { Size = 256UL * mib, Flags = MemoryHeapFlags.DeviceLocalBit };
+        amdApu.MemoryHeaps[1] = new MemoryHeap { Size = 19UL * GiB, Flags = MemoryHeapFlags.None };
+        amdApu.MemoryHeaps[2] = new MemoryHeap { Size = 256UL * mib, Flags = MemoryHeapFlags.DeviceLocalBit };
+        amdApu.MemoryTypeCount = 3;
+        amdApu.MemoryTypes[0] = new MemoryType { HeapIndex = 0, PropertyFlags = MemoryPropertyFlags.DeviceLocalBit };
+        amdApu.MemoryTypes[1] = new MemoryType { HeapIndex = 1, PropertyFlags = MemoryPropertyFlags.HostVisibleBit | MemoryPropertyFlags.HostCoherentBit };
+        amdApu.MemoryTypes[2] = new MemoryType
+        {
+            HeapIndex = 2,
+            PropertyFlags = MemoryPropertyFlags.DeviceLocalBit | MemoryPropertyFlags.HostVisibleBit | MemoryPropertyFlags.HostCoherentBit
+        };
+        Assert.False(VulkanPhysicalDeviceSelector.HasHostWritableMainHeap(in amdApu));
+    }
 }
