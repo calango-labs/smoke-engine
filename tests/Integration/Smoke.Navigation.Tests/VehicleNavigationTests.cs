@@ -167,4 +167,39 @@ public sealed class VehicleNavigationTests
 
         Assert.True(arrived, $"Kinematic vehicle failed to reach goal; ended at {pos}.");
     }
+
+    [Fact]
+    public void NegativeSegmentIdDoesNotBypassTurnRadius()
+    {
+        var graph = new VehicleRouteGraph();
+        graph.AddNode(1, Vector3.Zero);
+        graph.AddNode(2, Vector3.UnitX);
+        graph.AddNode(3, Vector3.UnitX + Vector3.UnitZ);
+        graph.AddSegment(-1, 1, 2, 5f);
+        graph.AddSegment(2, 2, 3, 5f);
+        var plan = new VehicleRoutePlanner().PlanRoute(graph, 1, 3, VehicleNavigationProfile.DefaultUtility);
+        Assert.Equal(VehicleRouteStatus.Unreachable, plan.Status);
+    }
+
+    [Fact]
+    public void DetourMustFitTheShortIncomingSegment()
+    {
+        var graph = new VehicleRouteGraph();
+        graph.AddNode(1, Vector3.Zero);
+        graph.AddNode(2, Vector3.UnitX * 6);
+        graph.AddNode(3, Vector3.UnitX * 46);
+        graph.AddNode(4, new Vector3(6, 0, 40));
+        graph.AddSegment(10, 1, 2, 4);
+        graph.AddSegment(11, 2, 3, 4);
+        graph.AddSegment(12, 2, 4, 4);
+        graph.AddSegment(13, 4, 3, 4);
+        var planner = new VehicleRoutePlanner();
+        var profile = VehicleNavigationProfile.DefaultUtility;
+        var follower = new VehicleRouteFollower(planner);
+        follower.SetPlan(planner.PlanRoute(graph, 1, 3, profile), 3);
+        graph.SetSegmentBlocked(11, true);
+        var command = follower.ComputeCommand(graph, profile, Vector3.UnitX, Vector3.UnitX, 2);
+        Assert.Equal(VehicleFollowState.StoppedSafely, command.State);
+        Assert.Equal(1f, command.Brake);
+    }
 }

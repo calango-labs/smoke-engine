@@ -135,9 +135,8 @@ public sealed class VehicleRouteFollower
                 if (graph.TryGetSegment(currentSegId, out var curSeg) &&
                     graph.IsSegmentTraversable(currentSegId, in profile))
                 {
-                    // Current segment is still valid; replan from its destination node if possible,
-                    // otherwise from its start node.
-                    var fromEnd = _planner.PlanRoute(graph, curSeg.ToNodeId, _goalNodeId, in profile, forward);
+                    // Keep the approach segment so the first turn obeys the same radius as a full plan.
+                    var fromEnd = _planner.PlanContinuation(graph, curSeg, _goalNodeId, in profile);
                     if (fromEnd.IsValid)
                     {
                         var combinedNodes = new int[fromEnd.NodeIds.Length + 1];

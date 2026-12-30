@@ -265,7 +265,7 @@ public sealed class VehicleRouteGraph
 /// </summary>
 public sealed class VehicleRoutePlanner
 {
-    private readonly record struct SearchState(int NodeId, int IncomingSegmentId);
+    private readonly record struct SearchState(int NodeId, int? IncomingSegmentId);
 
     /// <summary>
     /// Plans a directed route from <paramref name="startNodeId"/> to <paramref name="goalNodeId"/>
@@ -276,7 +276,17 @@ public sealed class VehicleRoutePlanner
         int startNodeId,
         int goalNodeId,
         in VehicleNavigationProfile profile,
-        Vector3? initialForward = null)
+        Vector3? initialForward = null) =>
+        PlanRouteCore(graph, startNodeId, goalNodeId, profile, initialForward, null);
+
+    internal VehicleRoutePlan PlanContinuation(
+        VehicleRouteGraph graph, in VehicleRouteSegment incoming, int goalNodeId,
+        in VehicleNavigationProfile profile) =>
+        PlanRouteCore(graph, incoming.ToNodeId, goalNodeId, profile, null, incoming.SegmentId);
+
+    private static VehicleRoutePlan PlanRouteCore(
+        VehicleRouteGraph graph, int startNodeId, int goalNodeId,
+        in VehicleNavigationProfile profile, Vector3? initialForward, int? incomingSegmentId)
     {
         ArgumentNullException.ThrowIfNull(graph);
         profile.Validate();
@@ -305,7 +315,7 @@ public sealed class VehicleRoutePlanner
         var gScore = new Dictionary<SearchState, float>();
         var cameFrom = new Dictionary<SearchState, (SearchState Prev, int SegmentId)>();
 
-        var startState = new SearchState(startNodeId, -1);
+        var startState = new SearchState(startNodeId, incomingSegmentId);
         gScore[startState] = 0f;
         open.Enqueue(startState, Vector3.Distance(startNode.Position, goalNode.Position));
 
@@ -377,7 +387,7 @@ public sealed class VehicleRoutePlanner
     /// </summary>
     private static bool IsJunctionTurnFeasible(
         VehicleRouteGraph graph,
-        int incomingSegmentId,
+        int? incomingSegmentId,
         in VehicleRouteSegment nextSegment,
         Vector3 outDirXZ,
         in VehicleNavigationProfile profile,
@@ -386,10 +396,10 @@ public sealed class VehicleRoutePlanner
         Vector3 inDirXZ;
         float availableTangentLength;
 
-        if (incomingSegmentId >= 0)
+        if (incomingSegmentId is int previousId)
         {
-            if (!graph.TryGetSegment(incomingSegmentId, out var prevSeg) ||
-                !graph.TryGetSegmentDirectionXZ(incomingSegmentId, out inDirXZ))
+            if (!graph.TryGetSegment(previousId, out var prevSeg) ||
+                !graph.TryGetSegmentDirectionXZ(previousId, out inDirXZ))
                 return false;
 
             // Maximum circular fillet radius inscribed inside half the shorter adjacent segment:
