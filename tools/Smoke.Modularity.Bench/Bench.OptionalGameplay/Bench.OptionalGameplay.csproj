@@ -15,10 +15,22 @@
   <PropertyGroup Condition="'$(Probe)' == 'SceneLayers'">
     <AssemblyName>Bench.SceneLayers</AssemblyName>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(Probe)' == 'ResidencyOnly'">
+    <AssemblyName>Bench.ResidencyOnly</AssemblyName>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Probe)' == 'EquipmentOnly'">
+    <AssemblyName>Bench.EquipmentOnly</AssemblyName>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Probe)' == 'IntegratedLoop'">
+    <AssemblyName>Bench.IntegratedLoop</AssemblyName>
+  </PropertyGroup>
   <ItemGroup>
     <Compile Include="Program.cs" Condition="'$(Probe)' == 'EmptyHost'" />
     <Compile Include="ScenePlainProbe.cs" Condition="'$(Probe)' == 'ScenePlain'" />
     <Compile Include="SceneLayersProbe.cs" Condition="'$(Probe)' == 'SceneLayers'" />
+    <Compile Include="ResidencyOnlyProbe.cs" Condition="'$(Probe)' == 'ResidencyOnly'" />
+    <Compile Include="EquipmentOnlyProbe.cs" Condition="'$(Probe)' == 'EquipmentOnly'" />
+    <Compile Include="IntegratedLoopProbe.cs" Condition="'$(Probe)' == 'IntegratedLoop'" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="$(ProbeSource)/Smoke.GameFramework/Smoke.GameFramework.csproj" />
