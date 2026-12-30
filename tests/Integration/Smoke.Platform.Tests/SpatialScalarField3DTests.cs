@@ -133,4 +133,17 @@ public sealed class SpatialScalarField3DTests
         Assert.True(field.LastSteppedCellCount <= field.MaxActiveCells + field.SourceCount);
         Assert.True(elapsed.TotalMilliseconds < 2000, $"Unexpectedly slow stepping: {elapsed.TotalMilliseconds}ms");
     }
+
+    [Fact]
+    public void LargeFiniteEmissionSaturatesInsteadOfDisappearing()
+    {
+        var field = new SpatialScalarField3D(new SpatialScalarField3DOptions
+        {
+            CellSizeMeters = 1, MaxActiveCells = 16, MaxCellValue = 100,
+            DissipationRatePerSecond = 0, DiffusionRate = 0
+        });
+        field.AddOrUpdateSource(1, Vector3.Zero, float.MaxValue);
+        field.Step(2f);
+        Assert.Equal(100f, field.SampleCell(0, 0, 0));
+    }
 }

@@ -162,4 +162,29 @@ public sealed class AttributeModifierSetTests
         Assert.Equal(15.0, restored.EvaluateCached(MoveSpeedId), precision: 12);
         Assert.Equal(original.EvaluateCached(MoveSpeedId), restored.EvaluateCached(MoveSpeedId));
     }
+
+    [Fact]
+    public void DuplicateHandlesAreRejectedBeforeReplacingLiveState()
+    {
+        var set = new AttributeModifierSet();
+        set.DefineAttribute(1, 10);
+        var handle = set.AddModifier(1, 1, AttributeModifierOperation.Additive, 2);
+        var snapshot = set.CaptureSnapshot();
+        var item = snapshot.Modifiers[0];
+        Assert.Throws<ArgumentException>(() => set.Restore(snapshot with { Modifiers = [item, item] }));
+        Assert.True(set.RemoveModifier(handle));
+        Assert.Equal(10, set.EvaluateCached(1));
+    }
+
+    [Fact]
+    public void ExhaustedHandleSpaceDoesNotRemoveTheReplacedEffect()
+    {
+        var set = new AttributeModifierSet();
+        set.DefineAttribute(1, 10);
+        set.AddModifier(1, 1, AttributeModifierOperation.Additive, 2);
+        set.Restore(set.CaptureSnapshot() with { NextHandle = ulong.MaxValue });
+        Assert.Throws<OverflowException>(() => set.AddModifier(1, 1, AttributeModifierOperation.Additive,
+            5, stackingPolicy: AttributeStackingPolicy.Replace));
+        Assert.Equal(12, set.EvaluateCached(1));
+    }
 }

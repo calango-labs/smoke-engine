@@ -71,6 +71,7 @@ public sealed class ResourceTransferNetwork
         public int ToNodeId;
         public long CapacityPerStep;
         public long TentativeAmount;
+        public long OutflowAllocation;
     }
 
     private readonly Dictionary<int, NodeEntry> _nodes = new();
@@ -264,7 +265,10 @@ public sealed class ResourceTransferNetwork
         // Accumulate inflow demands after outflow resolution.
         for (var i = 0; i < _connections.Count; i++)
         {
-            var amt = _connections[i].TentativeAmount;
+            var c = _connections[i];
+            var amt = c.TentativeAmount;
+            c.OutflowAllocation = amt;
+            _connections[i] = c;
             if (amt > 0)
                 _nodes[_connections[i].ToNodeId].InDemandSum += amt;
         }
@@ -317,9 +321,8 @@ public sealed class ResourceTransferNetwork
                     if (c.ToNodeId != to.NodeId)
                         continue;
 
-                    // Only grant remainder to edges that had non-zero original headroom/capacity.
-                    var maxAllowed = Math.Min(c.CapacityPerStep, Math.Min(_nodes[c.FromNodeId].Stock, _nodes[c.FromNodeId].MaxOutputPerStep));
-                    if (c.TentativeAmount < maxAllowed)
+                    // Receiver rounding must not undo the source's allocation across destinations.
+                    if (c.TentativeAmount < c.OutflowAllocation)
                     {
                         c.TentativeAmount++;
                         _connections[i] = c;
@@ -377,7 +380,9 @@ public sealed class ResourceTransferNetwork
                 continue;
 
             var conn = _connections[connIdx];
-            if (conn.FromNodeId != transfer.FromNodeId || conn.ToNodeId != transfer.ToNodeId)
+            // A recreated connection has no tentative amount, even when all IDs match.
+            if (conn.TentativeAmount != transfer.Amount ||
+                conn.FromNodeId != transfer.FromNodeId || conn.ToNodeId != transfer.ToNodeId)
                 continue;
 
             if (!_nodes.TryGetValue(transfer.FromNodeId, out var from) ||

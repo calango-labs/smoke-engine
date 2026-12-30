@@ -163,4 +163,47 @@ public sealed class ResourceTransferNetworkTests
         Assert.Equal(planA, planB);
         Assert.Equal(stocksA, stocksB);
     }
+
+    [Fact]
+    public void ReceiverRemainderCannotExceedSourceOutputBudget()
+    {
+        var net = new ResourceTransferNetwork();
+        net.AddNode(1, 10, 10, maxOutputPerStep: 1);
+        net.AddNode(2, 1, 1);
+        net.AddNode(3, 1, 1);
+        net.AddNode(4, 1);
+        net.AddNode(5, 1);
+        net.AddConnection(10, 1, 4, 1);
+        net.AddConnection(11, 1, 5, 1);
+        net.AddConnection(12, 2, 5, 1);
+        net.AddConnection(13, 3, 5, 1);
+        net.Step();
+        Assert.Equal(9, net.GetStock(1));
+        Assert.Equal(0, net.GetStock(2));
+        Assert.Equal(1, net.GetStock(5));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RecreatedConnectionCannotApplyAnOldPlan(bool removeNode)
+    {
+        var net = new ResourceTransferNetwork();
+        net.AddNode(1, 10, 10);
+        net.AddNode(2, 10);
+        net.AddConnection(7, 1, 2, 10);
+        net.PlanStep();
+        if (removeNode)
+        {
+            net.RemoveNode(2);
+            net.AddNode(2, 10);
+        }
+        else
+            net.RemoveConnection(7);
+        net.AddConnection(7, 1, 2, 1);
+        Assert.Equal(0, net.ApplyPlannedStep());
+        Assert.Equal(10, net.GetStock(1));
+        net.Step();
+        Assert.Equal(1, net.GetStock(2));
+    }
 }

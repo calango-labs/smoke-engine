@@ -175,6 +175,7 @@ public sealed class AttributeModifierSet
         var hasExpiration = expiresAt.HasValue;
         var deadline = expiresAt.GetValueOrDefault();
 
+        var replaceExisting = false;
         if (stackingPolicy != AttributeStackingPolicy.Stack)
         {
             var existingIndex = FindMatchingIndex(attributeId, sourceId, operation);
@@ -184,7 +185,7 @@ public sealed class AttributeModifierSet
                 switch (stackingPolicy)
                 {
                     case AttributeStackingPolicy.Replace:
-                        RemoveAllMatching(attributeId, sourceId, operation);
+                        replaceExisting = true;
                         break;
 
                     case AttributeStackingPolicy.KeepStrongest:
@@ -201,7 +202,7 @@ public sealed class AttributeModifierSet
                             return new AttributeModifierHandle(existing.HandleValue);
                         }
 
-                        RemoveAllMatching(attributeId, sourceId, operation);
+                        replaceExisting = true;
                         break;
 
                     case AttributeStackingPolicy.RefreshExpiration:
@@ -221,7 +222,9 @@ public sealed class AttributeModifierSet
             }
         }
 
-        var handle = _nextHandle++;
+        var handle = checked(_nextHandle++);
+        if (replaceExisting)
+            RemoveAllMatching(attributeId, sourceId, operation);
         _modifiers.Add(new ModifierEntry
         {
             HandleValue = handle,
@@ -405,12 +408,17 @@ public sealed class AttributeModifierSet
                 throw new ArgumentException($"Duplicate attribute ID {def.AttributeId} in snapshot.", nameof(snapshot));
         }
 
+        var handles = new HashSet<ulong>(snapshot.Modifiers.Length);
         var maxHandle = 0UL;
         for (var i = 0; i < snapshot.Modifiers.Length; i++)
         {
             var mod = snapshot.Modifiers[i];
             if (mod.HandleValue == 0)
                 throw new ArgumentOutOfRangeException(nameof(snapshot), "Snapshot contains an invalid zero modifier handle.");
+            if (!handles.Add(mod.HandleValue))
+                throw new ArgumentException($"Duplicate modifier handle {mod.HandleValue} in snapshot.", nameof(snapshot));
+            if (mod.HandleValue == ulong.MaxValue)
+                throw new ArgumentOutOfRangeException(nameof(snapshot), "Modifier handle leaves no room for a cursor.");
             if (!definedIds.Contains(mod.AttributeId))
                 throw new ArgumentException($"Modifier references undefined attribute {mod.AttributeId}.", nameof(snapshot));
             ValidateOperation(mod.Operation);
@@ -450,8 +458,6 @@ public sealed class AttributeModifierSet
         }
 
         _nextHandle = Math.Max(snapshot.NextHandle, maxHandle + 1UL);
-        if (_nextHandle == 0)
-            _nextHandle = 1;
     }
 
     /// <summary>Clears all attributes and modifiers.</summary>

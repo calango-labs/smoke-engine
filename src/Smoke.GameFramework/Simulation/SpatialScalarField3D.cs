@@ -368,8 +368,8 @@ public sealed class SpatialScalarField3D
             if (src.EmissionRatePerSecond <= 0f)
                 continue;
 
-            var amount = (float)(src.EmissionRatePerSecond * emissionFactor);
-            if (!float.IsFinite(amount) || amount <= 0f)
+            var amount = src.EmissionRatePerSecond * emissionFactor;
+            if (amount <= 0d)
                 continue;
 
             if (src.RadiusMeters <= 0f)
@@ -379,7 +379,7 @@ public sealed class SpatialScalarField3D
                 var cx = (int)MathF.Floor(src.Position.X * _invCellSize);
                 var cy = (int)MathF.Floor(src.Position.Y * _invCellSize);
                 var cz = (int)MathF.Floor(src.Position.Z * _invCellSize);
-                _next.TryAddValue(cx, cy, cz, amount, maxVal);
+                _next.TryAddValue(cx, cy, cz, (float)Math.Min(amount, maxVal), maxVal);
                 stepped++;
             }
             else
@@ -462,7 +462,7 @@ public sealed class SpatialScalarField3D
             _next.TryAddValue(x, y, z, contribution, maxVal);
     }
 
-    private void InjectSphericalSource(in SourceEntry src, float totalAmount, float maxVal, ref int stepped)
+    private void InjectSphericalSource(in SourceEntry src, double totalAmount, float maxVal, ref int stepped)
     {
         var r = src.RadiusMeters;
         var minX = (int)MathF.Floor((src.Position.X - r) * _invCellSize);
@@ -496,7 +496,7 @@ public sealed class SpatialScalarField3D
                 var cx = (int)MathF.Floor(src.Position.X * _invCellSize);
                 var cy = (int)MathF.Floor(src.Position.Y * _invCellSize);
                 var cz = (int)MathF.Floor(src.Position.Z * _invCellSize);
-                _next.TryAddValue(cx, cy, cz, totalAmount, maxVal);
+                _next.TryAddValue(cx, cy, cz, (float)Math.Min(totalAmount, maxVal), maxVal);
                 stepped++;
             }
             return;
@@ -514,7 +514,7 @@ public sealed class SpatialScalarField3D
             if (dSq <= rSq)
             {
                 var w = 1f - MathF.Sqrt(dSq) / (r + 1e-6f);
-                _next.TryAddValue(x, y, z, w * invWeight, maxVal);
+                _next.TryAddValue(x, y, z, (float)Math.Min(w * invWeight, maxVal), maxVal);
                 stepped++;
             }
         }
