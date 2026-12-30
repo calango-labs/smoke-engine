@@ -98,6 +98,32 @@ public sealed class OrbitalFlockSimulator
     public const int MaxBirdsPerFlock = 8;
     public const int MaxTotalBirds = MaxFlocks * MaxBirdsPerFlock;
 
+    // Precomputed sin/cos of (b * 1.37f) for b = 0..MaxBirdsPerFlock-1 so CopyBirdPoses derives
+    // bobPhase = 2*theta + b*1.37f via the double-angle identity instead of a second MathF.SinCos call.
+    private static ReadOnlySpan<float> BobOffsetSin =>
+    [
+        0f,
+        0.97990805f,
+        0.39088476f,
+        -0.82398444f,
+        -0.71957165f,
+        0.53694755f,
+        0.9337597f,
+        -0.1644715f
+    ];
+
+    private static ReadOnlySpan<float> BobOffsetCos =>
+    [
+        1f,
+        0.19944972f,
+        -0.9204396f,
+        -0.5666125f,
+        0.6944182f,
+        0.84361565f,
+        -0.35790065f,
+        -0.9863818f
+    ];
+
     private readonly OrbitalFlockConfig _config;
     private readonly OrbitalFlockVolume[] _volumes = new OrbitalFlockVolume[MaxFlocks];
     private readonly bool[] _matched = new bool[MaxFlocks];
@@ -356,11 +382,15 @@ public sealed class OrbitalFlockSimulator
                 var rz = rx * eccentricity;
 
                 var altLayer = (((birdSeed >> 24) & 255u) / 255f - 0.45f) * 14f;
-                var bobPhase = theta * 2f + b * 1.37f;
-                var (sinBob, cosBob) = MathF.SinCos(bobPhase);
+                var (sinTheta, cosTheta) = MathF.SinCos(theta);
+                var sin2Theta = 2f * sinTheta * cosTheta;
+                var cos2Theta = cosTheta * cosTheta - sinTheta * sinTheta;
+                var bobOffSin = BobOffsetSin[b];
+                var bobOffCos = BobOffsetCos[b];
+                var sinBob = sin2Theta * bobOffCos + cos2Theta * bobOffSin;
+                var cosBob = cos2Theta * bobOffCos - sin2Theta * bobOffSin;
                 var thermalBob = sinBob * 1.6f;
 
-                var (sinTheta, cosTheta) = MathF.SinCos(theta);
                 var localX = cosTheta * rx;
                 var localZ = sinTheta * rz;
                 var localY = volume.CurrentAltitudeMeters + altLayer + thermalBob;
