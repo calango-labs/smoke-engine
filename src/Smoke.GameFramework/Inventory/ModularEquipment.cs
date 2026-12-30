@@ -291,7 +291,9 @@ public sealed class ModularEquipmentAssembly : ISaveParticipant
     public double EvaluateAttribute(int attributeId) =>
         _attributes.Evaluate(attributeId, default);
 
-    public bool IsSlotAvailable(string slotId)
+    public bool IsSlotAvailable(string slotId) => IsSlotAvailableIn(_installedBySlot, slotId);
+
+    private bool IsSlotAvailableIn(Dictionary<string, string> installed, string slotId)
     {
         if (!_catalog.TryGetSlot(slotId, out var slot))
             return false;
@@ -301,10 +303,11 @@ public sealed class ModularEquipmentAssembly : ISaveParticipant
         // Slot is available only if its provider part is installed in the parent slot (or any slot if ParentSlotId is null).
         if (slot.ParentSlotId is not null)
         {
-            return _installedBySlot.TryGetValue(slot.ParentSlotId, out var installedInParent) &&
-                   string.Equals(installedInParent, slot.ProvidedByPartId, StringComparison.Ordinal);
+            return installed.TryGetValue(slot.ParentSlotId, out var installedInParent) &&
+                   string.Equals(installedInParent, slot.ProvidedByPartId, StringComparison.Ordinal) &&
+                   IsSlotAvailableIn(installed, slot.ParentSlotId);
         }
-        return IsPartInstalled(slot.ProvidedByPartId);
+        return ContainsPart(installed, slot.ProvidedByPartId);
     }
 
     public bool IsPartInstalled(string partId)
@@ -335,21 +338,41 @@ public sealed class ModularEquipmentAssembly : ISaveParticipant
             [slotId] = partId
         };
 
-        // Check mutual exclusions.
+        if (!ValidatePartConstraints(staged, slotId, part, out string? failureReason))
+            return InvalidPreview(slotId, partId, failureReason!);
+
+        var attrs = EvaluateStagedAttributes(staged, extraPermanent: default);
+        return new EquipmentPreview(true, null, slotId, partId, _revision, attrs);
+    }
+
+    private bool ValidatePartConstraints(
+        Dictionary<string, string> staged,
+        string slotId,
+        EquipmentPartDefinition part,
+        out string? failureReason)
+    {
+        // Check mutual exclusions (both directions).
         foreach (var ex in part.MutuallyExclusivePartIds)
         {
             if (ContainsPart(staged, ex))
-                return InvalidPreview(slotId, partId, $"Part '{partId}' is mutually exclusive with installed part '{ex}'.");
+            {
+                failureReason = $"Part '{part.PartId}' is mutually exclusive with installed part '{ex}'.";
+                return false;
+            }
         }
         foreach (var kv in staged)
         {
-            if (string.Equals(kv.Key, slotId, StringComparison.Ordinal)) continue;
+            if (string.Equals(kv.Key, slotId, StringComparison.Ordinal))
+                continue;
             if (_catalog.TryGetPart(kv.Value, out var existingPart) && existingPart is not null)
             {
                 foreach (var ex in existingPart.MutuallyExclusivePartIds)
                 {
-                    if (string.Equals(ex, partId, StringComparison.Ordinal))
-                        return InvalidPreview(slotId, partId, $"Installed part '{existingPart.PartId}' is mutually exclusive with '{partId}'.");
+                    if (string.Equals(ex, part.PartId, StringComparison.Ordinal))
+                    {
+                        failureReason = $"Installed part '{existingPart.PartId}' is mutually exclusive with '{part.PartId}'.";
+                        return false;
+                    }
                 }
             }
         }
@@ -358,11 +381,46 @@ public sealed class ModularEquipmentAssembly : ISaveParticipant
         foreach (var req in part.RequiredPartIds)
         {
             if (!ContainsPart(staged, req))
-                return InvalidPreview(slotId, partId, $"Part '{partId}' requires part '{req}' to be installed.");
+            {
+                failureReason = $"Part '{part.PartId}' requires part '{req}' to be installed.";
+                return false;
+            }
         }
 
-        var attrs = EvaluateStagedAttributes(staged, extraPermanent: default);
-        return new EquipmentPreview(true, null, slotId, partId, _revision, attrs);
+        failureReason = null;
+        return true;
+    }
+
+    private bool ValidateAssembly(Dictionary<string, string> candidate, out string? failureReason)
+    {
+        foreach (var kv in candidate)
+        {
+            if (!_catalog.TryGetSlot(kv.Key, out var slot))
+            {
+                failureReason = $"Unknown slot '{kv.Key}'.";
+                return false;
+            }
+            if (!_catalog.TryGetPart(kv.Value, out var part) || part is null)
+            {
+                failureReason = $"Unknown part '{kv.Value}'.";
+                return false;
+            }
+            if (part.Category != slot.Category)
+            {
+                failureReason = $"Part '{kv.Value}' category {part.Category} does not match slot '{kv.Key}' category {slot.Category}.";
+                return false;
+            }
+            if (!IsSlotAvailableIn(candidate, kv.Key))
+            {
+                failureReason = $"Slot '{kv.Key}' is not unlocked by its provider part.";
+                return false;
+            }
+            if (!ValidatePartConstraints(candidate, kv.Key, part, out failureReason))
+                return false;
+        }
+
+        failureReason = null;
+        return true;
     }
 
     /// <summary>
@@ -668,8 +726,12 @@ public sealed class ModularEquipmentAssembly : ISaveParticipant
             string partId = reader.ReadString();
             if (!_catalog.TryGetSlot(slotId, out _) || !_catalog.TryGetPart(partId, out _))
                 throw new InvalidDataException($"Saved equipment references unknown slot '{slotId}' or part '{partId}'.");
-            loaded[slotId] = partId;
+            if (!loaded.TryAdd(slotId, partId))
+                throw new InvalidDataException($"Saved equipment contains duplicate slot '{slotId}'.");
         }
+
+        if (!ValidateAssembly(loaded, out string? failureReason))
+            throw new InvalidDataException($"Saved equipment assembly is invalid: {failureReason}");
 
         _installedBySlot.Clear();
         foreach (var kv in loaded)

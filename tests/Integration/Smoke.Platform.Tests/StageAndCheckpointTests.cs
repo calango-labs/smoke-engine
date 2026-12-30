@@ -7,6 +7,72 @@ namespace Smoke.Platform.Tests;
 
 public sealed class StageAndCheckpointTests
 {
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task RetiringSourceCannotInvalidateCommittedDestination(bool graphical, bool cancel)
+    {
+        var renderer = graphical ? new SceneResidencyControllerTests.TrackingRenderer() : null;
+        var residency = new SceneResidencyController();
+        var events = new GameEventBus();
+        var coordinator = new StageTransitionCoordinator(BuildCatalog(), residency, events);
+        var source = new GameScene();
+        source.Add(Primitives.Cube());
+        var failure = new IOException("Source cleanup failed.");
+        coordinator.EnterDirect("hub", "spawn", new PreparedScene(source, onUnload: () =>
+        {
+            if (cancel)
+                coordinator.CancelPending(renderer);
+            else
+                throw failure;
+        }), renderer);
+        events.ClearAll();
+        var target = new GameScene();
+        target.Add(Primitives.Cube());
+        var token = TestContext.Current.CancellationToken;
+        coordinator.RequestTransition("east", "west-gate", _ => ValueTask.FromResult(new PreparedScene(target)), cancellationToken: token);
+        await coordinator.WaitPendingPreparationAsync(token);
+
+        Assert.True(coordinator.TryCommitPending(renderer, out _));
+        Assert.True(residency.IsHandleValid(coordinator.ActiveSceneHandle));
+        Assert.Equal("east", coordinator.CurrentStageId);
+        Assert.Equal(1, residency.OccupiedCount);
+        Assert.Equal(1, events.Count<StageTransitionCompletedEvent>());
+        Assert.Same(cancel ? null : failure, coordinator.LastFailure);
+        if (renderer is not null)
+            Assert.Single(renderer.LiveBatches);
+        residency.Shutdown(renderer);
+    }
+    [Fact]
+    public async Task FailedUploadAfterExplicitEvictionClearsStageAndAllowsRecovery()
+    {
+        var renderer = new SceneResidencyControllerTests.TrackingRenderer { FailOnAddCallNumber = 2 };
+        var residency = new SceneResidencyController(maxTotalBatches: 1);
+        var events = new GameEventBus();
+        var coordinator = new StageTransitionCoordinator(BuildCatalog(), residency, events);
+        var source = new GameScene();
+        source.Add(Primitives.Cube());
+        coordinator.EnterDirect("hub", "spawn", new PreparedScene(source), renderer);
+        events.ClearAll();
+        var target = new GameScene();
+        target.Add(Primitives.Cube());
+        var token = TestContext.Current.CancellationToken;
+        coordinator.RequestTransition("east", "west-gate", _ => ValueTask.FromResult(new PreparedScene(target)), cancellationToken: token);
+        await coordinator.WaitPendingPreparationAsync(token);
+
+        Assert.False(coordinator.TryCommitPending(renderer, out _, ResidencyBudgetOverflowPolicy.EvictSourceFirst));
+        Assert.Null(coordinator.CurrentStageId);
+        Assert.Null(coordinator.CurrentEntryId);
+        Assert.False(coordinator.ActiveSceneHandle.IsValid);
+        Assert.Empty(renderer.LiveBatches);
+        Assert.Equal(0, residency.OccupiedCount);
+        Assert.Equal(0, events.Count<StageTransitionCompletedEvent>());
+        coordinator.EnterDirect("hub", "spawn", new PreparedScene(source), renderer);
+        Assert.Single(renderer.LiveBatches);
+        residency.Shutdown(renderer);
+    }
     private sealed class CounterParticipant(string sectionId, bool failOnRead = false) : ISaveParticipant
     {
         public string SectionId { get; } = sectionId;
@@ -229,5 +295,192 @@ public sealed class StageAndCheckpointTests
 
         transition.CancelPending();
         gate.TrySetResult();
+    }
+
+    [Fact]
+    public async Task DuplicateAndCapacityFailuresPreserveExistingOccupantsAndSourceState()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var catalog = BuildCatalog();
+        var residency = new SceneResidencyController(maxResidentScenes: 4);
+        var bus = new GameEventBus();
+        var coordinator = new StageTransitionCoordinator(catalog, residency, bus, static _ => true);
+
+        var hubScene = new GameScene();
+        hubScene.Add(Primitives.Cube(), Vector3.Zero);
+        coordinator.EnterDirect("hub", "spawn", new PreparedScene(hubScene));
+        var hubHandle = coordinator.ActiveSceneHandle;
+        bus.ClearAll();
+
+        // 1. Prepared persistent destination with duplicate ID "east" must remain valid & untouched.
+        int eastUnloadCount = 0;
+        var eastScene = new GameScene();
+        eastScene.Add(Primitives.Cube(), new(1, 0, 0));
+        var eastHandle = residency.Prepare("east", new PreparedScene(eastScene, onUnload: () => eastUnloadCount++), isPersistent: true);
+        Assert.True(residency.IsHandleValid(eastHandle));
+        int occupiedBefore = residency.OccupiedCount;
+
+        var status = coordinator.RequestTransition(
+            "east",
+            "west-gate",
+            _ => ValueTask.FromResult(new PreparedScene(new GameScene())),
+            cancellationToken: ct);
+        Assert.Equal(StageTransitionRequestStatus.Accepted, status);
+        await coordinator.WaitPendingPreparationAsync(ct);
+
+        Assert.True(residency.IsHandleValid(eastHandle));
+        Assert.Equal(ResidentSceneState.Prepared, residency.GetState(eastHandle));
+        Assert.Equal(0, eastUnloadCount);
+        Assert.Equal(occupiedBefore, residency.OccupiedCount);
+        Assert.Equal("hub", coordinator.CurrentStageId);
+        Assert.Equal(hubHandle, coordinator.ActiveSceneHandle);
+        Assert.True(residency.IsHandleValid(hubHandle));
+        Assert.IsType<InvalidOperationException>(coordinator.LastFailure);
+        Assert.Equal(0, bus.Count<StageTransitionCompletedEvent>());
+
+        // 2. Active persistent destination with duplicate ID "east" must also remain valid & untouched.
+        var renderer = new SceneResidencyControllerTests.TrackingRenderer();
+        residency.Commit(eastHandle, renderer);
+        Assert.Equal(ResidentSceneState.Active, residency.GetState(eastHandle));
+        Assert.Single(renderer.LiveBatches);
+
+        Assert.Equal(
+            StageTransitionRequestStatus.Accepted,
+            coordinator.RequestTransition("east", "west-gate", _ => ValueTask.FromResult(new PreparedScene(new GameScene())), cancellationToken: ct));
+        await coordinator.WaitPendingPreparationAsync(ct);
+
+        Assert.True(residency.IsHandleValid(eastHandle));
+        Assert.Equal(ResidentSceneState.Active, residency.GetState(eastHandle));
+        Assert.Equal(0, eastUnloadCount);
+        Assert.Single(renderer.LiveBatches);
+        Assert.Equal("hub", coordinator.CurrentStageId);
+        Assert.IsType<InvalidOperationException>(coordinator.LastFailure);
+        Assert.Equal(0, bus.Count<StageTransitionCompletedEvent>());
+
+        residency.Shutdown(renderer);
+        Assert.Empty(renderer.LiveBatches);
+
+        // 3. Capacity-full residency must preserve existing occupant and source state.
+        var tightResidency = new SceneResidencyController(maxResidentScenes: 1);
+        var tightCoordinator = new StageTransitionCoordinator(catalog, tightResidency, bus, static _ => true);
+        var hubOnly = new GameScene();
+        hubOnly.Add(Primitives.Cube(), Vector3.Zero);
+        tightCoordinator.EnterDirect("hub", "spawn", new PreparedScene(hubOnly));
+        var tightHubHandle = tightCoordinator.ActiveSceneHandle;
+        bus.ClearAll();
+
+        Assert.Equal(
+            StageTransitionRequestStatus.Accepted,
+            tightCoordinator.RequestTransition("east", "west-gate", _ => ValueTask.FromResult(new PreparedScene(new GameScene())), cancellationToken: ct));
+        await tightCoordinator.WaitPendingPreparationAsync(ct);
+
+        Assert.True(tightResidency.IsHandleValid(tightHubHandle));
+        Assert.Equal(1, tightResidency.OccupiedCount);
+        Assert.Equal("hub", tightCoordinator.CurrentStageId);
+        Assert.IsType<InvalidOperationException>(tightCoordinator.LastFailure);
+        Assert.Equal(0, bus.Count<StageTransitionCompletedEvent>());
+    }
+
+    [Fact]
+    public async Task LateCompletionOrFailureOfCancelledTransitionNeverEvictsReplacementOnSameKey()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var catalog = BuildCatalog();
+        var residency = new SceneResidencyController(maxResidentScenes: 2);
+        var bus = new GameEventBus();
+        var coordinator = new StageTransitionCoordinator(catalog, residency, bus, static _ => true);
+
+        coordinator.EnterDirect("hub", "spawn", new PreparedScene(new GameScene()));
+        bus.ClearAll();
+
+        // Case A: First attempt cancelled, second attempt reuses the exact same slot & key "east",
+        // then first attempt completes LATE with a valid PreparedScene.
+        var gate1Success = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int firstOnUnloadCount = 0;
+        Assert.Equal(
+            StageTransitionRequestStatus.Accepted,
+            coordinator.RequestTransition("east", "west-gate", async _ =>
+            {
+                await gate1Success.Task;
+                return new PreparedScene(new GameScene(), onUnload: () => firstOnUnloadCount++);
+            }, cancellationToken: ct));
+
+        coordinator.CancelPending();
+
+        var gate2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int secondOnUnloadCount = 0;
+        Assert.Equal(
+            StageTransitionRequestStatus.Accepted,
+            coordinator.RequestTransition("east", "west-gate", async _ =>
+            {
+                await gate2.Task;
+                var s = new GameScene();
+                s.Add(Primitives.Cube(), new(2, 0, 0));
+                return new PreparedScene(s, onUnload: () => secondOnUnloadCount++);
+            }, cancellationToken: ct));
+
+        Assert.True(residency.TryFindById("east", out var secondReservedHandle));
+
+        // Release first (stale) preparation BEFORE second finishes.
+        gate1Success.TrySetResult();
+        await Task.Delay(25, ct);
+
+        Assert.True(residency.IsHandleValid(secondReservedHandle));
+        Assert.Equal(0, secondOnUnloadCount);
+        Assert.Equal(1, firstOnUnloadCount);
+
+        gate2.TrySetResult();
+        await coordinator.WaitPendingPreparationAsync(ct);
+
+        Assert.True(residency.IsHandleValid(secondReservedHandle));
+        Assert.Equal(ResidentSceneState.Prepared, residency.GetState(secondReservedHandle));
+        Assert.Null(coordinator.LastFailure);
+
+        // Cancel second to test Case B on the exact same slot & key.
+        coordinator.CancelPending();
+        Assert.Equal(1, secondOnUnloadCount);
+
+        // Case B: First attempt cancelled, second attempt reuses the exact same slot & key "east",
+        // then first attempt completes LATE with an EXCEPTION.
+        var gate1Fail = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Assert.Equal(
+            StageTransitionRequestStatus.Accepted,
+            coordinator.RequestTransition("east", "west-gate", async _ =>
+            {
+                await gate1Fail.Task;
+                throw new IOException("late disk failure from cancelled first attempt");
+            }, cancellationToken: ct));
+
+        coordinator.CancelPending();
+
+        var gate3 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int thirdOnUnloadCount = 0;
+        Assert.Equal(
+            StageTransitionRequestStatus.Accepted,
+            coordinator.RequestTransition("east", "west-gate", async _ =>
+            {
+                await gate3.Task;
+                var s = new GameScene();
+                s.Add(Primitives.Cube(), new(3, 0, 0));
+                return new PreparedScene(s, onUnload: () => thirdOnUnloadCount++);
+            }, cancellationToken: ct));
+
+        Assert.True(residency.TryFindById("east", out var thirdReservedHandle));
+
+        gate1Fail.TrySetResult();
+        await Task.Delay(25, ct);
+
+        Assert.True(residency.IsHandleValid(thirdReservedHandle));
+        Assert.Equal(0, thirdOnUnloadCount);
+        Assert.Null(coordinator.LastFailure);
+
+        gate3.TrySetResult();
+        await coordinator.WaitPendingPreparationAsync(ct);
+
+        Assert.True(coordinator.TryCommitPending(renderer: null, out var committedEntry));
+        Assert.Equal("west-gate", committedEntry.EntryId);
+        Assert.Equal("east", coordinator.CurrentStageId);
+        Assert.Equal(1, bus.Count<StageTransitionCompletedEvent>());
+        Assert.Null(coordinator.LastFailure);
     }
 }

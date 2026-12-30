@@ -33,6 +33,21 @@ public enum StageTransitionRequestStatus : byte
 /// </summary>
 public sealed class StageTransitionCoordinator
 {
+    private sealed class PendingOperation(
+        string stageId,
+        string entryId,
+        CancellationTokenSource cts)
+    {
+        public string StageId { get; } = stageId;
+        public string EntryId { get; } = entryId;
+        public CancellationTokenSource Cts { get; } = cts;
+        public ResidentSceneHandle ReservedHandle;
+        public ResidentSceneHandle PreparedHandle;
+        public Task? Task;
+        public bool Cancelled;
+    }
+
+    private readonly Lock _sync = new();
     private readonly StageCatalog _catalog;
     private readonly SceneResidencyController _residency;
     private readonly GameEventBus? _eventBus;
@@ -42,14 +57,8 @@ public sealed class StageTransitionCoordinator
     private string? _currentStageId;
     private string? _currentEntryId;
     private uint _completedSequence;
-
-    private bool _hasPending;
-    private string? _pendingStageId;
-    private string? _pendingEntryId;
-    private string? _pendingResidencyKey;
-    private ResidentSceneHandle _pendingHandle;
-    private CancellationTokenSource? _pendingCts;
-    private Task? _pendingTask;
+    private PendingOperation? _pending;
+    private bool _committing;
     private Exception? _lastFailure;
 
     public StageTransitionCoordinator(
@@ -68,13 +77,28 @@ public sealed class StageTransitionCoordinator
 
     public StageCatalog Catalog => _catalog;
     public SceneResidencyController Residency => _residency;
-    public string? CurrentStageId => _currentStageId;
-    public string? CurrentEntryId => _currentEntryId;
-    public ResidentSceneHandle ActiveSceneHandle => _activeHandle;
-    public bool IsTransitionInProgress => _hasPending;
-    public bool IsPendingReadyToCommit => _hasPending && _pendingHandle.IsValid && _residency.GetState(_pendingHandle) == ResidentSceneState.Prepared;
-    public uint CompletedTransitionCount => _completedSequence;
-    public Exception? LastFailure => _lastFailure;
+    public string? CurrentStageId { get { lock (_sync) return _currentStageId; } }
+    public string? CurrentEntryId { get { lock (_sync) return _currentEntryId; } }
+    public ResidentSceneHandle ActiveSceneHandle { get { lock (_sync) return _activeHandle; } }
+    public bool IsTransitionInProgress { get { lock (_sync) return _committing || _pending is not null; } }
+    public uint CompletedTransitionCount { get { lock (_sync) return _completedSequence; } }
+    /// <summary>Includes source cleanup errors even when the destination was committed successfully.</summary>
+    public Exception? LastFailure { get { lock (_sync) return _lastFailure; } }
+
+    public bool IsPendingReadyToCommit
+    {
+        get
+        {
+            ResidentSceneHandle handle;
+            lock (_sync)
+            {
+                if (_pending is null || !_pending.PreparedHandle.IsValid)
+                    return false;
+                handle = _pending.PreparedHandle;
+            }
+            return _residency.GetState(handle) == ResidentSceneState.Prepared;
+        }
+    }
 
     /// <summary>
     /// Enters an initial stage (or restores directly to a validated stage/entry) synchronously at a frame boundary.
@@ -89,31 +113,62 @@ public sealed class StageTransitionCoordinator
         if (!_catalog.TryGetEntry(stageId, entryId, out var entry))
             throw new ArgumentException($"Stage '{stageId}' / entry '{entryId}' does not exist in catalog.");
 
-        CancelPending(renderer);
+        PendingOperation? cancelled;
+        lock (_sync)
+        {
+            if (_committing)
+                throw new InvalidOperationException("A stage commit is already in progress.");
+            _committing = true;
+            cancelled = _pending;
+            _pending = null;
+            if (cancelled is not null)
+                cancelled.Cancelled = true;
+        }
 
+        try
+        {
+            if (cancelled is not null)
+                CancelOperationOutsideLock(cancelled, renderer);
+            return EnterDirectCore(stageId, entryId, preparedScene, renderer, emitEvent, entry);
+        }
+        finally
+        {
+            lock (_sync)
+                _committing = false;
+        }
+    }
+
+    private EntryPointDefinition EnterDirectCore(string stageId, string entryId, PreparedScene preparedScene,
+        IViewportRenderer? renderer, bool emitEvent, EntryPointDefinition entry)
+    {
+        var activeHandle = ActiveSceneHandle;
         var nextHandle = _residency.Prepare(stageId, preparedScene);
-        if (renderer is not null)
+        Exception? cleanupError;
+        try
         {
-            if (_activeHandle.IsValid)
-                _residency.Replace(_activeHandle, nextHandle, renderer);
-            else
-                _residency.Commit(nextHandle, renderer);
+            cleanupError = Activate(activeHandle, nextHandle, renderer, ResidencyBudgetOverflowPolicy.Reject);
         }
-        else if (_activeHandle.IsValid)
+        catch
         {
-            _residency.Unload(_activeHandle, renderer: null);
+            _residency.Unload(nextHandle, renderer);
+            throw;
         }
 
-        string? previousStage = _currentStageId;
-        _activeHandle = nextHandle;
-        _currentStageId = stageId;
-        _currentEntryId = entryId;
-        _lastFailure = null;
-        if (emitEvent)
+        string? previousStage;
+        uint seq = 0;
+        lock (_sync)
         {
-            _completedSequence++;
-            _eventBus?.Publish(new StageTransitionCompletedEvent(previousStage, stageId, entryId, _completedSequence));
+            previousStage = _currentStageId;
+            _activeHandle = nextHandle;
+            _currentStageId = stageId;
+            _currentEntryId = entryId;
+            _lastFailure = cleanupError;
+            if (emitEvent)
+                seq = ++_completedSequence;
         }
+
+        if (emitEvent)
+            _eventBus?.Publish(new StageTransitionCompletedEvent(previousStage, stageId, entryId, seq));
 
         return entry;
     }
@@ -121,6 +176,7 @@ public sealed class StageTransitionCoordinator
     /// <summary>
     /// Requests a validated transition to <paramref name="targetStageId"/> at <paramref name="targetEntryId"/>
     /// and starts off-tick preparation. Does not mutate the active stage until <see cref="TryCommitPending"/>.
+    /// Only the exact residency reservation acquired by this operation can be released on failure or cancellation.
     /// </summary>
     public StageTransitionRequestStatus RequestTransition(
         string targetStageId,
@@ -133,83 +189,203 @@ public sealed class StageTransitionCoordinator
         if (!_catalog.TryGetEntry(targetStageId, targetEntryId, out _))
             return StageTransitionRequestStatus.RejectedInvalidTransition;
 
-        if (_currentStageId is not null &&
-            !_catalog.CanTransition(_currentStageId, targetStageId, targetEntryId, _hasFlag))
+        string? currentStage;
+        lock (_sync)
+            currentStage = _currentStageId;
+
+        if (currentStage is not null &&
+            !_catalog.CanTransition(currentStage, targetStageId, targetEntryId, _hasFlag))
             return StageTransitionRequestStatus.RejectedInvalidTransition;
 
-        if (_hasPending)
+        PendingOperation? toCancel = null;
+        lock (_sync)
         {
-            if (string.Equals(_pendingStageId, targetStageId, StringComparison.Ordinal) &&
-                string.Equals(_pendingEntryId, targetEntryId, StringComparison.Ordinal))
-                return StageTransitionRequestStatus.AlreadyPending;
-
-            if (concurrencyPolicy == ConcurrentTransitionPolicy.Reject)
+            if (_committing)
                 return StageTransitionRequestStatus.RejectedConcurrent;
+            if (_pending is not null)
+            {
+                if (string.Equals(_pending.StageId, targetStageId, StringComparison.Ordinal) &&
+                    string.Equals(_pending.EntryId, targetEntryId, StringComparison.Ordinal))
+                    return StageTransitionRequestStatus.AlreadyPending;
 
-            CancelPending();
+                if (concurrencyPolicy == ConcurrentTransitionPolicy.Reject)
+                    return StageTransitionRequestStatus.RejectedConcurrent;
+
+                toCancel = _pending;
+                toCancel.Cancelled = true;
+                _pending = null;
+            }
         }
 
-        _hasPending = true;
-        _pendingStageId = targetStageId;
-        _pendingEntryId = targetEntryId;
-        _pendingHandle = default;
-        _lastFailure = null;
+        if (toCancel is not null)
+            CancelOperationOutsideLock(toCancel, renderer: null);
+
+        PendingOperation op;
+        string residencyKey;
         var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        _pendingCts = cts;
 
-        // Use a unique residency key if re-entering the same stage while active.
-        string residencyKey = string.Equals(_currentStageId, targetStageId, StringComparison.Ordinal)
-            ? $"{targetStageId}#transition-{_completedSequence + 1}"
-            : targetStageId;
-        _pendingResidencyKey = residencyKey;
+        lock (_sync)
+        {
+            if (_committing)
+            {
+                cts.Dispose();
+                return StageTransitionRequestStatus.RejectedConcurrent;
+            }
+            if (_pending is not null)
+            {
+                cts.Dispose();
+                if (string.Equals(_pending.StageId, targetStageId, StringComparison.Ordinal) &&
+                    string.Equals(_pending.EntryId, targetEntryId, StringComparison.Ordinal))
+                    return StageTransitionRequestStatus.AlreadyPending;
+                return StageTransitionRequestStatus.RejectedConcurrent;
+            }
 
-        _pendingTask = RunPrepareAsync(residencyKey, prepareScene, cts);
-        return StageTransitionRequestStatus.Accepted;
-    }
+            // Use a unique residency key if re-entering the same stage while active.
+            residencyKey = string.Equals(_currentStageId, targetStageId, StringComparison.Ordinal)
+                ? $"{targetStageId}#transition-{_completedSequence + 1}"
+                : targetStageId;
 
-    private async Task RunPrepareAsync(
-        string residencyKey,
-        Func<CancellationToken, ValueTask<PreparedScene>> prepareScene,
-        CancellationTokenSource cts)
-    {
+            op = new PendingOperation(targetStageId, targetEntryId, cts);
+            _pending = op;
+            _lastFailure = null;
+        }
+
+        // Reserve the slot synchronously (if possible) BEFORE returning so CancelPending immediately owns the exact handle.
+        Task<ResidentSceneHandle>? prepareTask = null;
+        Exception? syncReserveFailure = null;
         try
         {
-            var handle = await _residency.PrepareAsync(residencyKey, prepareScene, isPersistent: false, cts.Token).ConfigureAwait(false);
-            if (!ReferenceEquals(_pendingCts, cts) || cts.IsCancellationRequested)
+            var (reservedHandle, completion) = _residency.BeginPrepareAsync(
+                residencyKey,
+                prepareScene,
+                isPersistent: false,
+                cts.Token);
+
+            bool keepReservation;
+            lock (_sync)
             {
-                _residency.Unload(handle, renderer: null);
-                return;
+                keepReservation = ReferenceEquals(_pending, op) && !op.Cancelled;
+                if (keepReservation)
+                    op.ReservedHandle = reservedHandle;
             }
-            _pendingHandle = handle;
+
+            if (!keepReservation)
+            {
+                _residency.Unload(reservedHandle, renderer: null);
+                cts.Dispose();
+                return StageTransitionRequestStatus.Accepted;
+            }
+
+            prepareTask = completion;
         }
         catch (OperationCanceledException)
         {
-            if (ReferenceEquals(_pendingCts, cts))
-                ClearPendingState();
+            lock (_sync)
+            {
+                if (ReferenceEquals(_pending, op))
+                    _pending = null;
+            }
+            cts.Dispose();
+            return StageTransitionRequestStatus.Accepted;
         }
         catch (Exception ex)
         {
-            if (_residency.TryFindById(residencyKey, out var faultedHandle))
-                _residency.Unload(faultedHandle, renderer: null);
-            if (ReferenceEquals(_pendingCts, cts))
+            // BeginPrepareAsync did NOT acquire a reservation (e.g., duplicate ID or full capacity).
+            // Never unload any existing occupant!
+            syncReserveFailure = ex;
+        }
+
+        if (syncReserveFailure is not null)
+        {
+            lock (_sync)
             {
-                _lastFailure = ex;
-                ClearPendingState();
+                if (ReferenceEquals(_pending, op))
+                {
+                    _lastFailure = syncReserveFailure;
+                    _pending = null;
+                }
             }
+            cts.Dispose();
+            return StageTransitionRequestStatus.Accepted;
+        }
+
+        var runnerTask = RunPrepareAsync(op, prepareTask!);
+        lock (_sync)
+        {
+            if (ReferenceEquals(_pending, op))
+                op.Task = runnerTask;
+        }
+        return StageTransitionRequestStatus.Accepted;
+    }
+
+    private async Task RunPrepareAsync(PendingOperation op, Task<ResidentSceneHandle> prepareTask)
+    {
+        try
+        {
+            var handle = await prepareTask.ConfigureAwait(false);
+            bool accepted;
+            lock (_sync)
+            {
+                accepted = ReferenceEquals(_pending, op) && !op.Cancelled && !op.Cts.IsCancellationRequested;
+                if (accepted)
+                    op.PreparedHandle = handle;
+            }
+
+            if (!accepted)
+                _residency.Unload(handle, renderer: null);
+        }
+        catch (OperationCanceledException)
+        {
+            ResidentSceneHandle owned;
+            lock (_sync)
+            {
+                owned = op.ReservedHandle;
+                if (ReferenceEquals(_pending, op))
+                    _pending = null;
+            }
+
+            if (owned.IsValid)
+                _residency.Unload(owned, renderer: null);
+        }
+        catch (Exception ex)
+        {
+            ResidentSceneHandle owned;
+            lock (_sync)
+            {
+                owned = op.ReservedHandle;
+                if (ReferenceEquals(_pending, op))
+                {
+                    _lastFailure = ex;
+                    _pending = null;
+                }
+            }
+
+            // Only unload the exact generational handle acquired by THIS operation.
+            if (owned.IsValid)
+                _residency.Unload(owned, renderer: null);
+        }
+        finally
+        {
+            op.Cts.Dispose();
         }
     }
 
     /// <summary>Awaits completion of the current pending CPU preparation (if any) without committing it.</summary>
     public async ValueTask WaitPendingPreparationAsync(CancellationToken cancellationToken = default)
     {
-        if (_pendingTask is { } task)
+        Task? task;
+        lock (_sync)
+            task = _pending?.Task;
+
+        if (task is not null)
             await task.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
     /// Commits a prepared pending transition at the renderer frame boundary.
     /// Returns <see langword="true"/> and publishes exactly one <see cref="StageTransitionCompletedEvent"/> on success.
-    /// On failure, preserves the active stage and publishes no completion event.
+    /// The default budget policy keeps the source on activation failure. EvictSourceFirst may leave no active stage.
+    /// After retirement, source cleanup errors are reported through LastFailure without undoing the commit.
     /// </summary>
     public bool TryCommitPending(
         IViewportRenderer? renderer,
@@ -217,12 +393,27 @@ public sealed class StageTransitionCoordinator
         ResidencyBudgetOverflowPolicy overflowPolicy = ResidencyBudgetOverflowPolicy.Reject)
     {
         entryPoint = default;
-        if (!_hasPending || !_pendingHandle.IsValid || _residency.GetState(_pendingHandle) != ResidentSceneState.Prepared)
-            return false;
 
-        string targetStageId = _pendingStageId!;
-        string targetEntryId = _pendingEntryId!;
-        var targetHandle = _pendingHandle;
+        PendingOperation? op;
+        string targetStageId;
+        string targetEntryId;
+        ResidentSceneHandle targetHandle;
+        ResidentSceneHandle activeHandle;
+
+        lock (_sync)
+        {
+            if (_pending is null || !_pending.PreparedHandle.IsValid)
+                return false;
+
+            op = _pending;
+            targetStageId = op.StageId;
+            targetEntryId = op.EntryId;
+            targetHandle = op.PreparedHandle;
+            activeHandle = _activeHandle;
+        }
+
+        if (_residency.GetState(targetHandle) != ResidentSceneState.Prepared)
+            return false;
 
         if (!_catalog.TryGetEntry(targetStageId, targetEntryId, out entryPoint))
         {
@@ -230,69 +421,105 @@ public sealed class StageTransitionCoordinator
             return false;
         }
 
+        lock (_sync)
+        {
+            if (_committing || !ReferenceEquals(_pending, op))
+                return false;
+            _committing = true;
+            _pending = null;
+        }
+
         try
         {
-            if (renderer is not null)
-            {
-                if (_activeHandle.IsValid)
-                    _residency.Replace(_activeHandle, targetHandle, renderer, overflowPolicy);
-                else
-                    _residency.Commit(targetHandle, renderer);
-            }
-            else if (_activeHandle.IsValid)
-            {
-                _residency.Unload(_activeHandle, renderer: null);
-            }
+            return CommitCore(targetStageId, targetEntryId, activeHandle, targetHandle, renderer, overflowPolicy);
+        }
+        finally
+        {
+            lock (_sync)
+                _committing = false;
+        }
+    }
+
+    // Once the source slot is retired, cleanup failures cannot roll the transition back.
+    private Exception? Activate(ResidentSceneHandle source, ResidentSceneHandle target,
+        IViewportRenderer? renderer, ResidencyBudgetOverflowPolicy overflowPolicy)
+    {
+        if (renderer is null)
+            return source.IsValid ? _residency.RetireSource(source, null) : null;
+        if (source.IsValid)
+            return _residency.ReplaceCore(source, target, renderer, overflowPolicy);
+        _residency.Commit(target, renderer);
+        return null;
+    }
+
+    private bool CommitCore(string targetStageId, string targetEntryId, ResidentSceneHandle activeHandle,
+        ResidentSceneHandle targetHandle, IViewportRenderer? renderer, ResidencyBudgetOverflowPolicy overflowPolicy)
+    {
+        Exception? cleanupError;
+        try
+        {
+            cleanupError = Activate(activeHandle, targetHandle, renderer, overflowPolicy);
         }
         catch (Exception ex)
         {
-            _lastFailure = ex;
+            bool evicted = activeHandle.IsValid && !_residency.IsHandleValid(activeHandle);
+            lock (_sync)
+            {
+                _lastFailure = ex;
+                if (evicted)
+                {
+                    _activeHandle = default;
+                    _currentStageId = null;
+                    _currentEntryId = null;
+                }
+            }
             _residency.Unload(targetHandle, renderer);
-            ClearPendingState();
             return false;
         }
 
-        string? previousStage = _currentStageId;
-        _activeHandle = targetHandle;
-        _currentStageId = targetStageId;
-        _currentEntryId = targetEntryId;
-        ClearPendingState();
+        string? previousStage;
+        uint seq;
+        lock (_sync)
+        {
+            previousStage = _currentStageId;
+            _activeHandle = targetHandle;
+            _currentStageId = targetStageId;
+            _currentEntryId = targetEntryId;
+            _lastFailure = cleanupError;
+            seq = ++_completedSequence;
+        }
 
-        _completedSequence++;
-        _eventBus?.Publish(new StageTransitionCompletedEvent(previousStage, targetStageId, targetEntryId, _completedSequence));
+        _eventBus?.Publish(new StageTransitionCompletedEvent(previousStage, targetStageId, targetEntryId, seq));
         return true;
     }
 
     /// <summary>Cancels any in-progress transition without affecting the active stage or emitting completion events.</summary>
     public void CancelPending(IViewportRenderer? renderer = null)
     {
-        if (!_hasPending)
-            return;
-
-        var cts = _pendingCts;
-        var handle = _pendingHandle;
-        var residencyKey = _pendingResidencyKey;
-        ClearPendingState();
-
-        if (cts is not null)
+        PendingOperation? op;
+        lock (_sync)
         {
-            try { cts.Cancel(); } catch { }
-            cts.Dispose();
+            if (_pending is null)
+                return;
+
+            op = _pending;
+            op.Cancelled = true;
+            _pending = null;
         }
-        if (handle.IsValid)
-            _residency.Unload(handle, renderer);
-        else if (residencyKey is not null && _residency.TryFindById(residencyKey, out var preparingHandle))
-            _residency.Unload(preparingHandle, renderer);
+
+        CancelOperationOutsideLock(op, renderer);
     }
 
-    private void ClearPendingState()
+    private void CancelOperationOutsideLock(PendingOperation op, IViewportRenderer? renderer)
     {
-        _hasPending = false;
-        _pendingStageId = null;
-        _pendingEntryId = null;
-        _pendingResidencyKey = null;
-        _pendingHandle = default;
-        _pendingCts = null;
-        _pendingTask = null;
+        try { op.Cts.Cancel(); }
+        catch (ObjectDisposedException) { }
+
+        ResidentSceneHandle handle;
+        lock (_sync)
+            handle = op.PreparedHandle.IsValid ? op.PreparedHandle : op.ReservedHandle;
+
+        if (handle.IsValid)
+            _residency.Unload(handle, renderer);
     }
 }

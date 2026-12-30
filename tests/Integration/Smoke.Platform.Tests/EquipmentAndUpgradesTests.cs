@@ -213,4 +213,231 @@ public sealed class EquipmentAndUpgradesTests
         Assert.Equal(inspection.MaxDistance, inspection.Distance);
         Assert.False(inspection.HasExclusiveResources);
     }
+
+    [Fact]
+    public void EquipmentInspectionHandlesMultiSlotPreviewSwitchingExactVisibilityRestorationValidationAndRendererOwnership()
+    {
+        var renderer1 = new SceneResidencyControllerTests.TrackingRenderer();
+        var renderer2 = new SceneResidencyControllerTests.TrackingRenderer();
+        var inspection = new EquipmentInspectionController();
+
+        // Occupy coincident MeshBatchHandle(1) on renderer2.
+        var foreignScene = new GameScene();
+        foreignScene.Add(Primitives.Cube(), new(5f, 0f, 0f));
+        foreignScene.InitializeAdditive(renderer2);
+        Assert.Single(renderer2.LiveBatches);
+
+        Entity slotA = default;
+        Entity slotB = default;
+        inspection.Open(renderer1, new BoundingBox3(new(-1, -1, -1), new(1, 1, 1)), scene =>
+        {
+            slotA = scene.Add(Primitives.Cube(), new(-1f, 0f, 0f));
+            slotB = scene.Add(Primitives.Cube(), new(1f, 0f, 0f));
+            slotA.Visible = false;
+            slotB.Visible = false;
+            return new Dictionary<string, Entity>(StringComparer.Ordinal)
+            {
+                ["slot-a"] = slotA,
+                ["slot-b"] = slotB
+            };
+        });
+        Assert.True(inspection.IsOpen);
+        Assert.True(inspection.HasExclusiveResources);
+        Assert.Single(renderer1.LiveBatches);
+
+        // 1. Two-slot switch: preview A then B must restore A to hidden; cancel must hide B.
+        Assert.True(inspection.BeginPartPreview("slot-a", "part-a1"));
+        Assert.True(slotA.Visible);
+        Assert.False(slotB.Visible);
+
+        Assert.True(inspection.BeginPartPreview("slot-b", "part-b1"));
+        Assert.False(slotA.Visible);
+        Assert.True(slotB.Visible);
+        Assert.Equal("slot-b", inspection.PreviewSlotId);
+        Assert.Equal("part-b1", inspection.PreviewPartId);
+
+        // 2. Invalid partId / slotId must return false WITHOUT mutating active preview on slot-b.
+        Assert.False(inspection.BeginPartPreview("slot-a", ""));
+        Assert.False(inspection.BeginPartPreview("slot-a", "   "));
+        Assert.False(inspection.BeginPartPreview("missing-slot", "part-x"));
+        Assert.False(inspection.BeginPartPreview("", "part-x"));
+        Assert.Equal("slot-b", inspection.PreviewSlotId);
+        Assert.Equal("part-b1", inspection.PreviewPartId);
+        Assert.False(slotA.Visible);
+        Assert.True(slotB.Visible);
+
+        // 3. Same-slot switch preserves original pre-preview visibility (false) on cancel.
+        Assert.True(inspection.BeginPartPreview("slot-b", "part-b2"));
+        Assert.Equal("slot-b", inspection.PreviewSlotId);
+        Assert.Equal("part-b2", inspection.PreviewPartId);
+        Assert.True(slotB.Visible);
+        inspection.CancelPartPreview();
+        Assert.False(slotA.Visible);
+        Assert.False(slotB.Visible);
+        Assert.Null(inspection.PreviewSlotId);
+        Assert.Null(inspection.PreviewPartId);
+
+        // 4. Already-confirmed part on slot-a stays visible if previewed again and cancelled, or switched away from.
+        Assert.True(inspection.BeginPartPreview("slot-a", "part-a1"));
+        inspection.ConfirmPartPreview();
+        Assert.True(slotA.Visible);
+
+        Assert.True(inspection.BeginPartPreview("slot-a", "part-a2"));
+        Assert.True(slotA.Visible);
+        inspection.CancelPartPreview();
+        Assert.True(slotA.Visible); // exact previous visibility restored!
+
+        Assert.True(inspection.BeginPartPreview("slot-a", "part-a3"));
+        Assert.True(inspection.BeginPartPreview("slot-b", "part-b1"));
+        Assert.True(slotA.Visible); // slot-a restored to confirmed visible!
+        Assert.True(slotB.Visible);
+        inspection.CancelPartPreview();
+        Assert.True(slotA.Visible);
+        Assert.False(slotB.Visible);
+
+        // 5. Close(wrongRenderer) rejects before mutating state and never discards renderer2's coincident handle.
+        Assert.Throws<InvalidOperationException>(() => inspection.Close(renderer2));
+        Assert.True(inspection.IsOpen);
+        Assert.True(inspection.HasExclusiveResources);
+        Assert.Single(renderer1.LiveBatches);
+        Assert.Single(renderer2.LiveBatches);
+
+        // 6. Close() without renderer argument releases via owning renderer1.
+        inspection.Close();
+        Assert.False(inspection.IsOpen);
+        Assert.False(inspection.HasExclusiveResources);
+        Assert.Empty(renderer1.LiveBatches);
+        Assert.Single(renderer2.LiveBatches);
+        int closesAfterFirst = inspection.CloseCount;
+
+        // 7. Double close is a safe no-op.
+        inspection.Close();
+        Assert.Equal(closesAfterFirst, inspection.CloseCount);
+
+        // 8. Repeated open/close cycles across both renderers leave 0 leaked batches.
+        for (int i = 0; i < 10; i++)
+        {
+            var r = (i % 2 == 0) ? renderer1 : renderer2;
+            inspection.Open(r, new BoundingBox3(new(-1, -1, -1), new(1, 1, 1)), s =>
+            {
+                var e = s.Add(Primitives.Cube(), Vector3.Zero);
+                return new Dictionary<string, Entity> { ["slot-a"] = e };
+            });
+            inspection.Close();
+        }
+        Assert.Empty(renderer1.LiveBatches);
+        Assert.Single(renderer2.LiveBatches); // only foreignScene remains!
+        foreignScene.ReleaseRendererResources(renderer2);
+        Assert.Empty(renderer2.LiveBatches);
+    }
+
+    [Fact]
+    public void ModularEquipmentReadStateRejectsDuplicatesAndIncompatibleAssembliesAndRollsBackCheckpoint()
+    {
+        var catalog = BuildSyntheticToolCatalog();
+        AttributeDefinition[] baseAttrs =
+        [
+            new(AttrOutput, BaseValue: 100.0, MinValue: 0.0, MaxValue: 500.0),
+            new(AttrEfficiency, BaseValue: 10.0, MinValue: 0.0, MaxValue: 100.0)
+        ];
+
+        var assembly = new ModularEquipmentAssembly(catalog, baseAttrs);
+        Assert.True(assembly.TryCommitInstall(assembly.PreviewInstall("core", "core-alpha")));
+        uint initialRev = assembly.Revision;
+        double initialOutput = assembly.EvaluateAttribute(AttrOutput);
+
+        static byte[] EncodePairs(params (string Slot, string Part)[] pairs)
+        {
+            using var ms = new MemoryStream();
+            using (var bw = new BinaryWriter(ms, System.Text.Encoding.UTF8, leaveOpen: true))
+            {
+                bw.Write(pairs.Length);
+                foreach (var (s, p) in pairs)
+                {
+                    bw.Write(s);
+                    bw.Write(p);
+                }
+            }
+            return ms.ToArray();
+        }
+
+        void AssertReadRejected(params (string Slot, string Part)[] pairs)
+        {
+            byte[] payload = EncodePairs(pairs);
+            using var ms = new MemoryStream(payload);
+            using var br = new BinaryReader(ms);
+            Assert.Throws<InvalidDataException>(() => assembly.ReadState(br, 1));
+            Assert.Equal(1, assembly.InstalledCount);
+            Assert.True(assembly.TryGetInstalledPart("core", out var p) && p == "core-alpha");
+            Assert.Equal(initialRev, assembly.Revision);
+            Assert.Equal(initialOutput, assembly.EvaluateAttribute(AttrOutput), precision: 6);
+        }
+
+        // 1. Duplicate slot key rejected before mutation.
+        AssertReadRejected(("core", "core-alpha"), ("core", "core-beta"));
+        // 2. Known slot + known part with mismatched category rejected.
+        AssertReadRejected(("core", "rail-adapter"));
+        // 3. Known mutually exclusive parts (core-beta + heavy-emitter) rejected.
+        AssertReadRejected(("core", "core-beta"), ("mount", "heavy-emitter"));
+        // 4. Known part missing required dependency (internal-chip requires core-alpha) rejected.
+        AssertReadRejected(("unmounted-module", "internal-chip"));
+        // 5. Known sub-slot occupied without provider part (aux without rail-adapter in mount) rejected.
+        AssertReadRejected(("aux", "aux-lens"));
+        AssertReadRejected(("mount", "heavy-emitter"), ("aux", "aux-lens"));
+
+        // 6. Valid assembly serialized in arbitrary/reverse order (sub-slot before parent, dependent before required) succeeds!
+        byte[] validReversePayload = EncodePairs(
+            ("aux", "aux-lens"),
+            ("unmounted-module", "internal-chip"),
+            ("mount", "rail-adapter"),
+            ("core", "core-alpha"));
+        using (var ms = new MemoryStream(validReversePayload))
+        using (var br = new BinaryReader(ms))
+            assembly.ReadState(br, 1);
+
+        Assert.Equal(4, assembly.InstalledCount);
+        Assert.Equal(132.0, assembly.EvaluateAttribute(AttrOutput), precision: 6);
+        Assert.Equal(17.0, assembly.EvaluateAttribute(AttrEfficiency), precision: 6);
+
+        // 7. Checkpoint restore with invalid equipment combination rolls back ALL participants!
+        var stageCatalog = new StageCatalog([
+            new StageDefinition("hub", [new("spawn", Vector3.Zero, Quaternion.Identity)]),
+            new StageDefinition("east", [new("gate", new(5, 0, 0), Quaternion.Identity)])
+        ], []);
+
+        var badRawParticipant = new RawSectionParticipant(
+            "equipment.assembly",
+            EncodePairs(("core", "core-beta"), ("mount", "heavy-emitter")));
+        var siblingWriter = new RawSectionParticipant("sibling.state", BitConverter.GetBytes(777));
+
+        var cpWriter = new CheckpointCoordinator(stageCatalog, "east", "gate");
+        cpWriter.RegisterParticipant(siblingWriter);
+        cpWriter.RegisterParticipant(badRawParticipant);
+        byte[] poisonedCheckpoint = cpWriter.CaptureBytes();
+
+        var liveSibling = new RawSectionParticipant("sibling.state", BitConverter.GetBytes(123));
+        var cpReader = new CheckpointCoordinator(stageCatalog, "hub", "spawn");
+        cpReader.RegisterParticipant(liveSibling);
+        cpReader.RegisterParticipant(assembly);
+
+        Assert.Throws<InvalidDataException>(() => cpReader.RestoreBytes(poisonedCheckpoint));
+        Assert.Equal("hub", cpReader.StageId);
+        Assert.Equal(123, BitConverter.ToInt32(liveSibling.Payload));
+        Assert.Equal(4, assembly.InstalledCount);
+        Assert.Equal(132.0, assembly.EvaluateAttribute(AttrOutput), precision: 6);
+    }
+
+    private sealed class RawSectionParticipant(string sectionId, byte[] initialPayload) : ISaveParticipant
+    {
+        public string SectionId { get; } = sectionId;
+        public uint SchemaVersion => 1;
+        public byte[] Payload { get; private set; } = initialPayload;
+
+        public void WriteState(BinaryWriter writer) => writer.Write(Payload);
+
+        public void ReadState(BinaryReader reader, uint schemaVersion)
+        {
+            Payload = reader.ReadBytes((int)(reader.BaseStream.Length - reader.BaseStream.Position));
+        }
+    }
 }

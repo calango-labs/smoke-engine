@@ -7,7 +7,8 @@ namespace Smoke.Hosting;
 /// <summary>
 /// Opt-in 3D equipment inspection camera and isolated preview scene controller.
 /// Uses semantic orbit/zoom/select inputs, fits framing to target bounds, allocates exclusive
-/// preview batches only while open, and never mutates the main gameplay camera or main scene batches.
+/// preview batches only while open, enforces renderer ownership on close, and never mutates
+/// the main gameplay camera or main scene batches.
 /// </summary>
 public sealed class EquipmentInspectionController
 {
@@ -23,10 +24,12 @@ public sealed class EquipmentInspectionController
     private Vector3 _target;
     private bool _isOpen;
     private GameScene? _inspectionScene;
+    private IViewportRenderer? _ownerRenderer;
     private readonly Dictionary<string, Entity> _slotPreviewEntities = new(StringComparer.Ordinal);
     private string? _selectedSlotId;
     private string? _previewSlotId;
     private string? _previewPartId;
+    private bool _previewPreviousVisible;
     private int _openCount;
     private int _closeCount;
 
@@ -100,6 +103,7 @@ public sealed class EquipmentInspectionController
 
     /// <summary>
     /// Opens an isolated inspection session, allocating exclusive GPU batches only while open.
+    /// If already open, closes the prior session on its owning renderer before opening on <paramref name="renderer"/>.
     /// If committing the inspection scene fails, rolls back cleanly leaving zero leaked batches.
     /// </summary>
     public void Open(
@@ -111,48 +115,76 @@ public sealed class EquipmentInspectionController
         ArgumentNullException.ThrowIfNull(buildInspectionScene);
 
         if (_isOpen)
-            Close(renderer);
+            Close(_ownerRenderer ?? renderer);
 
         FrameBounds(bounds);
         var scene = new GameScene();
-        var slotMap = buildInspectionScene(scene);
+        var slotMap = buildInspectionScene(scene) ?? throw new InvalidOperationException("Inspection scene builder returned null slot map.");
         try
         {
             scene.InitializeAdditive(renderer);
         }
         catch
         {
-            scene.ReleaseRendererResources(renderer);
+            if (scene.IsAttachedToRenderer)
+                scene.ReleaseRendererResources(renderer);
             throw;
         }
 
         _inspectionScene = scene;
+        _ownerRenderer = renderer;
         _slotPreviewEntities.Clear();
         foreach (var kv in slotMap)
             _slotPreviewEntities[kv.Key] = kv.Value;
 
+        _previewSlotId = null;
+        _previewPartId = null;
+        _previewPreviousVisible = false;
         _isOpen = true;
         _openCount++;
     }
 
-    /// <summary>Shows a candidate preview entity for <paramref name="slotId"/> before transaction commit.</summary>
+    /// <summary>
+    /// Shows a candidate preview entity for <paramref name="slotId"/> before transaction commit.
+    /// Rejects invalid or whitespace <paramref name="slotId"/>/<paramref name="partId"/> without mutating any active preview.
+    /// Switching to a different slot restores the previous slot's exact pre-preview visibility first.
+    /// Switching <paramref name="partId"/> on the same slot preserves the original pre-preview visibility for cancellation.
+    /// </summary>
     public bool BeginPartPreview(string slotId, string partId)
     {
-        if (!_isOpen || !_slotPreviewEntities.TryGetValue(slotId, out var entity))
+        if (!_isOpen || string.IsNullOrWhiteSpace(slotId) || string.IsNullOrWhiteSpace(partId))
             return false;
+        if (!_slotPreviewEntities.TryGetValue(slotId, out var entity))
+            return false;
+
+        if (_previewSlotId is not null)
+        {
+            if (string.Equals(_previewSlotId, slotId, StringComparison.Ordinal))
+            {
+                _previewPartId = partId;
+                entity.Visible = true;
+                return true;
+            }
+
+            if (_slotPreviewEntities.TryGetValue(_previewSlotId, out var previousEntity))
+                previousEntity.Visible = _previewPreviousVisible;
+        }
+
+        _previewPreviousVisible = entity.Visible;
         _previewSlotId = slotId;
         _previewPartId = partId;
         entity.Visible = true;
         return true;
     }
 
-    /// <summary>Cancels the active part preview and hides the candidate part entity.</summary>
+    /// <summary>Cancels the active part preview and restores the slot's exact pre-preview visibility.</summary>
     public void CancelPartPreview()
     {
         if (_previewSlotId is not null && _slotPreviewEntities.TryGetValue(_previewSlotId, out var entity))
-            entity.Visible = false;
+            entity.Visible = _previewPreviousVisible;
         _previewSlotId = null;
         _previewPartId = null;
+        _previewPreviousVisible = false;
     }
 
     /// <summary>Confirms the active part preview, leaving the installed part visible.</summary>
@@ -160,6 +192,7 @@ public sealed class EquipmentInspectionController
     {
         _previewSlotId = null;
         _previewPartId = null;
+        _previewPreviousVisible = false;
     }
 
     /// <summary>Flushes dirty inspection scene updates to <paramref name="renderer"/> while open.</summary>
@@ -169,22 +202,43 @@ public sealed class EquipmentInspectionController
             _inspectionScene.Draw(renderer);
     }
 
-    /// <summary>Closes the inspection session and releases all exclusive GPU batches and managed references.</summary>
+    /// <summary>
+    /// Closes the inspection session and releases all exclusive GPU batches on the owning renderer and managed references.
+    /// When <paramref name="renderer"/> is <see langword="null"/>, releases using the renderer the session was opened on.
+    /// Throws <see cref="InvalidOperationException"/> without mutating state if a non-null <paramref name="renderer"/>
+    /// does not match the owning renderer. Safe to call repeatedly once closed.
+    /// </summary>
     public void Close(IViewportRenderer? renderer = null)
     {
         if (!_isOpen && _inspectionScene is null)
             return;
 
         var scene = _inspectionScene;
+        var ownerRenderer = _ownerRenderer ?? scene?.AttachedRenderer;
+        if (renderer is not null && ownerRenderer is not null && !ReferenceEquals(renderer, ownerRenderer))
+        {
+            throw new InvalidOperationException(
+                "Cannot close equipment inspection using a different renderer than the one it was opened on.");
+        }
+
+        var targetRenderer = renderer ?? ownerRenderer;
+        if (scene is { IsAttachedToRenderer: true } && targetRenderer is null)
+        {
+            throw new InvalidOperationException(
+                "Cannot close equipment inspection without its owning renderer.");
+        }
+
         _inspectionScene = null;
+        _ownerRenderer = null;
         _slotPreviewEntities.Clear();
         _previewSlotId = null;
         _previewPartId = null;
+        _previewPreviousVisible = false;
         _selectedSlotId = null;
         _isOpen = false;
         _closeCount++;
 
-        if (scene is not null && renderer is not null)
-            scene.ReleaseRendererResources(renderer);
+        if (scene is not null && targetRenderer is not null)
+            scene.ReleaseRendererResources(targetRenderer);
     }
 }

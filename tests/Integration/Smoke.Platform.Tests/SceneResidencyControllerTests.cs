@@ -8,7 +8,7 @@ namespace Smoke.Platform.Tests;
 
 public sealed class SceneResidencyControllerTests
 {
-    private sealed class TrackingRenderer : IViewportRenderer
+    internal sealed class TrackingRenderer : IViewportRenderer
     {
         private int _nextHandle = 1;
         public HashSet<MeshBatchHandle> LiveBatches { get; } = [];
@@ -329,5 +329,129 @@ public sealed class SceneResidencyControllerTests
             ctrl.Unload(h, r);
             return wr;
         }
+    }
+
+    [Fact]
+    public void UnloadWithoutRendererArgumentReleasesViaOwningRendererAndRejectsWrongRenderer()
+    {
+        var rendererA = new TrackingRenderer();
+        var rendererB = new TrackingRenderer();
+        var controller = new SceneResidencyController(maxResidentScenes: 4);
+        var cube = Primitives.Cube();
+
+        // Create a coincident MeshBatchHandle(1) on rendererB that must NEVER be touched by rendererA operations!
+        var foreignScene = new GameScene();
+        foreignScene.Add(cube, new(10f, 0f, 0f));
+        foreignScene.InitializeAdditive(rendererB);
+        Assert.Single(rendererB.LiveBatches);
+
+        var sceneA = new GameScene();
+        sceneA.Add(cube, Vector3.Zero);
+        var handleA = controller.Prepare("area-a", new PreparedScene(sceneA));
+        controller.Commit(handleA, rendererA);
+        Assert.Single(rendererA.LiveBatches);
+
+        // Passing wrong renderer must reject BEFORE any mutation and never discard rendererB's coincident handle #1.
+        Assert.Throws<InvalidOperationException>(() => controller.Unload(handleA, rendererB));
+        Assert.True(controller.IsHandleValid(handleA));
+        Assert.Equal(1, controller.ActiveCount);
+        Assert.Equal(1, controller.OccupiedCount);
+        Assert.Equal(1, controller.TotalRegisteredBatches);
+        Assert.Single(rendererA.LiveBatches);
+        Assert.Single(rendererB.LiveBatches);
+
+        // Replace with wrong renderer must also reject before mutating source or target.
+        var sceneNext = new GameScene();
+        sceneNext.Add(cube, new(2f, 0f, 0f));
+        var handleNext = controller.Prepare("area-next", new PreparedScene(sceneNext));
+        Assert.Throws<InvalidOperationException>(() => controller.Replace(handleA, handleNext, rendererB));
+        Assert.True(controller.IsHandleValid(handleA));
+        Assert.Equal(ResidentSceneState.Active, controller.GetState(handleA));
+        Assert.Equal(ResidentSceneState.Prepared, controller.GetState(handleNext));
+        Assert.Single(rendererA.LiveBatches);
+        Assert.Single(rendererB.LiveBatches);
+
+        // Unload(handle) without renderer argument releases via real owner (rendererA) and leaves rendererB untouched.
+        Assert.True(controller.Unload(handleA));
+        Assert.False(controller.IsHandleValid(handleA));
+        Assert.Empty(rendererA.LiveBatches);
+        Assert.Single(rendererB.LiveBatches);
+        Assert.Equal(0, controller.ActiveCount);
+        Assert.Equal(0, controller.TotalRegisteredBatches);
+
+        // Commit handleNext on rendererA, then reattach to rendererB -> owner switches to rendererB!
+        controller.Commit(handleNext, rendererA);
+        Assert.Single(rendererA.LiveBatches);
+        controller.ReattachToRenderer(rendererB);
+        Assert.Equal(2, rendererB.LiveBatches.Count);
+
+        // Old rendererA is now rejected; no-arg Unload releases from new owner rendererB.
+        Assert.Throws<InvalidOperationException>(() => controller.Unload(handleNext, rendererA));
+        Assert.True(controller.IsHandleValid(handleNext));
+        Assert.True(controller.Unload(handleNext));
+        Assert.Single(rendererB.LiveBatches); // only foreignScene remains on rendererB!
+
+        foreignScene.ReleaseRendererResources(rendererB);
+        Assert.Empty(rendererB.LiveBatches);
+    }
+
+    [Fact]
+    public void UnloadNonPersistentAndShutdownEnforceRendererOwnershipAndSurviveThrowingCallbacks()
+    {
+        var rendererA = new TrackingRenderer();
+        var rendererB = new TrackingRenderer();
+        var controller = new SceneResidencyController(maxResidentScenes: 6);
+        var cube = Primitives.Cube();
+
+        var pScene = new GameScene();
+        pScene.Add(cube, new(-1, 0, 0));
+        var hPersist = controller.Prepare("persist", new PreparedScene(pScene), isPersistent: true);
+        controller.Commit(hPersist, rendererA);
+
+        int secondCallbackCalls = 0;
+        var s1 = new GameScene();
+        s1.Add(cube, new(1, 0, 0));
+        var h1 = controller.Prepare("temp-1", new PreparedScene(s1, onUnload: () => throw new InvalidOperationException("boom-1")));
+        controller.Commit(h1, rendererA);
+
+        var s2 = new GameScene();
+        s2.Add(cube, new(2, 0, 0));
+        var h2 = controller.Prepare("temp-2", new PreparedScene(s2, onUnload: () => secondCallbackCalls++));
+        controller.Commit(h2, rendererA);
+
+        // Wrong renderer rejected before any mutation.
+        Assert.Throws<InvalidOperationException>(() => controller.UnloadNonPersistent(rendererB));
+        Assert.Equal(3, controller.ActiveCount);
+        Assert.Equal(3, rendererA.LiveBatches.Count);
+
+        // No-arg UnloadNonPersistent throws boom-1 BUT still unloads temp-2 and releases BOTH GPU batches!
+        var ex = Assert.Throws<InvalidOperationException>(() => controller.UnloadNonPersistent());
+        Assert.Equal("boom-1", ex.Message);
+        Assert.Equal(1, secondCallbackCalls);
+        Assert.Equal(1, controller.ActiveCount);
+        Assert.Single(rendererA.LiveBatches);
+        Assert.True(controller.IsHandleValid(hPersist));
+
+        // Shutdown with wrong renderer rejects before marking disposed, allowing retry with Shutdown().
+        Assert.Throws<InvalidOperationException>(() => controller.Shutdown(rendererB));
+        Assert.Single(rendererA.LiveBatches);
+        Assert.True(controller.IsHandleValid(hPersist));
+
+        // Add another scene with throwing callback before Shutdown().
+        var s3 = new GameScene();
+        s3.Add(cube, new(3, 0, 0));
+        var h3 = controller.Prepare("temp-3", new PreparedScene(s3, onUnload: () => throw new InvalidOperationException("boom-3")));
+        controller.Commit(h3, rendererA);
+        Assert.Equal(2, rendererA.LiveBatches.Count);
+
+        var shutdownEx = Assert.Throws<InvalidOperationException>(() => controller.Shutdown());
+        Assert.Equal("boom-3", shutdownEx.Message);
+        Assert.Empty(rendererA.LiveBatches);
+        Assert.Equal(0, controller.ActiveCount);
+        Assert.Equal(0, controller.OccupiedCount);
+
+        // Double shutdown is a safe no-op.
+        controller.Shutdown();
+        Assert.Empty(rendererA.LiveBatches);
     }
 }
