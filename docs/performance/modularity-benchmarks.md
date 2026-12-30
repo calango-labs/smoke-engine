@@ -11,7 +11,7 @@
 ## How to Reproduce
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File tools/Smoke.Modularity.Bench/measure.ps1 -Label after -IncludeToolsAndSample
+powershell -ExecutionPolicy Bypass -File tools/Smoke.Modularity.Bench/measure.ps1 -Label after -IncludeTools
 ```
 
 Each `Bench.*` project under `tools/Smoke.Modularity.Bench/` is an independent Native AOT executable so ILC produces distinct call graphs per scenario, with `-p:IlcGenerateMapFile=true` for symbol/type retention inspection.
@@ -59,6 +59,8 @@ Each `Bench.*` project under `tools/Smoke.Modularity.Bench/` is an independent N
 | `VEHICLE_TRACKED_w1` mean / median (ms) | 0.1200 / 0.1219 | 0.1018 / 0.1119 | -0.0182 / -0.0100 | -15.2% / -8.2% |
 | `FULL_w1` mean / median (ms) | 0.2773 / 0.2682 | 0.2427 / 0.2409 | -0.0346 / -0.0273 | -12.5% / -10.2% |
 | `FULL_w4` mean / median (ms) | 0.2416 / 0.2545 | 0.2191 / 0.2439 | -0.0225 / -0.0106 | -9.3% / -4.2% |
+
+BeaconRun measurements below and in the size table are historical. To measure the external consumer, follow the [sample benchmark instructions](https://github.com/calango-labs/smoke-samples/blob/main/docs/development.md).
 
 ## Vulkan Startup Timing (`BeaconRun.exe` Native AOT, `SMOKE_VULKAN_VALIDATION=1`, `SMOKE_STARTUP_TIMING=1`)
 

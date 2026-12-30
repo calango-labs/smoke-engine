@@ -1,6 +1,6 @@
 # Working on Smoke Engine
 
-Smoke is a modular C# engine. Keep the workflow editor-free and the engine, samples and tools independent of game repositories and production content.
+Smoke is a modular C# engine. Keep the workflow editor-free and the engine and tools independent of game repositories and production content.
 
 ## Design for 3D games
 
@@ -14,20 +14,20 @@ Keep optional features independent so each game pays only for what it uses. For 
 
 ## Choose where the change belongs
 
-Before adding an API, trace one existing caller to its implementation and tests. Check the project's references before introducing a dependency. Use the README and samples/BeaconRun/Program.cs to see how game code consumes the engine.
+Before adding an API, trace one existing caller to its implementation and tests. Check the project's references before introducing a dependency. Use the minimal example in README.md and integration tests under tests/Integration for technical contracts. Official examples live in https://github.com/calango-labs/smoke-samples and are optional for engine work.
 
 - Put reusable algorithms and data in the subsystem that owns them. Keep subsystem code usable without starting a game.
 - Put portable gameplay features such as scenes, input and UI in Smoke.GameFramework. Preserve headless use. Keep window creation and concrete graphics backends out of this assembly.
 - Put the Game lifecycle and game-facing window integration in Smoke. Smoke.Runtime connects the lower-level engine services to platform and graphics backends.
 - Keep shared graphics contracts in Smoke.Graphics.Abstractions and Vulkan details in Smoke.Graphics.Vulkan. Keep native platform calls in the corresponding platform backend.
-- Keep sample rules and tuning in samples/BeaconRun. For example, changing beacon order or flight speed should only require sample code.
+- Keep application rules and tuning in consumer repositories.
 
 ## Design the smallest useful API
 
 - Ask what a second game with different rules would reuse. Leave balancing, art direction, content taxonomies and production workflows to the game.
 - Expose a mechanism when callers need one. For example, HumanoidRigProfile lets callers map authored joint names. Keep a particular character's naming conventions in the caller.
 - Prefer removing unnecessary abstractions over adding configuration. Start with an internal implementation until a caller needs a public contract.
-- Breaking changes are welcome when they simplify the API or clarify a contract. Update callers, tests, samples and affected README snippets together. Remove obsolete paths instead of keeping forwarding aliases.
+- Breaking changes are welcome when they simplify the API or clarify a contract. Update callers, tests and affected README snippets together. Remove obsolete paths instead of keeping forwarding aliases.
 
 ## Preserve runtime contracts
 
@@ -54,5 +54,5 @@ Read [.github/copilot-instructions.md](.github/copilot-instructions.md) and the 
 dotnet test smoke.slnx -c Release
 ```
 
-- For visible changes, check the affected behavior in Beacon Run when applicable on Windows with Vulkan 1.3 or newer. Run `dotnet run --project samples/BeaconRun -c Release`.
+- For visible changes follow docs/verification.md, including the optional external consumer check when available.
 - Report what you verified, any failures and any checks you could not run. Distinguish automated test results from visual checks and Native AOT publishing.

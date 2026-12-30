@@ -2,7 +2,7 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$Label,
     [string]$OutDir = "tools/Smoke.Modularity.Bench/results",
-    [switch]$IncludeToolsAndSample
+    [switch]$IncludeTools
 )
 
 $ErrorActionPreference = "Stop"
@@ -22,12 +22,11 @@ $projects = @(
     "tools/Smoke.Modularity.Bench/Bench.PhysicsFull/Bench.PhysicsFull.csproj"
 )
 
-if ($IncludeToolsAndSample) {
+if ($IncludeTools) {
     $projects += @(
         "tools/Smoke.Audio.Aot/Smoke.Audio.Aot.csproj",
         "tools/Smoke.Physics.Aot/Smoke.Physics.Aot.csproj",
-        "tools/Smoke.Platform.Aot/Smoke.Platform.Aot.csproj",
-        "samples/BeaconRun/BeaconRun.csproj"
+        "tools/Smoke.Platform.Aot/Smoke.Platform.Aot.csproj"
     )
 }
 
@@ -66,11 +65,8 @@ foreach ($proj in $projects) {
     $fileCount = $nonPdbFiles.Count
     $totalFiles = $files.Count
 
-    $runStatus = "skipped"
-    if ($name -ne "BeaconRun") {
-        $runOut = & $exePath 2>&1
-        $runStatus = if ($LASTEXITCODE -eq 0) { "ok ($($runOut | Select-Object -Last 1))" } else { "fail($LASTEXITCODE)" }
-    }
+    $runOut = & $exePath 2>&1
+    $runStatus = if ($LASTEXITCODE -eq 0) { "ok ($($runOut | Select-Object -Last 1))" } else { "fail($LASTEXITCODE)" }
 
     $lines.Add("AOT $name exeBytes=$exeSize distBytes=$distSize pdbBytes=$pdbSize files=$fileCount publishMs=$([math]::Round($sw.Elapsed.TotalMilliseconds, 1)) run=$runStatus")
 

@@ -65,15 +65,12 @@ reviews:
     - path: "src/Smoke.Runtime/**"
       instructions: |-
         Trace startup, device selection, failure unwind, resizing and shutdown. Flag unconditional backend or optional renderer creation, per-frame allocations, worker races and hidden dependencies on developer tooling.
-    - path: "samples/**"
-      instructions: |-
-        Keep sample assets, tuning and gameplay decisions local. Verify examples use public APIs and clean up resources. Check that examples still build with the documented SDK.
     - path: "src/Smoke/**"
       instructions: |-
         Review Game lifecycle ordering, load cancellation, partial initialization, UI thread ownership and renderer teardown. Verify a minimal game can open and close without initializing optional modules. Check that startup failures release every owned resource exactly once.
     - path: "src/Smoke.Testing/**"
       instructions: |-
-        Keep Smoke.Testing optional and out of shipping runtime assemblies and samples. Verify headless execution without display, Vulkan, or wall-clock waits. Check clock accumulation and saturation accounting, input edge preservation across zero-step frames, non-repetition in multi-step frames, bounded command history, safe artifact paths, trim-safe JSON serialization, and preservation of original exceptions when evidence export fails.
+        Keep Smoke.Testing optional and out of shipping runtime assemblies. Verify headless execution without display, Vulkan, or wall-clock waits. Check clock accumulation and saturation accounting, input edge preservation across zero-step frames, non-repetition in multi-step frames, bounded command history, safe artifact paths, trim-safe JSON serialization, and preservation of original exceptions when evidence export fails.
     - path: "tests/**"
       instructions: |-
         Require a reproducible regression case and assertions through the public entry point. Separate warmup from measurement. Check skipped platforms, resource cleanup and repeatability. Flag relaxed thresholds or removed assertions without evidence.

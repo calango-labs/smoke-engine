@@ -99,11 +99,17 @@ Remove-Item Env:SMOKE_VISUAL_MODE, Env:SMOKE_VISUAL_REFERENCES, Env:SMOKE_VISUAL
 
 Read visual.json for capture metadata, issue codes and metrics. Inspect actual.png and diff.png on mismatch. The flight test counts pixels where any RGBA channel differs by more than one level and fails above 0.1% divergent pixels. A missing reference fails separately. Hardware unavailability skips optional tests and fails a required run. The reference workflow skips when no mode is set.
 
-### Third-person course
+### Optional external consumer check
 
-Run `dotnet run --project samples/ThirdPerson -c Release`. Use WASD to move, arrows to orbit, F to swap shoulders, Page Up and Page Down for zoom, C to crouch, Space to jump and R to reset. Release C under the low roof and check that the character stands only after leaving it. Back up to the wall and change shoulders. Jump in open space and look for one landing burst.
+After the engine suite passes, follow the [official samples setup](https://github.com/calango-labs/smoke-samples) and verify the pinned version first. From that repository, repeat against the candidate checkout.
 
-[Walk](../samples/ThirdPerson/Walk.cs) buffers jump edges until a fixed step and changes capsule height while keeping the feet fixed. [Orbit](../samples/ThirdPerson/Orbit.cs) sweeps the final offset including shoulder and shake. [Impact](../samples/ThirdPerson/Impact.cs) combines dust and optional camera impulses. [ThirdPersonTests](../tests/Integration/Smoke.Platform.Tests/ThirdPersonTests.cs) exercises the course at multiple frame rates. Moving supports do not automatically carry idle characters. Apply authored motion only once and handle collision refusal.
+```powershell
+$env:SmokeEngineRoot = (Resolve-Path '../smoke-engine').Path
+dotnet build smoke-samples.slnx -c Release
+dotnet test smoke-samples.slnx -c Release
+```
+
+On Windows with Vulkan 1.3+, run both examples using their READMEs and compare controls, reset, camera and feedback with the pinned revision. Record API or behavior differences and coordinate consumer changes separately. Clear the variable after testing. Engine tests and the synthetic flight captures above run independently.
 
 ## Performance measurements
 

@@ -20,10 +20,6 @@
     <Project Path="src/Smoke.Runtime/Smoke.Runtime.csproj" />
     <Project Path="src/Smoke.Testing/Smoke.Testing.csproj" />
   </Folder>
-  <Folder Name="/Samples/">
-    <Project Path="samples/BeaconRun/BeaconRun.csproj" />
-    <Project Path="samples/ThirdPerson/ThirdPerson.csproj" />
-  </Folder>
   <Folder Name="/Tests/">
     <Project Path="tests/Integration/Smoke.Audio.Tests/Smoke.Audio.Tests.csproj" />
     <Project Path="tests/Integration/Smoke.Mathematics.Tests/Smoke.Mathematics.Tests.csproj" />
