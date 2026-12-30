@@ -6,7 +6,9 @@ using BepuUtilities;
 using BepuUtilities.Memory;
 using Smoke.Core;
 using Smoke.Extensions;
+using System.Buffers;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace Smoke.Physics;
 
@@ -18,7 +20,7 @@ public readonly record struct StaticBoxSpec(
     CollisionFilter? Filter = null);
 
 /// <summary>Owns a Bepu simulation and its memory. Access it from one thread and advance it with fixed time steps.</summary>
-public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IDisposable
+public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRaycastSource, ISphereSweepSource, IDisposable
 {
     public const int DefaultVelocityIterationCount = 2;
     public const int DefaultSubstepCount = 2;
@@ -924,6 +926,95 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IDisposable
         CharacterController? ignoredCharacter, out PhysicsRayHit hit) =>
         RaycastCore(origin, direction, maxDistance, layerMask, ignoredCharacter, hasIgnoredBody: false, ignoredBodyHandle: -1, out hit);
 
+    /// <summary>Finds the closest matching collider, omitting the specified character proxies during candidate selection.</summary>
+    public bool Raycast(Vector3 origin, Vector3 direction, float maxDistance, CollisionLayer layerMask,
+        CharacterController? ignoredCharacter, ReadOnlySpan<CharacterController?> ignoredCharacters,
+        out PhysicsRayHit hit)
+    {
+        if (ignoredCharacters.IsEmpty)
+            return RaycastCore(origin, direction, maxDistance, layerMask, ignoredCharacter, hasIgnoredBody: false, ignoredBodyHandle: -1, out hit);
+
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ValidateFinite(origin, nameof(origin));
+        ValidateFinite(direction, nameof(direction));
+        if (direction == Vector3.Zero)
+            throw new ArgumentException("Ray direction must be nonzero.", nameof(direction));
+        ArgumentOutOfRangeException.ThrowIfNotFinitePositive(maxDistance);
+
+        InlineInt16 inlineHandles = default;
+        int[]? rentedHandles = null;
+        var count = 0;
+
+        try
+        {
+            for (var i = 0; i < ignoredCharacters.Length; i++)
+            {
+                var proxy = ignoredCharacters[i]?.GetActiveContactProxy(this);
+                if (proxy is not { } handle)
+                    continue;
+
+                if (rentedHandles is null)
+                {
+                    if (count < InlineInt16.Length)
+                    {
+                        inlineHandles[count++] = handle.Value;
+                        continue;
+                    }
+
+                    rentedHandles = ArrayPool<int>.Shared.Rent(Math.Max(32, ignoredCharacters.Length));
+                    for (var j = 0; j < count; j++)
+                        rentedHandles[j] = inlineHandles[j];
+                }
+                else if (count == rentedHandles.Length)
+                {
+                    var grown = ArrayPool<int>.Shared.Rent(rentedHandles.Length * 2);
+                    Array.Copy(rentedHandles, grown, count);
+                    ArrayPool<int>.Shared.Return(rentedHandles);
+                    rentedHandles = grown;
+                }
+
+                rentedHandles[count++] = handle.Value;
+            }
+
+            if (count == 0)
+                return RaycastCore(origin, direction, maxDistance, layerMask, ignoredCharacter, hasIgnoredBody: false, ignoredBodyHandle: -1, out hit);
+
+            var unitDirection = NormalizeRayDirection(direction);
+            var closest = new FilteredClosestRayHit
+            {
+                World = this,
+                Mask = layerMask,
+                IgnoredCharacter = ignoredCharacter,
+                InlineHandles = inlineHandles,
+                OverflowHandles = rentedHandles,
+                IgnoredHandleCount = count
+            };
+            _simulation.RayCast(origin, unitDirection, maxDistance, _pool, ref closest);
+            if (!closest.Found)
+            {
+                hit = default;
+                return false;
+            }
+
+            var isCharacter = closest.Collidable.Mobility == CollidableMobility.Kinematic;
+            PhysicsBodyId? body = closest.Collidable.Mobility == CollidableMobility.Dynamic
+                ? _bodyIds[closest.Collidable.BodyHandle]
+                : null;
+            hit = new PhysicsRayHit(closest.Distance, origin + unitDirection * closest.Distance, closest.Normal, body)
+            {
+                Layer = GetFilter(closest.Collidable).Layer,
+                IsCharacter = isCharacter,
+                Character = isCharacter && _characterContacts is not null ? _characterContacts[closest.Collidable.BodyHandle].Controller : null
+            };
+            return true;
+        }
+        finally
+        {
+            if (rentedHandles is not null)
+                ArrayPool<int>.Shared.Return(rentedHandles);
+        }
+    }
+
     /// <summary>Finds the closest matching collider, omitting the specified dynamic body (e.g. for vehicle suspension rays).</summary>
     public bool Raycast(Vector3 origin, Vector3 direction, float maxDistance, CollisionLayer layerMask,
         PhysicsBodyId ignoredBody, out PhysicsRayHit hit)
@@ -1396,6 +1487,76 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IDisposable
                 !ReferenceEquals(World._characterContacts[collidable.BodyHandle].Controller, IgnoredCharacter)) &&
             (!HasIgnoredBody || collidable.Mobility != CollidableMobility.Dynamic ||
                 collidable.BodyHandle.Value != IgnoredBodyHandle);
+
+        public readonly bool AllowTest(CollidableReference collidable, int childIndex) => AllowTest(collidable);
+
+        public void OnRayHit(in RayData ray, ref float maximumT, float t, Vector3 normal,
+            CollidableReference collidable, int childIndex)
+        {
+            if (Found && t >= Distance)
+                return;
+
+            Found = true;
+            Distance = maximumT = t;
+            Normal = normal;
+            Collidable = collidable;
+        }
+    }
+
+    [InlineArray(Length)]
+    private struct InlineInt16
+    {
+        public const int Length = 16;
+        private int _element0;
+    }
+
+    private struct FilteredClosestRayHit : IRayHitHandler
+    {
+        public PhysicsWorld World;
+        public CollisionLayer Mask;
+        public CharacterController? IgnoredCharacter;
+        public InlineInt16 InlineHandles;
+        public int[]? OverflowHandles;
+        public int IgnoredHandleCount;
+        public bool Found;
+        public float Distance;
+        public Vector3 Normal;
+        public CollidableReference Collidable;
+
+        public readonly bool AllowTest(CollidableReference collidable)
+        {
+            if ((World.GetFilter(collidable).Layer & Mask) == 0)
+                return false;
+
+            if (collidable.Mobility == CollidableMobility.Kinematic)
+            {
+                if (IgnoredCharacter is not null && World._characterContacts is not null &&
+                    ReferenceEquals(World._characterContacts[collidable.BodyHandle].Controller, IgnoredCharacter))
+                {
+                    return false;
+                }
+
+                var handleValue = collidable.BodyHandle.Value;
+                if (OverflowHandles is not null)
+                {
+                    for (var i = 0; i < IgnoredHandleCount; i++)
+                    {
+                        if (OverflowHandles[i] == handleValue)
+                            return false;
+                    }
+                }
+                else
+                {
+                    for (var i = 0; i < IgnoredHandleCount; i++)
+                    {
+                        if (InlineHandles[i] == handleValue)
+                            return false;
+                    }
+                }
+            }
+
+            return true;
+        }
 
         public readonly bool AllowTest(CollidableReference collidable, int childIndex) => AllowTest(collidable);
 

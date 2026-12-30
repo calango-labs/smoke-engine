@@ -246,4 +246,66 @@ public static class MotionWarper
         var wrapped = MathF.Atan2(MathF.Sin(radians), MathF.Cos(radians));
         return float.IsFinite(wrapped) ? wrapped : 0f;
     }
+
+    /// <summary>
+    /// Computes a world-space <see cref="MotionWarpTarget"/> relative to an anchor pose (for example,
+    /// positioning a secondary participant relative to a leader or moving object without coupling to physics).
+    /// </summary>
+    public static MotionWarpTarget ComputeRelativeAnchorTarget(
+        Vector3 anchorPosition,
+        float anchorYawRadians,
+        Vector3 localOffset,
+        float localYawOffsetRadians = 0f,
+        bool warpPosition = true,
+        bool warpRotation = true)
+    {
+        ArgumentOutOfRangeException.ThrowIfNotFinite(anchorPosition);
+        ArgumentOutOfRangeException.ThrowIfNotFinite(anchorYawRadians);
+        ArgumentOutOfRangeException.ThrowIfNotFinite(localOffset);
+        ArgumentOutOfRangeException.ThrowIfNotFinite(localYawOffsetRadians);
+
+        var rot = Quaternion.CreateFromAxisAngle(Vector3.UnitY, anchorYawRadians);
+        var worldPos = anchorPosition + Vector3.Transform(localOffset, rot);
+        var worldYaw = WrapAngle(anchorYawRadians + localYawOffsetRadians);
+        return new MotionWarpTarget(worldPos, worldYaw, warpPosition, warpRotation);
+    }
+
+    /// <summary>
+    /// Checks whether a participant's current pose lies within caller-authorized distance and yaw limits
+    /// of <paramref name="target"/> before beginning a synchronized warp.
+    /// </summary>
+    public static bool IsWithinAlignmentLimits(
+        Vector3 currentPosition,
+        float currentYawRadians,
+        in MotionWarpTarget target,
+        float maxDistanceMeters,
+        float maxYawRadians)
+    {
+        if (!float.IsFinite(maxDistanceMeters) || maxDistanceMeters < 0f ||
+            !float.IsFinite(maxYawRadians) || maxYawRadians < 0f)
+            return false;
+
+        if (target.WarpPosition)
+        {
+            if (!IsFinite(currentPosition) || !IsFinite(target.WorldPosition))
+                return false;
+
+            var distSq = Vector3.DistanceSquared(currentPosition, target.WorldPosition);
+            if (!float.IsFinite(distSq) || distSq > maxDistanceMeters * maxDistanceMeters)
+                return false;
+        }
+
+        if (target.WarpRotation)
+        {
+            if (!float.IsFinite(currentYawRadians) || !float.IsFinite(target.WorldYawRadians))
+                return false;
+
+            if (MathF.Abs(WrapAngle(target.WorldYawRadians - currentYawRadians)) > maxYawRadians)
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool IsFinite(Vector3 v) => float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
 }

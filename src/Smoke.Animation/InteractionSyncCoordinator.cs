@@ -43,6 +43,13 @@ public readonly record struct SyncContactEvent(
     float CanonicalContactPhase,
     int ActiveParticipantCount);
 
+/// <summary>Temporal marker event emitted once when the authoritative clock crosses a caller-supplied canonical phase.</summary>
+public readonly record struct SyncMarkerEvent(
+    long CycleIndex,
+    int MarkerIndex,
+    float CanonicalPhase,
+    int ActiveParticipantCount);
+
 /// <summary>
 /// Allocation-free multi-participant interaction synchronizer built on <see cref="SyncGroupClock"/>.
 /// Maps participants with different clip durations onto a single authoritative canonical phase clock
@@ -159,6 +166,66 @@ public sealed class InteractionSyncCoordinator
     {
         if (State is InteractionSyncState.Running or InteractionSyncState.Paused)
             State = InteractionSyncState.Cancelled;
+    }
+
+    /// <summary>Clears all participants and resets coordinator state to <see cref="InteractionSyncState.Idle"/> for reuse.</summary>
+    public void Clear()
+    {
+        _participants.Clear();
+        _clock.Reset(0f);
+        _cycleIndex = 0;
+        _contactFiredThisCycle = false;
+        _startedAtExactZero = false;
+        TotalContactsEmitted = 0;
+        State = InteractionSyncState.Idle;
+    }
+
+    /// <summary>
+    /// Advances a synchronized interaction by <paramref name="deltaSeconds"/> and writes every
+    /// caller-supplied canonical phase marker in <paramref name="canonicalMarkers"/> crossed during this step
+    /// into <paramref name="outMarkers"/> (in input order per cycle, dropping excess events when the buffer fills).
+    /// </summary>
+    public int StepWithMarkers(
+        float deltaSeconds,
+        ReadOnlySpan<float> canonicalMarkers,
+        Span<SyncMarkerEvent> outMarkers)
+    {
+        ArgumentOutOfRangeException.ThrowIfNotFiniteNonNegative(deltaSeconds);
+        if (State != InteractionSyncState.Running || deltaSeconds == 0f || _participants.Count == 0)
+            return 0;
+
+        var start = _clock.Phase;
+        var includeZero = _startedAtExactZero;
+        var cycle = _cycleIndex;
+        Step(deltaSeconds, Span<SyncContactEvent>.Empty);
+
+        var written = 0;
+        while (written < outMarkers.Length)
+        {
+            var end = cycle < _cycleIndex || State == InteractionSyncState.Completed ? 1f : _clock.Phase;
+            if (end == 0f && cycle == _cycleIndex && _startedAtExactZero)
+                break;
+
+            var before = written;
+            for (var i = 0; i < canonicalMarkers.Length && written < outMarkers.Length; i++)
+            {
+                var marker = canonicalMarkers[i];
+                if (!float.IsFinite(marker) || marker < 0f || marker > 1f)
+                    continue;
+
+                if (marker == 0f ? includeZero : start < marker && marker <= end)
+                    outMarkers[written++] = new SyncMarkerEvent(cycle, i, marker, _participants.Count);
+            }
+
+            // An empty complete cycle means no later cycle can produce events.
+            if (cycle == _cycleIndex || (includeZero && start == 0f && written == before))
+                break;
+            cycle++;
+            start = 0f;
+            includeZero = true;
+        }
+
+        return written;
     }
 
     /// <summary>
