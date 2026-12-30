@@ -276,7 +276,11 @@ public sealed class ActivityOpportunityRegistry
         return true;
     }
 
-    /// <summary>Sets an explicit expiration timestamp for a temporary contextual opportunity window.</summary>
+    /// <summary>
+    /// Sets an explicit expiration timestamp for a temporary contextual opportunity window.
+    /// Because the registry owns no implicit clock, callers using timed windows must call
+    /// <see cref="PruneExpired"/> with the current <see cref="SimulationTime"/> before querying or acquiring.
+    /// </summary>
     public bool TrySetExpiration(ActivityOpportunityId opportunityId, SimulationTime expiresAt)
     {
         if (!TryGetOpportunityIndex(opportunityId, out var index))

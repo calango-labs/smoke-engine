@@ -181,9 +181,9 @@ public sealed class InteractionSyncCoordinator
     }
 
     /// <summary>
-    /// Advances a non-looping synchronized interaction by <paramref name="deltaSeconds"/> and writes every
+    /// Advances a synchronized interaction by <paramref name="deltaSeconds"/> and writes every
     /// caller-supplied canonical phase marker in <paramref name="canonicalMarkers"/> crossed during this step
-    /// into <paramref name="outMarkers"/> (each emitted at most once, even when a step crosses multiple markers).
+    /// into <paramref name="outMarkers"/> (in input order per cycle, dropping excess events when the buffer fills).
     /// </summary>
     public int StepWithMarkers(
         float deltaSeconds,
@@ -194,29 +194,35 @@ public sealed class InteractionSyncCoordinator
         if (State != InteractionSyncState.Running || deltaSeconds == 0f || _participants.Count == 0)
             return 0;
 
-        var prevPhase = _clock.Phase;
+        var start = _clock.Phase;
         var includeZero = _startedAtExactZero;
-        var masterDuration = ResolveMasterDuration();
-        var nextUnclamped = prevPhase + deltaSeconds / masterDuration;
-        var nextPhase = _loop ? nextUnclamped : MathF.Min(1f, nextUnclamped);
-
-        Span<SyncContactEvent> ignored = stackalloc SyncContactEvent[1];
-        Step(deltaSeconds, ignored);
+        var cycle = _cycleIndex;
+        Step(deltaSeconds, Span<SyncContactEvent>.Empty);
 
         var written = 0;
-        var activeCount = _participants.Count;
-        var cycle = _cycleIndex;
-        for (var i = 0; i < canonicalMarkers.Length && written < outMarkers.Length; i++)
+        while (written < outMarkers.Length)
         {
-            var marker = canonicalMarkers[i];
-            if (!float.IsFinite(marker) || marker < 0f || marker > 1f)
-                continue;
+            var end = cycle < _cycleIndex || State == InteractionSyncState.Completed ? 1f : _clock.Phase;
+            if (end == 0f && cycle == _cycleIndex && _startedAtExactZero)
+                break;
 
-            var crossed = marker <= ContactPhaseEpsilon
-                ? includeZero && nextPhase >= 0f
-                : prevPhase < marker - ContactPhaseEpsilon && nextPhase >= marker - ContactPhaseEpsilon;
-            if (crossed)
-                outMarkers[written++] = new SyncMarkerEvent(cycle, i, marker, activeCount);
+            var before = written;
+            for (var i = 0; i < canonicalMarkers.Length && written < outMarkers.Length; i++)
+            {
+                var marker = canonicalMarkers[i];
+                if (!float.IsFinite(marker) || marker < 0f || marker > 1f)
+                    continue;
+
+                if (marker == 0f ? includeZero : start < marker && marker <= end)
+                    outMarkers[written++] = new SyncMarkerEvent(cycle, i, marker, _participants.Count);
+            }
+
+            // An empty complete cycle means no later cycle can produce events.
+            if (cycle == _cycleIndex || (includeZero && start == 0f && written == before))
+                break;
+            cycle++;
+            start = 0f;
+            includeZero = true;
         }
 
         return written;

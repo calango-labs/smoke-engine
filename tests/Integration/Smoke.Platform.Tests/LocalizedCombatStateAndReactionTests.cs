@@ -16,6 +16,81 @@ public sealed class LocalizedCombatStateAndReactionTests
     private const int RegionB = 2;
 
     [Fact]
+    public void LoopingMarkersFollowClockAcrossWholeAndPartialCycles()
+    {
+        var sync = new InteractionSyncCoordinator(loop: true);
+        sync.AddParticipant(new SyncParticipantConfig(1, 1f, 0.5f));
+        sync.Start();
+        ReadOnlySpan<float> markers = [0f, 0.5f, 1f];
+        Span<SyncMarkerEvent> events = stackalloc SyncMarkerEvent[8];
+        Assert.Equal(6, sync.StepWithMarkers(2f, markers, events));
+        for (var i = 0; i < 6; i++)
+        {
+            Assert.Equal(i / 3, events[i].CycleIndex);
+            Assert.Equal(i % 3, events[i].MarkerIndex);
+        }
+        Assert.Equal(1, sync.StepWithMarkers(0.25f, markers, events));
+        Assert.Equal(2, events[0].CycleIndex);
+        Assert.Equal(3, sync.StepWithMarkers(1f, markers, events));
+        Assert.Equal(3, events[2].CycleIndex);
+        Assert.Equal(0, events[2].MarkerIndex);
+    }
+
+    [Fact]
+    public void PostureRecoversOnlyForTimeBeyondDelay()
+    {
+        var singleStep = new PostureMeter(100f, 500_000, 40f);
+        singleStep.ApplyImpact(50f, -Vector3.UnitZ, Vector3.UnitZ, new SimulationTime(0));
+        singleStep.StepRecovery(750_000, new SimulationTime(750_000));
+        Assert.Equal(40f, singleStep.CurrentBuildup, precision: 4);
+
+        // Subdivision independence: 3 steps of 0.25s produce identical remaining buildup.
+        var multiStep = new PostureMeter(100f, 500_000, 40f);
+        multiStep.ApplyImpact(50f, -Vector3.UnitZ, Vector3.UnitZ, new SimulationTime(0));
+        multiStep.StepRecovery(250_000, new SimulationTime(250_000));
+        multiStep.StepRecovery(250_000, new SimulationTime(500_000));
+        multiStep.StepRecovery(250_000, new SimulationTime(750_000));
+        Assert.Equal(singleStep.CurrentBuildup, multiStep.CurrentBuildup, precision: 4);
+
+        // Regressive timestamp does not recover.
+        var regressive = new PostureMeter(100f, 500_000, 40f);
+        regressive.ApplyImpact(50f, -Vector3.UnitZ, Vector3.UnitZ, new SimulationTime(1_000_000));
+        regressive.StepRecovery(500_000, new SimulationTime(500_000));
+        Assert.Equal(50f, regressive.CurrentBuildup);
+    }
+
+    [Fact]
+    public void MotionWarperAlignmentLimitsRejectNonFiniteInputs()
+    {
+        var validTarget = new MotionWarpTarget(Vector3.Zero, 0f);
+        Assert.False(MotionWarper.IsWithinAlignmentLimits(new Vector3(float.NaN, 0f, 0f), 0f, in validTarget, 5f, 1f));
+        Assert.False(MotionWarper.IsWithinAlignmentLimits(Vector3.Zero, float.NaN, in validTarget, 5f, 1f));
+        Assert.False(MotionWarper.IsWithinAlignmentLimits(Vector3.Zero, float.PositiveInfinity, in validTarget, 5f, 1f));
+
+        var nanTarget = new MotionWarpTarget(new Vector3(float.NaN, 0f, 0f), float.NaN);
+        Assert.False(MotionWarper.IsWithinAlignmentLimits(Vector3.Zero, 0f, in nanTarget, 5f, 1f));
+    }
+
+    [Fact]
+    public void SyncCoordinatorStepWithMarkersHandlesEmptyBufferAndHugeDeltaWithNoValidMarkers()
+    {
+        var sync = new InteractionSyncCoordinator(loop: true);
+        sync.AddParticipant(new SyncParticipantConfig(1, 1f, 0.5f));
+        sync.Start();
+
+        // Huge delta with only invalid/out-of-range markers terminates immediately in O(1).
+        ReadOnlySpan<float> invalidMarkers = [float.NaN, -0.5f, 1.5f];
+        Span<SyncMarkerEvent> events = stackalloc SyncMarkerEvent[4];
+        Assert.Equal(0, sync.StepWithMarkers(1_000_000f, invalidMarkers, events));
+        Assert.Equal(1_000_000, sync.CycleIndex);
+
+        // Empty output buffer still advances the clock cleanly.
+        ReadOnlySpan<float> validMarkers = [0.5f];
+        Assert.Equal(0, sync.StepWithMarkers(0.6f, validMarkers, Span<SyncMarkerEvent>.Empty));
+        Assert.InRange(sync.Phase, 0.59f, 0.61f);
+    }
+
+    [Fact]
     public void RegionIntegritySetTracksThresholdsDepletionRecoveryAndIndependence()
     {
         var set = new RegionIntegritySet(
@@ -165,7 +240,11 @@ public sealed class LocalizedCombatStateAndReactionTests
         // Zero allocations after warmup.
         reaction.Trigger(new LocalizedPoseReactionSpec(2, Vector3.UnitX, 0.4f, 0.05f, 0.2f));
         reaction.Step(0.05f);
-        reaction.Apply(skeleton, pose, model, preserveRootJoints: true);
+        for (var i = 0; i < 1000; i++)
+        {
+            SkeletonPose.CopyRestPose(skeleton, pose);
+            reaction.Apply(skeleton, pose, model, preserveRootJoints: true);
+        }
 
         var before = GC.GetAllocatedBytesForCurrentThread();
         for (var i = 0; i < 1000; i++)

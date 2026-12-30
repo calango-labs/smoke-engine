@@ -1,5 +1,7 @@
 using Smoke.Physics;
+using System.Buffers;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace Smoke.Combat;
 
@@ -40,7 +42,10 @@ public static class Hitscan
     /// <summary>
     /// Traces from <paramref name="muzzle"/> against world occluders, optional skeletal hitbox sets, and an optional
     /// fallback physics mask (for targets without skeletal hitboxes). World geometry in <paramref name="worldOccluderMask"/>
-    /// blocks shots in front of targets without allowing a character's movement capsule to shadow its skeletal hitboxes.
+    /// blocks shots in front of targets. Keep movement proxies out of that mask. When using character
+    /// fallback, assign each <see cref="SkeletalHitboxSet.MovementProxy"/> so its capsule is skipped during
+    /// candidate selection when <paramref name="world"/> implements <see cref="IFilteredRaycastSource"/> (such as
+    /// <see cref="PhysicsWorld"/>).
     /// </summary>
     public static LocalizedHitscanResult TraceLocalized(
         IRaycastSource world,
@@ -73,6 +78,23 @@ public static class Hitscan
         var hitSkeletal = !targets.IsEmpty &&
             SkeletalHitQuery.TryRaycast(targets, muzzle, unitDir, effectiveRange, out skeletalHit,
                 excludedTargetId, hitboxLayerMask, requiredRegionId);
+        if (hitSkeletal)
+            skeletalHit = skeletalHit with { Fraction = Math.Clamp(skeletalHit.Distance / range, 0f, 1f) };
+
+        var fallbackRange = hitSkeletal ? skeletalHit.Distance : effectiveRange;
+        if (fallbackRange > 0f && fallbackPhysicsMask != CollisionLayer.None &&
+            TryFallbackRaycast(world, muzzle, unitDir, fallbackRange, fallbackPhysicsMask, shooter, targets, out var fallbackContact) &&
+            (!hitSkeletal || fallbackContact.Distance < skeletalHit.Distance))
+        {
+            return new LocalizedHitscanResult(
+                unitDir,
+                fallbackContact.Position,
+                fallbackContact.Normal,
+                fallbackContact.Distance,
+                LocalizedHitKind.WorldPhysics,
+                fallbackContact,
+                default);
+        }
 
         if (hitSkeletal)
         {
@@ -84,19 +106,6 @@ public static class Hitscan
                 LocalizedHitKind.SkeletalVolume,
                 default,
                 skeletalHit);
-        }
-
-        if (fallbackPhysicsMask != CollisionLayer.None &&
-            world.Raycast(muzzle, unitDir, effectiveRange, fallbackPhysicsMask, shooter, out var fallbackContact))
-        {
-            return new LocalizedHitscanResult(
-                unitDir,
-                fallbackContact.Position,
-                fallbackContact.Normal,
-                fallbackContact.Distance,
-                LocalizedHitKind.WorldPhysics,
-                fallbackContact,
-                default);
         }
 
         if (hitWorld)
@@ -119,5 +128,90 @@ public static class Hitscan
             LocalizedHitKind.None,
             default,
             default);
+    }
+
+    private static bool TryFallbackRaycast(
+        IRaycastSource world,
+        Vector3 muzzle,
+        Vector3 unitDir,
+        float fallbackRange,
+        CollisionLayer fallbackPhysicsMask,
+        CharacterController? shooter,
+        ReadOnlySpan<SkeletalHitboxSet> targets,
+        out PhysicsRayHit contact)
+    {
+        if (world is IFilteredRaycastSource filteredWorld && !targets.IsEmpty)
+        {
+            InlineCharacter16 inlineProxies = default;
+            CharacterController?[]? rentedProxies = null;
+            var count = 0;
+
+            try
+            {
+                for (var i = 0; i < targets.Length; i++)
+                {
+                    var proxy = targets[i]?.MovementProxy;
+                    if (proxy is null)
+                        continue;
+
+                    if (rentedProxies is null)
+                    {
+                        if (count < InlineCharacter16.Length)
+                        {
+                            inlineProxies[count++] = proxy;
+                            continue;
+                        }
+
+                        rentedProxies = ArrayPool<CharacterController?>.Shared.Rent(Math.Max(32, targets.Length));
+                        for (var j = 0; j < count; j++)
+                            rentedProxies[j] = inlineProxies[j];
+                    }
+                    else if (count == rentedProxies.Length)
+                    {
+                        var grown = ArrayPool<CharacterController?>.Shared.Rent(rentedProxies.Length * 2);
+                        Array.Copy(rentedProxies, grown, count);
+                        ArrayPool<CharacterController?>.Shared.Return(rentedProxies, clearArray: true);
+                        rentedProxies = grown;
+                    }
+
+                    rentedProxies[count++] = proxy;
+                }
+
+                ReadOnlySpan<CharacterController?> ignoredSpan = rentedProxies is not null
+                    ? rentedProxies.AsSpan(0, count)
+                    : ((ReadOnlySpan<CharacterController?>)inlineProxies)[..count];
+
+                if (!filteredWorld.Raycast(muzzle, unitDir, fallbackRange, fallbackPhysicsMask, shooter, ignoredSpan, out contact))
+                    return false;
+
+                return !IsMovementProxy(contact.Character, targets);
+            }
+            finally
+            {
+                if (rentedProxies is not null)
+                    ArrayPool<CharacterController?>.Shared.Return(rentedProxies, clearArray: true);
+            }
+        }
+
+        if (!world.Raycast(muzzle, unitDir, fallbackRange, fallbackPhysicsMask, shooter, out contact))
+            return false;
+
+        return !IsMovementProxy(contact.Character, targets);
+    }
+
+    [InlineArray(Length)]
+    private struct InlineCharacter16
+    {
+        public const int Length = 16;
+        private CharacterController? _element0;
+    }
+
+    private static bool IsMovementProxy(CharacterController? character, ReadOnlySpan<SkeletalHitboxSet> targets)
+    {
+        if (character is null) return false;
+        foreach (var target in targets)
+            if (ReferenceEquals(target?.MovementProxy, character))
+                return true;
+        return false;
     }
 }

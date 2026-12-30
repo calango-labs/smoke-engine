@@ -26,6 +26,27 @@ public interface ICollisionQueries : IRaycastSource
         SweepSphere(center, radius, displacement, layerMask, null, out fraction);
 }
 
+/// <summary>Optional raycast capability that excludes multiple character proxies during closest-hit selection.</summary>
+public interface IFilteredRaycastSource : IRaycastSource
+{
+    bool Raycast(Vector3 origin, Vector3 direction, float maxDistance, CollisionLayer layerMask,
+        CharacterController? ignoredCharacter, ReadOnlySpan<CharacterController?> ignoredCharacters,
+        out PhysicsRayHit hit);
+}
+
+/// <summary>Optional continuous sphere sweep capability reporting full surface contact details.</summary>
+public interface ISphereSweepSource
+{
+    /// <summary>
+    /// Sweeps a sphere of <paramref name="radius"/> from <paramref name="center"/> along <paramref name="displacement"/>,
+    /// reporting the closest blocking collider. <see cref="PhysicsRayHit.Distance"/> is the sphere center's travel distance
+    /// in metres (0 on initial overlap), <see cref="PhysicsRayHit.Position"/> is the surface contact point, and
+    /// <see cref="PhysicsRayHit.Normal"/> is the outward obstacle normal (or <c>-unitDirection</c> on initial overlap).
+    /// </summary>
+    bool SweepSphere(Vector3 center, float radius, Vector3 displacement, CollisionLayer layerMask,
+        CharacterController? ignoredCharacter, out PhysicsRayHit hit);
+}
+
 /// <summary>Additional observations for traversal and contacts with moving supports.</summary>
 public interface IPhysicsReadView : ICollisionQueries
 {

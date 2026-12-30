@@ -468,10 +468,11 @@ public struct PostureMeter
         if (_buildup <= 0f || !_hasImpact)
             return;
 
-        if (now.Microseconds - _lastImpactTimeMicroseconds < _recoveryDelayMicroseconds)
+        var sinceImpact = now.Microseconds - _lastImpactTimeMicroseconds;
+        if (sinceImpact <= _recoveryDelayMicroseconds)
             return;
 
-        float dt = deltaMicroseconds * 1e-6f;
+        float dt = Math.Min(deltaMicroseconds, sinceImpact - _recoveryDelayMicroseconds) * 1e-6f;
         _buildup = MathF.Max(0f, _buildup - _recoveryPerSecond * dt);
     }
 

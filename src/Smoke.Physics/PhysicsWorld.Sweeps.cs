@@ -44,6 +44,83 @@ public sealed partial class PhysicsWorld
     }
 
     /// <summary>
+    /// Sweeps a sphere of <paramref name="radius"/> from <paramref name="center"/> along <paramref name="displacement"/>
+    /// against colliders matching <paramref name="layerMask"/>, omitting <paramref name="ignoredCharacter"/>.
+    /// Reports sphere-center travel distance in <see cref="PhysicsRayHit.Distance"/>, surface contact position in
+    /// <see cref="PhysicsRayHit.Position"/>, and outward surface normal in <see cref="PhysicsRayHit.Normal"/>.
+    /// </summary>
+    public bool SweepSphere(
+        Vector3 center,
+        float radius,
+        Vector3 displacement,
+        CollisionLayer layerMask,
+        CharacterController? ignoredCharacter,
+        out PhysicsRayHit hit)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!float.IsFinite(radius) || radius <= 0f)
+            throw new ArgumentOutOfRangeException(nameof(radius));
+        ValidateFinite(center, nameof(center));
+        ValidateFinite(displacement, nameof(displacement));
+
+        var dispLenSq = displacement.LengthSquared();
+        var isZeroDisplacement = dispLenSq <= 1e-12f;
+        var handler = new ClosestSweepHit
+        {
+            World = this,
+            LayerMask = layerMask,
+            IgnoreTriggers = (layerMask & CollisionLayer.Trigger) == 0,
+            Character = ignoredCharacter?.GetActiveContactProxy(this),
+            IncludeOtherCharacters = (layerMask & CollisionLayer.Character) != 0
+        };
+
+        var velocity = isZeroDisplacement ? new Vector3(0f, 1e-5f, 0f) : displacement;
+        _simulation.Sweep(new Sphere(radius), new RigidPose(center), new BodyVelocity(velocity), 1, _pool, ref handler,
+            SweepMinimumProgression, SweepConvergenceThreshold, SweepMaximumIterations);
+
+        if (!handler.Found || (isZeroDisplacement && !handler.StartsOverlapping))
+        {
+            hit = default;
+            return false;
+        }
+
+        var dispLen = isZeroDisplacement ? 0f : MathF.Sqrt(dispLenSq);
+        var unitDir = isZeroDisplacement ? Vector3.Zero : displacement / dispLen;
+
+        float distance;
+        Vector3 position;
+        Vector3 normal;
+        if (handler.StartsOverlapping)
+        {
+            distance = 0f;
+            position = center;
+            normal = isZeroDisplacement ? Vector3.UnitY : -unitDir;
+        }
+        else
+        {
+            distance = Math.Clamp(handler.T, 0f, 1f) * dispLen;
+            position = handler.Location;
+            normal = handler.Normal;
+            var normalLen = normal.Length();
+            normal = normalLen > 1e-6f && float.IsFinite(normalLen) ? normal / normalLen : -unitDir;
+            if (Vector3.Dot(normal, displacement) > 0f)
+                normal = -normal;
+        }
+
+        var isCharacter = handler.Collidable.Mobility == CollidableMobility.Kinematic;
+        PhysicsBodyId? body = handler.Collidable.Mobility == CollidableMobility.Dynamic
+            ? _bodyIds[handler.Collidable.BodyHandle]
+            : null;
+        hit = new PhysicsRayHit(distance, position, normal, body)
+        {
+            Layer = GetFilter(handler.Collidable).Layer,
+            IsCharacter = isCharacter,
+            Character = isCharacter && _characterContacts is not null ? _characterContacts[handler.Collidable.BodyHandle].Controller : null
+        };
+        return true;
+    }
+
+    /// <summary>
     /// Sweeps an upright character capsule along a displacement and reports the closest blocking collider. Colliders
     /// whose filter does not collide with <see cref="CollisionFilter.DefaultCharacter"/>, such as ragdoll bones, are
     /// skipped. Deformable sheets take contacts from the character proxy without blocking movement.

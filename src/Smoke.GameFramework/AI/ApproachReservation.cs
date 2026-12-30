@@ -49,10 +49,12 @@ public static class ApproachReservation
     {
         selectedPosition = default;
         if (!IsFinite(query.TargetPosition) || !IsFinite(agentPosition) ||
+            !IsFinite(query.PreferredDirection) ||
             !float.IsFinite(query.MinDistanceMeters) || query.MinDistanceMeters < 0f ||
             !float.IsFinite(query.MaxDistanceMeters) || query.MaxDistanceMeters < query.MinDistanceMeters ||
             !float.IsFinite(query.AgentClearanceMeters) || query.AgentClearanceMeters < 0f ||
-            !float.IsFinite(query.HalfSectorRadians) || query.HalfSectorRadians < 0f)
+            !float.IsFinite(query.HalfSectorRadians) || query.HalfSectorRadians < 0f ||
+            !float.IsFinite(query.ContinuityBonus))
         {
             return false;
         }
@@ -110,6 +112,19 @@ public static class ApproachReservation
                 {
                     if (!validator(candidate, out projected, out score) || !IsFinite(projected) || !float.IsFinite(score))
                         continue;
+
+                    // Re-enforce planar ring distance bounds after consumer projection.
+                    var dx = projected.X - query.TargetPosition.X;
+                    var dz = projected.Z - query.TargetPosition.Z;
+                    var planarDistSq = dx * dx + dz * dz;
+                    var minBound = MathF.Max(0f, query.MinDistanceMeters - 1e-3f);
+                    var maxBound = query.MaxDistanceMeters + 1e-3f;
+                    if (!float.IsFinite(planarDistSq) ||
+                        planarDistSq < minBound * minBound ||
+                        planarDistSq > maxBound * maxBound)
+                    {
+                        continue;
+                    }
                 }
                 else
                 {

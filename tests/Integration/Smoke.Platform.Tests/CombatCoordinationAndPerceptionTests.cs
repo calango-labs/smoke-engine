@@ -18,6 +18,7 @@ public sealed class CombatCoordinationAndPerceptionTests
         Assert.True(pool.RegisterTarget(targetId: 20, capacity: 0)); // Explicit capacity zero.
 
         var t0 = new SimulationTime(1_000_000);
+        Assert.False(pool.TryAcquire(10, 1, t0, long.MaxValue, out _));
         // Capacity 0 rejects all acquisitions.
         Assert.False(pool.TryAcquire(20, agentId: 1, t0, 1_000_000, out _));
 
@@ -51,13 +52,16 @@ public sealed class CombatCoordinationAndPerceptionTests
         Assert.Equal(0, pool.GetActiveCount(10, t1));
 
         // Zero allocations after warmup.
+        var ok = true;
         var before = GC.GetAllocatedBytesForCurrentThread();
         for (var i = 0; i < 1000; i++)
         {
-            Assert.True(pool.TryAcquire(10, agentId: 99, t1, 500_000, out var h));
-            Assert.True(pool.TryRelease(h));
+            ok &= pool.TryAcquire(10, agentId: 99, t1, 500_000, out var h);
+            ok &= pool.TryRelease(h);
         }
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.True(ok);
+        Assert.Equal(0L, allocated);
     }
 
     [Fact]
@@ -170,5 +174,43 @@ public sealed class CombatCoordinationAndPerceptionTests
         var tAfterExpiry = new SimulationTime(5_000_000);
         Assert.False(ObservationMemory.TryShareObservation(agentA, agentB, 99, 1, tAfterExpiry, 0.7f, out _));
         Assert.False(agentB.TryGet(99, 1, tAfterExpiry, out _));
+
+        // 3-agent circular propagation A -> B -> C -> A is blocked cleanly, and near-1.0 float rounding no-op is rejected.
+        var agentC = new ObservationMemory(capacity: 4);
+        Assert.True(ObservationMemory.TryShareObservation(agentB, agentC, 99, 1, tShare, 0.7f, out var sharedC));
+        Assert.Equal(0.49f, sharedC.Strength, precision: 4);
+        Assert.False(ObservationMemory.TryShareObservation(agentC, agentA, 99, 1, tShare, 0.7f, out _));
+
+        var tiny = new ObservationMemoryEntry(SourceId: 100, Category: 1, LastObservedPosition: Vector3.Zero,
+            ObservedAt: tObserved, ExpiresAt: tExpires, Strength: float.Epsilon);
+        Assert.False(agentB.TryReceiveShared(in tiny, tShare, MathF.BitDecrement(1f), out _));
+    }
+
+    [Fact]
+    public void ApproachReservationReEnforcesDistanceBoundsAfterProjectionAndRejectsNonFiniteQuery()
+    {
+        var query = new ApproachRingQuery(
+            TargetPosition: Vector3.Zero,
+            MinDistanceMeters: 2f,
+            MaxDistanceMeters: 4f,
+            AgentClearanceMeters: 1f);
+
+        // Projection that pushes every candidate outside MaxDistanceMeters must be rejected.
+        static bool PushTooFar(Vector3 candidate, out Vector3 projected, out float score)
+        {
+            projected = candidate * 3f;
+            score = 1f;
+            return true;
+        }
+        Assert.False(ApproachReservation.TrySelectPosition(in query, new Vector3(0f, 0f, 5f),
+            ReadOnlySpan<Vector3>.Empty, out _, PushTooFar));
+
+        // Non-finite PreferredDirection or ContinuityBonus returns false cleanly.
+        var nanPref = query with { PreferredDirection = new Vector3(float.NaN, 0f, 0f) };
+        Assert.False(ApproachReservation.TrySelectPosition(in nanPref, new Vector3(0f, 0f, 5f),
+            ReadOnlySpan<Vector3>.Empty, out _));
+        var nanBonus = query with { ContinuityBonus = float.NaN };
+        Assert.False(ApproachReservation.TrySelectPosition(in nanBonus, new Vector3(0f, 0f, 5f),
+            ReadOnlySpan<Vector3>.Empty, out _));
     }
 }

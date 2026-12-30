@@ -218,7 +218,7 @@ public sealed class ObservationMemory
             return false;
 
         var attenuated = sharedObservation with { Strength = sharedObservation.Strength * confidenceMultiplier };
-        if (attenuated.Strength <= 0f)
+        if (attenuated.Strength <= 0f || !(attenuated.Strength < sharedObservation.Strength))
             return false;
 
         // If we already hold an observation at the exact same timestamp with >= attenuated strength,

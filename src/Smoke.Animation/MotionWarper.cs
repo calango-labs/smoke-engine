@@ -285,10 +285,27 @@ public static class MotionWarper
             !float.IsFinite(maxYawRadians) || maxYawRadians < 0f)
             return false;
 
-        if (target.WarpPosition && Vector3.DistanceSquared(currentPosition, target.WorldPosition) > maxDistanceMeters * maxDistanceMeters)
-            return false;
-        if (target.WarpRotation && MathF.Abs(WrapAngle(target.WorldYawRadians - currentYawRadians)) > maxYawRadians)
-            return false;
+        if (target.WarpPosition)
+        {
+            if (!IsFinite(currentPosition) || !IsFinite(target.WorldPosition))
+                return false;
+
+            var distSq = Vector3.DistanceSquared(currentPosition, target.WorldPosition);
+            if (!float.IsFinite(distSq) || distSq > maxDistanceMeters * maxDistanceMeters)
+                return false;
+        }
+
+        if (target.WarpRotation)
+        {
+            if (!float.IsFinite(currentYawRadians) || !float.IsFinite(target.WorldYawRadians))
+                return false;
+
+            if (MathF.Abs(WrapAngle(target.WorldYawRadians - currentYawRadians)) > maxYawRadians)
+                return false;
+        }
+
         return true;
     }
+
+    private static bool IsFinite(Vector3 v) => float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
 }

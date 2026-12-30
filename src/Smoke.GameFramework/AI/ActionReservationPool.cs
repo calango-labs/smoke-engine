@@ -149,7 +149,7 @@ public sealed class ActionReservationPool
         out ActionReservationHandle handle)
     {
         handle = ActionReservationHandle.Invalid;
-        if (agentId == 0 || durationMicroseconds <= 0)
+        if (agentId == 0 || durationMicroseconds <= 0 || now.Microseconds > long.MaxValue - durationMicroseconds)
             return false;
 
         var idx = FindTargetIndex(targetId);
@@ -196,7 +196,7 @@ public sealed class ActionReservationPool
     /// <summary>Renews an active, non-expired reservation for an additional <paramref name="durationMicroseconds"/> from <paramref name="now"/>.</summary>
     public bool TryRenew(ActionReservationHandle handle, SimulationTime now, long durationMicroseconds)
     {
-        if (durationMicroseconds <= 0 || !TryResolveSlot(handle, out var tIdx, out var sIdx))
+        if (durationMicroseconds <= 0 || now.Microseconds > long.MaxValue - durationMicroseconds || !TryResolveSlot(handle, out var tIdx, out var sIdx))
             return false;
 
         ref var slot = ref _targets[tIdx].Slots[sIdx];

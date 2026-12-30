@@ -83,40 +83,46 @@ public struct ProjectileFlight(Vector3 origin, Vector3 velocity, float gravity,
         var next = MathF.Min(Elapsed + seconds, Duration);
         if (next <= Elapsed)
             return false;
-        Elapsed = next;
-        var end = Position;
+        var end = Sample(next);
         var delta = end - start;
         var distance = delta.Length();
+        var useSphereSweep = sweepRadius > 1e-5f;
 
-        if (distance > 1e-4f)
+        if (useSphereSweep)
         {
             PhysicsRayHit worldHit = default;
-            var hitWorld = world is not null && worldOccluderMask != CollisionLayer.None &&
-                world.Raycast(start, delta, distance, worldOccluderMask, thrower, out worldHit);
-            var effectiveDistance = hitWorld ? worldHit.Distance : distance;
+            var hitWorld = false;
+            if (world is not null && worldOccluderMask != CollisionLayer.None)
+            {
+                if (world is not ISphereSweepSource sweepSource)
+                    throw new NotSupportedException("Positive sweepRadius with a non-empty worldOccluderMask requires an ISphereSweepSource such as PhysicsWorld.");
 
+                hitWorld = sweepSource.SweepSphere(start, sweepRadius, delta, worldOccluderMask, thrower, out worldHit);
+            }
+
+            if (hitWorld && worldHit.Distance <= 0f)
+            {
+                Elapsed = Duration;
+                impact = new LocalizedProjectileImpact(
+                    worldHit.Position, worldHit.Normal, LocalizedHitKind.WorldPhysics, worldHit, default);
+                return true;
+            }
+
+            var effectiveDistance = hitWorld ? worldHit.Distance : distance;
             if (!targets.IsEmpty)
             {
-                if (sweepRadius > 1e-5f)
+                var cappedEnd = distance > 1e-6f ? start + (delta / distance) * effectiveDistance : start;
+                Span<SkeletalHitResult> closest = stackalloc SkeletalHitResult[1];
+                if (SkeletalHitQuery.SweepSphere(targets, start, cappedEnd, sweepRadius, closest, out _,
+                    deduplicateByTarget: true, excludedTargetId, hitboxLayerMask) > 0 &&
+                    (!hitWorld || closest[0].Distance <= worldHit.Distance))
                 {
-                    var dir = delta / distance;
-                    var cappedEnd = start + dir * effectiveDistance;
-                    Span<SkeletalHitResult> closest = stackalloc SkeletalHitResult[1];
-                    if (SkeletalHitQuery.SweepSphere(targets, start, cappedEnd, sweepRadius, closest, out _,
-                        deduplicateByTarget: true, excludedTargetId, hitboxLayerMask) > 0)
-                    {
-                        Elapsed = Duration;
-                        impact = new LocalizedProjectileImpact(
-                            closest[0].Position, closest[0].Normal, LocalizedHitKind.SkeletalVolume, default, closest[0]);
-                        return true;
-                    }
-                }
-                else if (SkeletalHitQuery.TryRaycast(targets, start, delta, effectiveDistance, out var skeletalHit,
-                    excludedTargetId, hitboxLayerMask))
-                {
+                    var hit = closest[0];
+                    if (distance > 1e-6f)
+                        hit = hit with { Fraction = Math.Clamp(hit.Distance / distance, 0f, 1f) };
                     Elapsed = Duration;
                     impact = new LocalizedProjectileImpact(
-                        skeletalHit.Position, skeletalHit.Normal, LocalizedHitKind.SkeletalVolume, default, skeletalHit);
+                        hit.Position, hit.Normal, LocalizedHitKind.SkeletalVolume, default, hit);
                     return true;
                 }
             }
@@ -129,7 +135,34 @@ public struct ProjectileFlight(Vector3 origin, Vector3 velocity, float gravity,
                 return true;
             }
         }
+        else if (distance > 1e-6f)
+        {
+            PhysicsRayHit worldHit = default;
+            var hitWorld = world is not null && worldOccluderMask != CollisionLayer.None &&
+                world.Raycast(start, delta, distance, worldOccluderMask, thrower, out worldHit);
+            var effectiveDistance = hitWorld ? worldHit.Distance : distance;
 
+            if (!targets.IsEmpty &&
+                SkeletalHitQuery.TryRaycast(targets, start, delta, effectiveDistance, out var skeletalHit,
+                    excludedTargetId, hitboxLayerMask))
+            {
+                skeletalHit = skeletalHit with { Fraction = Math.Clamp(skeletalHit.Distance / distance, 0f, 1f) };
+                Elapsed = Duration;
+                impact = new LocalizedProjectileImpact(
+                    skeletalHit.Position, skeletalHit.Normal, LocalizedHitKind.SkeletalVolume, default, skeletalHit);
+                return true;
+            }
+
+            if (hitWorld)
+            {
+                Elapsed = Duration;
+                impact = new LocalizedProjectileImpact(
+                    worldHit.Position, worldHit.Normal, LocalizedHitKind.WorldPhysics, worldHit, default);
+                return true;
+            }
+        }
+
+        Elapsed = next;
         if (IsInFlight)
             return false;
 
