@@ -87,6 +87,160 @@ public static class MotionWarper
         return warped;
     }
 
+    /// <summary>
+    /// Computes a world-space root translation delta (meters) and planar yaw delta (radians around +Y)
+    /// across a phase advance that may wrap across the clip end (<paramref name="wrapped"/> = <c>true</c>),
+    /// enforcing per-step and optional cumulative correction budgets and returning zero delta when the
+    /// target is unavailable/lost so the caller never teleports.
+    /// The caller owns the character transform and must apply the returned delta exactly once per step.
+    /// </summary>
+    public static bool ComputeStepDeltaBounded(
+        Vector3 currentPosition,
+        float currentYawRadians,
+        float previousPhase,
+        float currentPhase,
+        bool wrapped,
+        in MotionWarpWindow window,
+        in MotionWarpTarget target,
+        bool targetAvailable,
+        ref float accumulatedTranslationMeters,
+        out Vector3 translationDelta,
+        out float yawDeltaRadians,
+        float maxStepTranslationMeters = DefaultMaxStepTranslationMeters,
+        float maxStepYawRadians = DefaultMaxStepYawRadians,
+        float maxTotalCorrectionMeters = float.PositiveInfinity)
+    {
+        ArgumentOutOfRangeException.ThrowIfNotFinite(currentPosition);
+        ArgumentOutOfRangeException.ThrowIfNotFinite(currentYawRadians);
+        ArgumentOutOfRangeException.ThrowIfNotFinite(previousPhase);
+        ArgumentOutOfRangeException.ThrowIfNotFinite(currentPhase);
+        ArgumentOutOfRangeException.ThrowIfNotFiniteNonNegative(accumulatedTranslationMeters);
+        ArgumentOutOfRangeException.ThrowIfNotFinitePositive(maxStepTranslationMeters);
+        ArgumentOutOfRangeException.ThrowIfNotFinitePositive(maxStepYawRadians);
+        if (float.IsNaN(maxTotalCorrectionMeters) || maxTotalCorrectionMeters <= 0f)
+            throw new ArgumentOutOfRangeException(nameof(maxTotalCorrectionMeters));
+
+        translationDelta = Vector3.Zero;
+        yawDeltaRadians = 0f;
+
+        if (!targetAvailable || window.EndPhase <= window.StartPhase)
+            return false;
+
+        // Unwrap phase when the step crosses the clip end boundary [previousPhase -> 1.0] + [0.0 -> currentPhase].
+        var effectiveCurrent = wrapped && currentPhase < previousPhase ? currentPhase + 1f : currentPhase;
+        if (effectiveCurrent <= previousPhase)
+            return false;
+
+        // Evaluate overlap against [window.StartPhase, window.EndPhase] (and shifted +1 if wrapped).
+        var applied = ComputeWindowContribution(
+            currentPosition,
+            currentYawRadians,
+            previousPhase,
+            effectiveCurrent,
+            window.StartPhase,
+            window.EndPhase,
+            in target,
+            ref accumulatedTranslationMeters,
+            maxStepTranslationMeters,
+            maxStepYawRadians,
+            maxTotalCorrectionMeters,
+            out var delta1,
+            out var yaw1);
+
+        if (wrapped && effectiveCurrent > 1f)
+        {
+            var remainingStepBudget = MathF.Max(0f, maxStepTranslationMeters - delta1.Length());
+            var remainingYawBudget = MathF.Max(0f, maxStepYawRadians - MathF.Abs(yaw1));
+            if ((remainingStepBudget > 1e-6f || remainingYawBudget > 1e-6f) &&
+                ComputeWindowContribution(
+                    currentPosition + delta1,
+                    WrapAngle(currentYawRadians + yaw1),
+                    previousPhase,
+                    effectiveCurrent,
+                    window.StartPhase + 1f,
+                    window.EndPhase + 1f,
+                    in target,
+                    ref accumulatedTranslationMeters,
+                    MathF.Max(1e-6f, remainingStepBudget),
+                    MathF.Max(1e-6f, remainingYawBudget),
+                    maxTotalCorrectionMeters,
+                    out var delta2,
+                    out var yaw2))
+            {
+                delta1 += delta2;
+                yaw1 = WrapAngle(yaw1 + yaw2);
+                applied = true;
+            }
+        }
+
+        translationDelta = delta1;
+        yawDeltaRadians = yaw1;
+        return applied;
+    }
+
+    private static bool ComputeWindowContribution(
+        Vector3 currentPosition,
+        float currentYawRadians,
+        float previousPhase,
+        float effectiveCurrent,
+        float windowStart,
+        float windowEnd,
+        in MotionWarpTarget target,
+        ref float accumulatedTranslationMeters,
+        float maxStepTranslationMeters,
+        float maxStepYawRadians,
+        float maxTotalCorrectionMeters,
+        out Vector3 translationDelta,
+        out float yawDeltaRadians)
+    {
+        translationDelta = Vector3.Zero;
+        yawDeltaRadians = 0f;
+
+        if (effectiveCurrent <= windowStart || previousPhase >= windowEnd)
+            return false;
+
+        var clampedPrev = Math.Clamp(previousPhase, windowStart, windowEnd);
+        var clampedCur = Math.Clamp(effectiveCurrent, windowStart, windowEnd);
+        var remaining = windowEnd - clampedPrev;
+        if (remaining <= 1e-5f)
+            return false;
+
+        var fraction = Math.Clamp((clampedCur - clampedPrev) / remaining, 0f, 1f);
+        var warped = false;
+
+        if (target.WarpPosition)
+        {
+            var remainingTotalBudget = float.IsPositiveInfinity(maxTotalCorrectionMeters)
+                ? maxStepTranslationMeters
+                : MathF.Max(0f, maxTotalCorrectionMeters - accumulatedTranslationMeters);
+
+            var cap = MathF.Min(maxStepTranslationMeters, remainingTotalBudget);
+            if (cap > 1e-6f)
+            {
+                var delta = (target.WorldPosition - currentPosition) * fraction;
+                var len = delta.Length();
+                if (len > cap)
+                {
+                    delta *= cap / len;
+                    len = cap;
+                }
+
+                translationDelta = delta;
+                accumulatedTranslationMeters += len;
+                warped = true;
+            }
+        }
+
+        if (target.WarpRotation)
+        {
+            var rawYaw = WrapAngle(target.WorldYawRadians - currentYawRadians) * fraction;
+            yawDeltaRadians = Math.Clamp(rawYaw, -maxStepYawRadians, maxStepYawRadians);
+            warped = true;
+        }
+
+        return warped;
+    }
+
     private static float WrapAngle(float radians)
     {
         var wrapped = MathF.Atan2(MathF.Sin(radians), MathF.Cos(radians));
