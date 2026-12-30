@@ -62,10 +62,12 @@ public sealed class CharacterController : IDisposable
 
     public CharacterControllerSettings Settings => _settings;
 
+    internal bool IsLiveIn(PhysicsWorld world) => !_disposed && ReferenceEquals(_world, world);
+
     internal BodyHandle? ContactProxy => _contactProxy;
 
     internal BodyHandle? GetActiveContactProxy(PhysicsWorld world) =>
-        _disposed || !ReferenceEquals(_world, world) ? null : _contactProxy;
+        IsLiveIn(world) ? _contactProxy : null;
 
     /// <summary>Current capsule height in meters. Settings retains the initial height.</summary>
     public float Height => 2 * _centerHeight;

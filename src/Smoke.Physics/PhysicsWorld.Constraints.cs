@@ -144,6 +144,78 @@ public sealed partial class PhysicsWorld
         _simulation.Solver.ApplyDescription(handle, in description);
     }
 
+    /// <summary>Adds a single-body angular servo driving <paramref name="body"/> toward <paramref name="targetOrientation"/>.</summary>
+    public PhysicsConstraintId AddOneBodyAngularServoConstraint(
+        PhysicsBodyId body,
+        Quaternion targetOrientation,
+        JointSpringSettings spring,
+        JointServoSettings servo)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var handle = RequireBody(body);
+        var description = new OneBodyAngularServo
+        {
+            TargetOrientation = ValidateUnitQuaternion(targetOrientation, nameof(targetOrientation)),
+            SpringSettings = ToBepuSpring(spring),
+            ServoSettings = ToBepuServo(servo)
+        };
+        return RegisterConstraint(_simulation.Solver.Add(handle, in description));
+    }
+
+    /// <summary>Updates target orientation and motor gains for a single-body angular servo without allocating.</summary>
+    public void UpdateOneBodyAngularServo(
+        PhysicsConstraintId constraintId,
+        Quaternion targetOrientation,
+        JointSpringSettings spring,
+        JointServoSettings servo)
+    {
+        var handle = RequireConstraint(constraintId);
+        var description = new OneBodyAngularServo
+        {
+            TargetOrientation = ValidateUnitQuaternion(targetOrientation, nameof(targetOrientation)),
+            SpringSettings = ToBepuSpring(spring),
+            ServoSettings = ToBepuServo(servo)
+        };
+        _simulation.Solver.ApplyDescription(handle, in description);
+    }
+
+    /// <summary>Adds a single-body linear servo driving <paramref name="body"/> toward <paramref name="targetPosition"/>.</summary>
+    public PhysicsConstraintId AddOneBodyLinearServoConstraint(
+        PhysicsBodyId body,
+        Vector3 targetPosition,
+        JointSpringSettings spring,
+        JointServoSettings servo)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ValidateFinite(targetPosition, nameof(targetPosition));
+        var handle = RequireBody(body);
+        var description = new OneBodyLinearServo
+        {
+            Target = targetPosition,
+            SpringSettings = ToBepuSpring(spring),
+            ServoSettings = ToBepuServo(servo)
+        };
+        return RegisterConstraint(_simulation.Solver.Add(handle, in description));
+    }
+
+    /// <summary>Updates target position and motor gains for a single-body linear servo without allocating.</summary>
+    public void UpdateOneBodyLinearServo(
+        PhysicsConstraintId constraintId,
+        Vector3 targetPosition,
+        JointSpringSettings spring,
+        JointServoSettings servo)
+    {
+        ValidateFinite(targetPosition, nameof(targetPosition));
+        var handle = RequireConstraint(constraintId);
+        var description = new OneBodyLinearServo
+        {
+            Target = targetPosition,
+            SpringSettings = ToBepuSpring(spring),
+            ServoSettings = ToBepuServo(servo)
+        };
+        _simulation.Solver.ApplyDescription(handle, in description);
+    }
+
     /// <summary>Resists relative angular motion without driving either body to a target orientation.</summary>
     internal PhysicsConstraintId AddAngularDampingConstraint(PhysicsBodyId bodyA, PhysicsBodyId bodyB,
         float damping, float maximumTorque)

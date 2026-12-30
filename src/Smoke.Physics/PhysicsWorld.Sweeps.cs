@@ -107,15 +107,13 @@ public sealed partial class PhysicsWorld
                 normal = -normal;
         }
 
-        var isCharacter = handler.Collidable.Mobility == CollidableMobility.Kinematic;
-        PhysicsBodyId? body = handler.Collidable.Mobility == CollidableMobility.Dynamic
-            ? _bodyIds[handler.Collidable.BodyHandle]
-            : null;
+        var character = GetCharacterProxy(handler.Collidable);
+        var body = GetBodyId(handler.Collidable);
         hit = new PhysicsRayHit(distance, position, normal, body)
         {
             Layer = GetFilter(handler.Collidable).Layer,
-            IsCharacter = isCharacter,
-            Character = isCharacter && _characterContacts is not null ? _characterContacts[handler.Collidable.BodyHandle].Controller : null
+            IsCharacter = character is not null,
+            Character = character
         };
         return true;
     }
@@ -157,7 +155,7 @@ public sealed partial class PhysicsWorld
                 normal = -normal;
         }
 
-        hit = new CapsuleSweepHit(handler.T, handler.Location, normal, handler.Collidable, handler.StartsOverlapping);
+        hit = new CapsuleSweepHit(handler.T, handler.Location, normal, handler.Collidable, handler.StartsOverlapping, GetCharacterProxy(handler.Collidable) is not null);
         return true;
     }
 
@@ -197,6 +195,93 @@ public sealed partial class PhysicsWorld
             new BodyVelocity(new Vector3(0f, 1e-5f, 0f)), 1, _pool, ref handler,
             SweepMinimumProgression, SweepConvergenceThreshold, SweepMaximumIterations);
         return handler.Found && handler.StartsOverlapping;
+    }
+
+    /// <summary>
+    /// Checks whether a vertical capsule overlaps any collider matching <paramref name="layerMask"/>, optionally
+    /// excluding all colliders belonging to <paramref name="ignoredNonCollidingGroup"/> (for example, a character's own ragdoll).
+    /// </summary>
+    public bool CheckCapsuleOverlap(
+        Vector3 center,
+        float radius,
+        float halfLength,
+        CollisionLayer layerMask,
+        bool ignoreTriggers,
+        CharacterController? ignoredCharacter,
+        PhysicsBodyId? ignoredBody,
+        uint ignoredNonCollidingGroup)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ValidateFinite(center, nameof(center));
+        if (!float.IsFinite(radius) || radius <= 0f)
+            throw new ArgumentOutOfRangeException(nameof(radius));
+        if (!float.IsFinite(halfLength) || halfLength < 0f)
+            throw new ArgumentOutOfRangeException(nameof(halfLength));
+
+        var hasIgnoredBody = ignoredBody.HasValue;
+        var ignoredHandle = ignoredBody is { } body ? RequireBody(body).Value : -1;
+        var handler = new ClosestSweepHit
+        {
+            World = this,
+            LayerMask = layerMask,
+            IgnoreTriggers = ignoreTriggers,
+            Character = ignoredCharacter?.GetActiveContactProxy(this),
+            IncludeOtherCharacters = (layerMask & CollisionLayer.Character) != 0,
+            HasIgnoredBody = hasIgnoredBody,
+            IgnoredBodyHandle = ignoredHandle,
+            IgnoredNonCollidingGroup = ignoredNonCollidingGroup
+        };
+        _simulation.Sweep(new Capsule(radius, halfLength * 2f), new RigidPose(center),
+            new BodyVelocity(new Vector3(0f, 1e-5f, 0f)), 1, _pool, ref handler,
+            SweepMinimumProgression, SweepConvergenceThreshold, SweepMaximumIterations);
+        return handler.Found && handler.StartsOverlapping;
+    }
+
+    internal bool SweepSphereFiltered(
+        Vector3 center,
+        float radius,
+        Vector3 displacement,
+        CollisionLayer layerMask,
+        bool ignoreTriggers,
+        CharacterController? ignoredCharacter,
+        uint ignoredNonCollidingGroup,
+        out float fraction,
+        out Vector3 location,
+        out Vector3 normal,
+        out bool startsOverlapping)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var handler = new ClosestSweepHit
+        {
+            World = this,
+            LayerMask = layerMask,
+            IgnoreTriggers = ignoreTriggers,
+            Character = ignoredCharacter?.GetActiveContactProxy(this),
+            IncludeOtherCharacters = (layerMask & CollisionLayer.Character) != 0,
+            IgnoredNonCollidingGroup = ignoredNonCollidingGroup
+        };
+        _simulation.Sweep(new Sphere(radius), new RigidPose(center), new BodyVelocity(displacement), 1, _pool, ref handler,
+            SweepMinimumProgression, SweepConvergenceThreshold, SweepMaximumIterations);
+        if (!handler.Found)
+        {
+            fraction = 1f;
+            location = default;
+            normal = default;
+            startsOverlapping = false;
+            return false;
+        }
+        fraction = handler.T;
+        location = handler.Location;
+        normal = handler.Normal;
+        startsOverlapping = handler.StartsOverlapping;
+        if (!startsOverlapping)
+        {
+            var len = normal.Length();
+            normal = len > 1e-6f && float.IsFinite(len) ? normal / len : -Vector3.Normalize(displacement);
+            if (Vector3.Dot(normal, displacement) > 0f)
+                normal = -normal;
+        }
+        return true;
     }
 
     /// <summary>
@@ -287,9 +372,13 @@ public sealed partial class PhysicsWorld
         return (bounds.Min, bounds.Max);
     }
 
-    /// <summary>Returns the world ID of a dynamic collider, or null for a static one.</summary>
+    private CharacterController? GetCharacterProxy(CollidableReference collidable) =>
+        collidable.Mobility == CollidableMobility.Kinematic && _characterContacts is not null &&
+        _characterContacts.TryGetValue(collidable.BodyHandle, out var contact) ? contact.Controller : null;
+
+    /// <summary>Returns the world ID of a registered rigid body, including a kinematic rig member.</summary>
     internal PhysicsBodyId? GetBodyId(CollidableReference collidable) =>
-        collidable.Mobility == CollidableMobility.Dynamic ? _bodyIds[collidable.BodyHandle] : null;
+        collidable.Mobility != CollidableMobility.Static && _bodyIds.TryGetValue(collidable.BodyHandle, out var body) ? body : null;
 
     /// <summary>Wakes a dynamic collider and applies a linear impulse through its center of mass.</summary>
     internal void ApplyLinearImpulse(CollidableReference collidable, Vector3 impulse)
@@ -312,6 +401,7 @@ public sealed partial class PhysicsWorld
         public BodyHandle? Character;
         public bool HasIgnoredBody;
         public int IgnoredBodyHandle;
+        public uint IgnoredNonCollidingGroup;
         /// <summary>When set, colliders that do not collide with this filter are skipped.</summary>
         public CollisionFilter? CharacterFilter;
         public bool Found;
@@ -358,14 +448,16 @@ public sealed partial class PhysicsWorld
                 return true;
             if (CharacterFilter is { } character && !filter.CollidesWith(character))
                 return true;
+            if (IgnoredNonCollidingGroup != 0 && filter.NonCollidingGroup == IgnoredNonCollidingGroup)
+                return true;
             if (collidable.Mobility == CollidableMobility.Kinematic)
             {
                 if (Character == collidable.BodyHandle)
                     return true;
-                if (!IncludeOtherCharacters && Character is null)
+                if (!IncludeOtherCharacters && Character is null && World.GetCharacterProxy(collidable) is not null)
                     return true;
             }
-            if (HasIgnoredBody && collidable.Mobility == CollidableMobility.Dynamic &&
+            if (HasIgnoredBody && collidable.Mobility != CollidableMobility.Static &&
                 collidable.BodyHandle.Value == IgnoredBodyHandle)
                 return true;
             if (Ignored is null)
@@ -380,7 +472,4 @@ public sealed partial class PhysicsWorld
 
 /// <summary>The closest collider along a capsule sweep, in fraction of the requested displacement.</summary>
 internal readonly record struct CapsuleSweepHit(
-    float Fraction, Vector3 Location, Vector3 Normal, CollidableReference Collidable, bool StartsOverlapping)
-{
-    public bool IsCharacter => Collidable.Mobility == CollidableMobility.Kinematic;
-}
+    float Fraction, Vector3 Location, Vector3 Normal, CollidableReference Collidable, bool StartsOverlapping, bool IsCharacter);
