@@ -187,6 +187,45 @@ public sealed class GameScene
         AddPart(root.Index, visual, GetPosition(root.Index) + offset, offset, tint);
     }
 
+    /// <summary>
+    /// Fills <paramref name="destination"/> with hidden entities that repeat every part of <paramref name="prototype"/>,
+    /// with its current position and transform, inside the prototype's own batches (textured ones included).
+    /// </summary>
+    internal void AddCopies(Entity prototype, Span<Entity> destination)
+    {
+        EnsureLoading();
+        int source = prototype.Index;
+
+        // Parts are linked newest first; copies replay them in insertion order.
+        var sourceParts = new int[GetPartCount(prototype)];
+        int write = sourceParts.Length;
+        for (int i = _firstPart[source]; i >= 0; i = _parts[i].Next)
+            sourceParts[--write] = i;
+
+        var position = _loadPositions[source];
+        for (int copy = 0; copy < destination.Length; copy++)
+        {
+            int index = _loadPositions.Count;
+            _loadPositions.Add(position);
+            _visible.Add(false);
+            _firstPart.Add(-1);
+            _transforms?.Add(_transforms[source]);
+            foreach (int partIndex in sourceParts)
+            {
+                var part = _parts[partIndex];
+                var instances = _batches[part.BatchIndex].Instances;
+                var instance = instances[part.InstanceIndex];
+                var scale = _partScales is { } partScales ? partScales[partIndex] : instance.Scale;
+                int instanceIndex = instances.Count;
+                instances.Add(new ViewportMeshInstance(position + part.Offset, Quaternion.Identity, scale) { Tint = instance.Tint });
+                _parts.Add(new Part(index, part.Offset, part.BatchIndex, instanceIndex, _firstPart[index]));
+                _partScales?.Add(scale);
+                _firstPart[index] = _parts.Count - 1;
+            }
+            destination[copy] = new Entity(this, index);
+        }
+    }
+
     private void AddPart(int root, in MeshVisual visual, Vector3 worldPosition, Vector3 offset, Vector3 tint)
     {
         int batchIndex = GetOrCreateBatch(in visual);
@@ -238,7 +277,7 @@ public sealed class GameScene
         return tint;
     }
 
-    private void EnsureLoading()
+    internal void EnsureLoading()
     {
         if (_queued is not null)
             throw new InvalidOperationException("Modify the scene during Load.");
@@ -351,6 +390,16 @@ public sealed class GameScene
     {
         EnsureTransforms();
         EnsurePartScales();
+    }
+
+    /// <summary>Writes back a transform read from this scene, bit for bit. Requires <see cref="ReserveTransforms"/>.</summary>
+    internal void RestoreTransform(int index, Quaternion orientation, Vector3 scale)
+    {
+        ref var slot = ref CollectionsMarshal.AsSpan(_transforms!)[index];
+        var restored = new EntityTransform(orientation, scale);
+        if (slot == restored) return;
+        slot = restored;
+        MarkDirty(index);
     }
 
     private static Quaternion NormalizeOrientation(Quaternion value)
