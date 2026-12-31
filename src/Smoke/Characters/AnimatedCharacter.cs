@@ -1,4 +1,5 @@
 using Smoke.Animation;
+using Smoke.Assets;
 using Smoke.Extensions;
 using Smoke.Hosting;
 using Smoke.Mathematics;
@@ -26,6 +27,8 @@ namespace Smoke.Characters;
 /// </remarks>
 public sealed class AnimatedCharacter
 {
+    private readonly record struct Attachment(Entity Entity, AssetSocketBinding Socket, Transform3 Grip);
+
     private readonly GameScene _scene;
     private readonly CharacterAnimationSet _set;
     private readonly LocomotionWorkspace _workspace;
@@ -33,6 +36,7 @@ public sealed class AnimatedCharacter
     private readonly JointTransform[] _scratch;
     private readonly Matrix4x4[] _modelTransforms;
     private readonly int[] _events;
+    private Attachment[] _attachments = [];
     private LocomotionBlendState _locomotion;
     private Vector3 _position;
     private Quaternion _orientation = Quaternion.Identity;
@@ -105,6 +109,43 @@ public sealed class AnimatedCharacter
     public ReadOnlySpan<int> Events => _events.AsSpan(0, _eventCount);
 
     private Transform3 WorldTransform => new(_position, _orientation, Entity.Scale);
+
+    /// <summary>
+    /// Makes a rigid entity, such as a weapon, follow a socket. Call it only while loading. Every <see cref="Commit"/> then sets the entity's
+    /// position, orientation and scale, so it is drawn in the same frame as the body.
+    /// </summary>
+    /// <remarks>
+    /// The entity keeps its own culling bounds and visibility: hide it together with the body. Animated joint scale does not reach it,
+    /// but <see cref="Entity.Scale"/> of the character does and should then be uniform.
+    /// </remarks>
+    /// <param name="entity">Another entity of the same scene.</param>
+    /// <param name="socket">A joint or node of the model, from <see cref="SkinnedModelAsset.GetSocket"/>.</param>
+    /// <param name="grip">The entity's place relative to the socket, in model units. <see cref="Transform3.Identity"/> puts its origin on the socket.</param>
+    /// <exception cref="InvalidOperationException">The scene is sealed.</exception>
+    /// <exception cref="ArgumentException">The entity or socket cannot be used, or the entity is already attached to this character.</exception>
+    public void Attach(Entity entity, in AssetSocketBinding socket, in Transform3 grip)
+    {
+        _scene.EnsureLoading();
+        if (!_scene.Contains(entity) || entity == Entity)
+            throw new ArgumentException("Expected another entity in the character's scene.", nameof(entity));
+        foreach (ref readonly var attached in _attachments.AsSpan())
+        {
+            if (attached.Entity == entity)
+                throw new ArgumentException("The entity is already attached to this character.", nameof(entity));
+        }
+        if (!socket.IsPresent)
+            throw new ArgumentException($"Socket '{socket.Name}' was not found in its model.", nameof(socket));
+        if (Math.Max(socket.JointIndex, socket.ParentJointIndex) >= _modelTransforms.Length)
+            throw new ArgumentException($"Socket '{socket.Name}' belongs to another skeleton.", nameof(socket));
+        ArgumentOutOfRangeException.ThrowIfNotFinite(grip.Position);
+        ArgumentOutOfRangeException.ThrowIfNotFinitePositive(grip.Scale);
+        ArgumentOutOfRangeException.ThrowIfNotFinite(grip.Orientation);
+        if (grip.Orientation.LengthSquared() < 1e-6f)
+            throw new ArgumentException("The grip needs a non-zero orientation.", nameof(grip));
+
+        _attachments = [.. _attachments, new Attachment(entity, socket, grip with { Orientation = Quaternion.Normalize(grip.Orientation) })];
+        PlaceAttachments();
+    }
 
     /// <summary>
     /// Blends a looping clip over the locomotion and below the current action, starting with the next <see cref="Advance"/>.
@@ -181,6 +222,7 @@ public sealed class AnimatedCharacter
         var entity = Entity;
         entity.Position = _position;
         entity.Orientation = _orientation;
+        PlaceAttachments();
     }
 
     /// <summary>
@@ -204,6 +246,23 @@ public sealed class AnimatedCharacter
         Evaluate(default);
         Commit();
         Entity.ResetMotion();
+        foreach (ref readonly var attachment in _attachments.AsSpan())
+            attachment.Entity.ResetMotion();
+    }
+
+    private void PlaceAttachments()
+    {
+        var world = WorldTransform;
+        foreach (ref readonly var attachment in _attachments.AsSpan())
+        {
+            var matrix = attachment.Socket.EvaluateModelMatrix(_modelTransforms);
+            var socket = new Transform3(matrix.Translation, PoseEdit.ModelRotation(in matrix), Vector3.One);
+            var place = attachment.Grip.CombineWithParent(in socket).CombineWithParent(in world);
+            var entity = attachment.Entity;
+            entity.Position = place.Position;
+            entity.Orientation = place.Orientation;
+            entity.Scale = place.Scale;
+        }
     }
 
     private void Face(Vector3 facing)

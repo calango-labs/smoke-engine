@@ -2,6 +2,7 @@ using Smoke.Animation;
 using Smoke.Assets;
 using Smoke.Characters;
 using Smoke.Hosting;
+using Smoke.Mathematics;
 using Smoke.Physics;
 using Smoke.Platform.Tests.VisualTesting;
 using System.Numerics;
@@ -334,8 +335,12 @@ public sealed partial class AnimatedCharacterTests
         var mask = BoneMask.FromSubtree(Model.Skeleton, Tip);
         var overlay = Model.GetClip("Run");
         var characters = Enumerable.Range(0, 9).Select(_ => new AnimatedCharacter(scene, set)).ToArray();
+        foreach (var character in characters)
+            character.Attach(scene.Add(Primitives.Cube()), Model.GetSocket("Hand_R"), Transform3.Identity);
+        var aim = new AimChainSolver(Model.Skeleton, [Mid], [1f]);
         scene.Initialize(renderer);
         renderer.SkinnedUpdates.EnsureCapacity(64);
+        renderer.Updates.EnsureCapacity(64);
         var events = 0;
         for (var i = 0; i < 200; i++)
             Run(i);
@@ -359,12 +364,16 @@ public sealed partial class AnimatedCharacterTests
                 var position = new Vector3(i, 0f, step * 0.01f);
                 character.Advance(Step, (step / 30 & 1) == 0 ? Grounded(position, i) : Airborne(position), new(MathF.Sin(step), 0f, 1f));
                 events += character.Events.Length;
+                TwoBoneIK.Solve(Model.Skeleton, character.LocalPose, character.ModelTransforms, Root, Mid, Tip,
+                    new(0.5f, 1f, 0f), new(0f, 0.7f, 1f), 0.5f);
+                aim.Solve(character.LocalPose, character.ModelTransforms, Tip, new(0f, 0f, 0.7f), Vector3.Zero, new(0f, 1f, 9f), 0.5f);
                 character.Commit();
             }
             if (step % 250 == 249)
                 characters[0].Restart(default, Vector3.UnitZ);
             scene.Draw(renderer);
             renderer.SkinnedUpdates.Clear();
+            renderer.Updates.Clear();
         }
     }
 }
