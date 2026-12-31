@@ -60,6 +60,9 @@
     <EmbeddedResource Include="Shaders\debug_line.vert.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.debug_line.vert.spv" />
     <EmbeddedResource Include="Shaders\debug_line.frag.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.debug_line.frag.spv" />
   </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="ILLink.Substitutions.xml" LogicalName="ILLink.Substitutions.xml" />
+  </ItemGroup>
   <!-- Omit the capability, its implementation and its binaries as one unit. -->
   <ItemGroup Condition="'$(SmokeVolumetricFog)' == 'false'">
     <Compile Remove="VulkanViewportRenderer.Fog.cs;PostProcess/VulkanVolumetricFogPass.cs" />

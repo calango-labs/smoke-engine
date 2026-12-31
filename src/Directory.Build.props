@@ -7,4 +7,9 @@
     <!-- Report comments that name a missing member or parameter without failing the build. -->
     <WarningsNotAsErrors>$(WarningsNotAsErrors);CS1572;CS1574;CS1734</WarningsNotAsErrors>
   </PropertyGroup>
+  <PropertyGroup>
+    <Version>0.1.0</Version>
+    <!-- src/Smoke produces the only package, SmokeEngine. It carries the other engine assemblies. -->
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
 </Project>

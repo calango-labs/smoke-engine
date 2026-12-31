@@ -10,4 +10,5 @@
     <InternalsVisibleTo Include="Smoke.Platform.Tests" />
     <InternalsVisibleTo Include="Smoke.Testing" />
   </ItemGroup>
+  <Import Project="Package/Smoke.Package.props" Condition="'$(SmokePack)' == 'true'" />
 </Project>
