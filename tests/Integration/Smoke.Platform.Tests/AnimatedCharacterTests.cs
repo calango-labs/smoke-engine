@@ -205,6 +205,21 @@ public sealed partial class AnimatedCharacterTests
     }
 
     [Fact]
+    public void AMaskedActionLeavesTheOtherJointsWalking()
+    {
+        var set = CreateSet(null, new CharacterAction(Model.GetClip("Run"), 0f, 0f, BoneMask.FromSubtree(Model.Skeleton, Tip)));
+        var character = new AnimatedCharacter(new GameScene(), set);
+        character.Animator.PlayAction(0);
+        character.Advance(0.2f, Grounded(speed: 1.5f), Vector3.UnitZ);
+
+        var walk = Sample("Walk", 0.2f);
+        var run = Sample("Run", 0.2f);
+        Assert.True(Angle(walk[Tip], run[Tip]) > 0.1f);
+        Assert.True(Angle(walk[Mid], run[Mid]) > 0.1f);
+        AssertPose([run[Tip], walk[Root], walk[Mid]], character.LocalPose);
+    }
+
+    [Fact]
     public void OnlyCommitChangesWhatIsDrawn()
     {
         var scene = new GameScene();
