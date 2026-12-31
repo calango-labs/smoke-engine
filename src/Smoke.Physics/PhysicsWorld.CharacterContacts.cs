@@ -76,6 +76,25 @@ public sealed partial class PhysicsWorld
         }
     }
 
+    /// <summary>Reads the pose and velocity of a body that can carry a character. Fails for removed and dynamic bodies.</summary>
+    internal bool TryGetKinematicMotion(PhysicsBodyId body, out RigidPose pose, out BodyVelocity velocity)
+    {
+        if (IsBodyValid(body))
+        {
+            var reference = _simulation.Bodies.GetBodyReference(new BodyHandle(body.Handle));
+            if (reference.Kinematic)
+            {
+                pose = reference.Pose;
+                velocity = reference.Velocity;
+                return true;
+            }
+        }
+
+        pose = default;
+        velocity = default;
+        return false;
+    }
+
     internal Vector3 TakeCharacterPush(BodyHandle handle)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);

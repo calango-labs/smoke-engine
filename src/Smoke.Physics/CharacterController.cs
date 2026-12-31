@@ -9,7 +9,29 @@ namespace Smoke.Physics;
 /// Each <see cref="Step"/> sweeps the capsule against the world's colliders and resolves the move.
 /// Opted-in controllers also have a kinematic contact proxy. Dispose the controller to remove that proxy.
 /// Step the controllers in a stable order, then the world, from one thread with fixed time steps.
-///
+/// <para>
+/// A grounded character follows the kinematic body it stands on. In each fixed step call
+/// <see cref="PhysicsWorld.DriveKinematicBody"/> for the platforms, then <see cref="Step"/> for the characters, then
+/// <see cref="PhysicsWorld.Step"/>. A character then resolves its own move against the current platform pose and
+/// travels with the motion the platform is about to make, so both arrive together. Differences between the predicted
+/// and the actual pose are corrected on the next step and never accumulate. If the world steps before the
+/// characters, they lead a moving platform by one step of its motion. If the characters step before the platforms
+/// are driven, they use the previous velocity and are off by its change over one step. Moving a platform with
+/// <see cref="PhysicsWorld.SetBodyPose"/> also carries the character, unless it jumps farther than the character's
+/// height, but such a move gives no velocity to inherit.
+/// </para>
+/// <para>
+/// The carried motion is swept: geometry in the way stops the character while the platform moves on. Dynamic bodies
+/// support a character without carrying it. Facing is never changed, see <see cref="SupportYawDelta"/>. On a tilting
+/// platform the feet follow the surface and the capsule stays upright, until the slope limit makes it slide.
+/// </para>
+/// <para>
+/// A character that jumps or walks off keeps the full velocity of the contact point, including its rotation and both
+/// vertical directions, so a jump has the same height relative to a lift going up or down. The horizontal part lasts
+/// until landing or until a wall stops it, and the requested horizontal velocity adds to it. A platform that drops by
+/// more than <see cref="CharacterControllerSettings.GroundSnapDistance"/> plus one step of gravity in one step leaves
+/// the character airborne with the velocity it had before that step.
+/// </para>
 /// </remarks>
 public sealed class CharacterController : IDisposable
 {
@@ -40,6 +62,17 @@ public sealed class CharacterController : IDisposable
     private Vector3 _velocity;
     private float _liftBudget;
     private bool _disposed;
+
+    // The kinematic body that carries the character, and the feet in its local space.
+    private PhysicsBodyId _support;
+    private Vector3 _supportAnchor;
+    private Quaternion _supportOrientation = Quaternion.Identity;
+    // The kinematic body found under the feet during the current step.
+    private PhysicsBodyId _landedOn;
+    // The kinematic body that rose into the feet and that the capsule has no room to leave, found during the current step.
+    private PhysicsBodyId _embeddedIn;
+    // The support's velocity when the character left it. Zero while grounded.
+    private Vector3 _inheritedVelocity;
 
     /// <param name="world">The world to collide with. The controller uses the Y component of its gravity.</param>
     /// <param name="settings">Validated shape and limits. The controller keeps its own reference.</param>
@@ -101,6 +134,24 @@ public sealed class CharacterController : IDisposable
     /// <summary>The feet position, velocity and ground contact after the last step or teleport.</summary>
     public CharacterState State => new(_position, _velocity, _grounded, _grounded ? _groundNormal : Vector3.UnitY);
 
+    /// <summary>The kinematic body that carried the character in the last step, or null when none did.</summary>
+    public PhysicsBodyId? SupportBody => _support.IsValid ? _support : null;
+
+    /// <summary>The velocity of <see cref="SupportBody"/> at the character's feet during the last step, or zero.</summary>
+    /// <remarks>Subtract it from <see cref="CharacterState.Velocity"/> to get the motion relative to the platform.</remarks>
+    public Vector3 SupportVelocity { get; private set; }
+
+    /// <summary>How far <see cref="SupportBody"/> turned around +Y in the last step, in radians.</summary>
+    /// <remarks>Add it to the character's facing or the camera's yaw to turn them with the platform. The controller applies it to neither.</remarks>
+    public float SupportYawDelta { get; private set; }
+
+    /// <summary>Whether the last step found the character squeezed between <see cref="SupportBody"/> and other geometry.</summary>
+    /// <remarks>
+    /// The character is held in place, grounded, while the platform moves through it. It can walk out but not jump, and
+    /// stands on the platform again once there is room. The game decides whether to hurt it or stop the platform.
+    /// </remarks>
+    public bool IsCrushed { get; private set; }
+
     /// <summary>Enables or disables collisions on the character's kinematic contact proxy (e.g. while seated in a vehicle).</summary>
     public void SetContactProxyEnabled(bool enabled)
     {
@@ -158,6 +209,9 @@ public sealed class CharacterController : IDisposable
         _velocity = Vector3.Zero;
         _grounded = false;
         _groundNormal = Vector3.UnitY;
+        ClearSupport();
+        SupportYawDelta = 0;
+        _inheritedVelocity = Vector3.Zero;
     }
 
     private static void RequireFiniteFeet(Vector3 feet,
@@ -181,6 +235,13 @@ public sealed class CharacterController : IDisposable
         _pushed.Clear();
         _liftBudget = Height;
         var start = _position;
+        SupportYawDelta = 0;
+        _landedOn = default;
+        _embeddedIn = default;
+        if (_support.IsValid)
+            RealignWithSupport(deltaSeconds);
+        var wasCrushed = IsCrushed;
+        var aligned = _position;
         if (_contactProxy is { } proxy)
         {
             var displacement = _world.TakeCharacterPush(proxy);
@@ -192,6 +253,7 @@ public sealed class CharacterController : IDisposable
         var vertical = jumped ? _settings.JumpSpeed : wasGrounded ? 0 : _verticalSpeed;
         if (!wasGrounded || jumped)
             vertical += _world.Gravity.Y * deltaSeconds;
+        var carriedVelocity = wasGrounded ? SupportVelocity : _inheritedVelocity with { Y = vertical };
 
         // Walk first, then resolve vertical motion. A grounded walk follows the ground plane at full speed.
         var walk = new Vector3(desired.X, 0, desired.Y) * deltaSeconds;
@@ -203,8 +265,17 @@ public sealed class CharacterController : IDisposable
                 walk = Vector3.Normalize(along) * walk.Length();
         }
 
-        if (walk != Vector3.Zero)
+        if (_inheritedVelocity != Vector3.Zero)
+            WalkWithInheritedVelocity(walk, deltaSeconds);
+        else if (walk != Vector3.Zero)
             Walk(walk, stayOnGround, deltaSeconds);
+
+        if (_embeddedIn.IsValid)
+        {
+            // The walk may have left the body, so look for it again.
+            _embeddedIn = default;
+            _ignored.Clear();
+        }
 
         if (vertical > 0)
         {
@@ -212,12 +283,18 @@ public sealed class CharacterController : IDisposable
                 ceiling.Normal.Y < 0)
                 vertical = 0;
             _grounded = false;
+            if (_embeddedIn.IsValid)
+                vertical = HoldInPlace();
         }
         else
         {
             vertical = Settle(-vertical * deltaSeconds, stayOnGround, vertical, deltaSeconds);
         }
 
+        if (_landedOn.IsValid || _support.IsValid)
+            vertical = MoveWithSupport(_position - aligned, carriedVelocity, vertical, wasCrushed, deltaSeconds);
+        if (_grounded)
+            _inheritedVelocity = Vector3.Zero;
         _verticalSpeed = _grounded ? 0 : vertical;
         _velocity = (_position - start) / deltaSeconds;
         if (_position != start && _contactProxy is { } movedProxy)
@@ -244,6 +321,9 @@ public sealed class CharacterController : IDisposable
         _grounded = false;
         _groundNormal = Vector3.UnitY;
         _verticalSpeed = 0f;
+        ClearSupport();
+        SupportYawDelta = 0;
+        _inheritedVelocity = Vector3.Zero;
         _velocity = (_position - start) / deltaSeconds;
         if (_position != start && _contactProxy is { } movedProxy)
             _world.MoveCharacterProxy(movedProxy, _position + _centerHeight * Vector3.UnitY);
@@ -257,6 +337,140 @@ public sealed class CharacterController : IDisposable
         _disposed = true;
         if (_contactProxy is { } proxy)
             _world.RemoveCharacterProxy(proxy);
+    }
+
+    private void ClearSupport()
+    {
+        _support = default;
+        SupportVelocity = Vector3.Zero;
+        IsCrushed = false;
+    }
+
+    /// <summary>Drops a support that no longer exists and removes the difference between its predicted and actual pose.</summary>
+    private void RealignWithSupport(float deltaSeconds)
+    {
+        if (!_world.TryGetKinematicMotion(_support, out var pose, out _))
+        {
+            ClearSupport();
+            return;
+        }
+
+        // A crushed character was not carried, so there is no prediction to correct.
+        if (IsCrushed)
+            return;
+        var target = pose.Position + Vector3.Transform(_supportAnchor, pose.Orientation);
+        var error = Vector3.DistanceSquared(target, _position);
+        if (error > Height * Height)
+            ClearSupport();
+        else if (error > SupportTolerance * SupportTolerance)
+            CarryTo(_support, target, pose.Orientation, deltaSeconds);
+    }
+
+    /// <summary>
+    /// Finishes a step that started or ended on a kinematic body: carries the character along the motion the body makes
+    /// in the coming world step, or hands over the body's velocity when the character left it. Returns the vertical speed.
+    /// </summary>
+    private float MoveWithSupport(Vector3 moved, Vector3 carriedVelocity, float vertical, bool wasCrushed, float deltaSeconds)
+    {
+        var support = _landedOn.IsValid ? _landedOn : _support;
+        if (!_world.TryGetKinematicMotion(support, out var pose, out var velocity))
+        {
+            ClearSupport();
+            return vertical;
+        }
+
+        var contactVelocity = velocity.Linear + Vector3.Cross(velocity.Angular, _position - pose.Position);
+        if (!_landedOn.IsValid)
+        {
+            if (!_grounded && !wasCrushed)
+            {
+                _inheritedVelocity = contactVelocity;
+                MoveIgnoring(support, contactVelocity * deltaSeconds, deltaSeconds);
+                vertical += contactVelocity.Y;
+            }
+
+            ClearSupport();
+            return vertical;
+        }
+
+        var toLocal = Quaternion.Conjugate(pose.Orientation);
+        if (support != _support || wasCrushed)
+        {
+            _support = support;
+            _supportAnchor = Vector3.Transform(_position - pose.Position, toLocal);
+            _supportOrientation = pose.Orientation;
+        }
+        else
+        {
+            // Adding only the character's own motion keeps rounding from moving an idle character over time.
+            _supportAnchor += Vector3.Transform(moved, toLocal);
+        }
+
+        IsCrushed = _embeddedIn.IsValid;
+        if (IsCrushed)
+        {
+            SupportVelocity = Vector3.Zero;
+            return 0;
+        }
+
+        var orientation = Integrate(pose.Orientation, velocity.Angular, deltaSeconds);
+        var target = pose.Position + velocity.Linear * deltaSeconds + Vector3.Transform(_supportAnchor, orientation);
+        var reach = _settings.GroundSnapDistance + MathF.Max(0, -_world.Gravity.Y) * deltaSeconds * deltaSeconds;
+        if (target.Y - _position.Y < -reach)
+        {
+            // The platform drops away faster than the character can stay attached.
+            ClearSupport();
+            _grounded = false;
+            _inheritedVelocity = carriedVelocity;
+            return carriedVelocity.Y;
+        }
+
+        CarryTo(support, target, orientation, deltaSeconds);
+        var turn = orientation * Quaternion.Conjugate(_supportOrientation);
+        SupportYawDelta = 2 * MathF.Atan2(turn.W < 0 ? -turn.Y : turn.Y, MathF.Abs(turn.W));
+        SupportVelocity = contactVelocity;
+        _supportOrientation = orientation;
+        return 0;
+    }
+
+    private float SupportTolerance => _settings.ContactSkin * 0.1f;
+
+    /// <summary>Sweeps the character to where its support takes it. An obstacle moves the character's place on the support.</summary>
+    private void CarryTo(PhysicsBodyId support, Vector3 target, Quaternion orientation, float deltaSeconds)
+    {
+        MoveIgnoring(support, target - _position, deltaSeconds);
+        var shortfall = _position - target;
+        if (shortfall.LengthSquared() > SupportTolerance * SupportTolerance)
+            _supportAnchor += Vector3.Transform(shortfall, Quaternion.Conjugate(orientation));
+    }
+
+    private void MoveIgnoring(PhysicsBodyId body, Vector3 move, float deltaSeconds)
+    {
+        _ignored.Clear();
+        _ignored.Add(new CollidableReference(CollidableMobility.Kinematic, new BodyHandle(body.Handle)));
+        Slide(move, horizontal: false, deltaSeconds, push: false);
+        _ignored.Clear();
+    }
+
+    private static Quaternion Integrate(Quaternion orientation, Vector3 angularVelocity, float deltaSeconds)
+    {
+        var speed = angularVelocity.Length();
+        return speed * deltaSeconds > 0
+            ? Quaternion.Normalize(Quaternion.CreateFromAxisAngle(angularVelocity / speed, speed * deltaSeconds) * orientation)
+            : orientation;
+    }
+
+    /// <summary>Moves an airborne character with the velocity of the platform it left. A wall removes the part going into it.</summary>
+    private void WalkWithInheritedVelocity(Vector3 walk, float deltaSeconds)
+    {
+        var inherited = _inheritedVelocity with { Y = 0 };
+        if (Slide(walk + inherited * deltaSeconds, horizontal: true, deltaSeconds) is not { } blocked)
+            return;
+        var flat = new Vector3(blocked.Normal.X, 0, blocked.Normal.Z);
+        if (flat.LengthSquared() <= 1e-8f)
+            return;
+        flat = Vector3.Normalize(flat);
+        _inheritedVelocity -= flat * MathF.Min(0, Vector3.Dot(inherited, flat));
     }
 
     private void Walk(Vector3 walk, bool grounded, float deltaSeconds)
@@ -288,7 +502,14 @@ public sealed class CharacterController : IDisposable
     private float Settle(float fall, bool snap, float vertical, float deltaSeconds)
     {
         var reach = fall + _settings.ContactSkin + (snap ? _settings.GroundSnapDistance : 0);
-        if (!Sweep(-reach * Vector3.UnitY, out var hit))
+        bool found;
+        CapsuleSweepHit hit;
+        while ((found = Sweep(-reach * Vector3.UnitY, out hit)) && !snap && IsLeftBehind(hit, hit.Fraction * reach, vertical, deltaSeconds) &&
+               _ignored.Count < MaxIgnoredOverlaps)
+            _ignored.Add(hit.Collidable);
+        if (_embeddedIn.IsValid)
+            return HoldInPlace();
+        if (!found)
         {
             _position.Y -= fall;
             _grounded = false;
@@ -303,6 +524,19 @@ public sealed class CharacterController : IDisposable
         var drop = BackedOffDistance(hit.Fraction * reach, -Vector3.UnitY, hit.Normal);
         if (IsSupport(hit, out var groundNormal))
         {
+            if (hit.Collidable.Mobility == CollidableMobility.Kinematic && _world.GetBodyId(hit.Collidable) is { } body)
+            {
+                // A platform can lift the character against a ceiling, so restoring the skin gap must be swept.
+                _landedOn = body;
+                if (drop <= 0)
+                    MoveIgnoring(body, RestingGapDeficit(hit.Fraction * reach, hit.Normal) * Vector3.UnitY, deltaSeconds);
+                else
+                    _position.Y -= drop;
+                _grounded = true;
+                _groundNormal = groundNormal;
+                return 0;
+            }
+
             // Resting contact keeps the skin gap in both directions: a slide that grazed the surface can leave the
             // capsule closer than the skin, where Bepu's sweeps report spurious hits and zero-time overlaps.
             _position.Y += drop > 0 ? -drop : RestingGapDeficit(hit.Fraction * reach, hit.Normal);
@@ -324,6 +558,25 @@ public sealed class CharacterController : IDisposable
         Slide(remaining - hit.Normal * Vector3.Dot(remaining, hit.Normal), horizontal: false, deltaSeconds);
         return vertical;
     }
+
+    /// <summary>Keeps a squeezed character where it is, supported by the body it is embedded in.</summary>
+    private float HoldInPlace()
+    {
+        _landedOn = _embeddedIn;
+        _grounded = true;
+        _groundNormal = Vector3.UnitY;
+        return 0;
+    }
+
+    /// <summary>
+    /// Whether a kinematic body below, swept at its current pose, will have dropped out of the falling character's way
+    /// by the end of the step.
+    /// </summary>
+    private bool IsLeftBehind(in CapsuleSweepHit hit, float distance, float vertical, float deltaSeconds) =>
+        !hit.StartsOverlapping && hit.Collidable.Mobility == CollidableMobility.Kinematic &&
+        _world.GetBodyId(hit.Collidable) is { } body && _world.TryGetKinematicMotion(body, out var pose, out var velocity) &&
+        velocity.Linear.Y + Vector3.Cross(velocity.Angular, hit.Location - pose.Position).Y is < 0 and var speed &&
+        BackedOffDistance(distance, -Vector3.UnitY, hit.Normal) > (speed - vertical) * deltaSeconds;
 
     /// <summary>Collides and slides along up to <see cref="MaxSlideIterations"/> planes and returns the first blocking hit.</summary>
     private CapsuleSweepHit? Slide(Vector3 move, bool horizontal, float deltaSeconds, bool push = true)
@@ -387,6 +640,7 @@ public sealed class CharacterController : IDisposable
     /// Sweeps the query capsule. A convex or dynamic collider the capsule already overlaps is skipped so the overlap cannot trap it.
     /// Static meshes, such as terrain, are never skipped, because skipping the ground would let the character fall through it:
     /// the capsule is lifted out of them instead and an overlap it cannot leave is reported as a blocking hit.
+    /// A kinematic body that rose into the feet since the last step also lifts the capsule.
     /// </summary>
     private bool Sweep(Vector3 move, out CapsuleSweepHit hit)
     {
@@ -406,6 +660,14 @@ public sealed class CharacterController : IDisposable
 
             if (_ignored.Count == MaxIgnoredOverlaps)
                 return true;
+            if (hit.Collidable.Mobility == CollidableMobility.Kinematic && !hit.IsCharacter && !IsRope(hit))
+            {
+                if (TryLiftOntoKinematic(hit.Collidable))
+                    continue;
+                if (_world.GetBodyId(hit.Collidable) is { } body && (body == _support || HasRisenIntoFeet(body)))
+                    _embeddedIn = body;
+            }
+
             _ignored.Add(hit.Collidable);
         }
     }
@@ -443,6 +705,34 @@ public sealed class CharacterController : IDisposable
         _liftBudget -= lift;
         return true;
     }
+
+    /// <summary>
+    /// Raises the capsule onto a kinematic body whose top is at most a radius above the feet, if nothing else is in the way.
+    /// </summary>
+    private bool TryLiftOntoKinematic(CollidableReference body)
+    {
+        var rise = MathF.Min(_settings.Radius, _liftBudget);
+        var center = _position + _centerHeight * Vector3.UnitY;
+        _ignored.Add(body);
+        var blocked = _world.SweepCapsule(_queryShape, center, rise * Vector3.UnitY, _ignored, _contactProxy, out var above);
+        _ignored.RemoveAt(_ignored.Count - 1);
+        if (blocked)
+            rise = above.StartsOverlapping ? 0 : BackedOffDistance(above.Fraction * rise, Vector3.UnitY, above.Normal);
+        if (rise < MinMoveDistance ||
+            !_world.SweepCapsule(_queryShape, center + rise * Vector3.UnitY, -rise * Vector3.UnitY, _ignored, _contactProxy, out var top) ||
+            top.StartsOverlapping)
+            return false;
+
+        var lift = rise - BackedOffDistance(top.Fraction * rise, -Vector3.UnitY, top.Normal);
+        _position.Y += lift;
+        _liftBudget -= lift;
+        return lift >= MinMoveDistance;
+    }
+
+    /// <summary>Whether the top of a body lies between the feet and a radius above them, unlike the side of a wall or door.</summary>
+    private bool HasRisenIntoFeet(PhysicsBodyId body) =>
+        _world.Raycast(_position + _settings.Radius * Vector3.UnitY, -Vector3.UnitY, _settings.Radius, SupportProbeLayers, out var top) &&
+        top.Body == body && top.Distance > 0 && IsWalkable(top.Normal);
 
     private bool IsClearOfStaticMesh(float lift, Vector3 move)
     {
