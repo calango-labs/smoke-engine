@@ -572,6 +572,8 @@ public static class SceneInspector
     {
         var position = entry.Handle.Position;
         var visible = entry.Handle.Visible;
+        var orientation = entry.Handle.Orientation;
+        var rootScale = entry.Handle.Scale;
         var positionValid = IsFinite(position);
         if (!positionValid)
         {
@@ -604,7 +606,7 @@ public static class SceneInspector
         {
             var raw = scratchParts[p];
             var role = p == 0 ? "primary" : "attachment";
-            var worldPos = position + raw.Offset;
+            var worldPos = position + Vector3.Transform(raw.Offset * rootScale, orientation);
             if (!positionValid || !IsFinite(raw.Offset) || !IsFinite(worldPos))
             {
                 issues.Add(new InspectionIssue(
@@ -631,10 +633,20 @@ public static class SceneInspector
                 continue;
             }
 
-            var scaledMin = raw.LocalBounds.Min * raw.Scale;
-            var scaledMax = raw.LocalBounds.Max * raw.Scale;
+            var scaledMin = raw.LocalBounds.Min * raw.Scale * rootScale;
+            var scaledMax = raw.LocalBounds.Max * raw.Scale * rootScale;
             var partMin = worldPos + Vector3.Min(scaledMin, scaledMax);
             var partMax = worldPos + Vector3.Max(scaledMin, scaledMax);
+            if (orientation != Quaternion.Identity)
+            {
+                var center = worldPos + Vector3.Transform((scaledMin + scaledMax) * 0.5f, orientation);
+                var half = Vector3.Abs(scaledMax - scaledMin) * 0.5f;
+                var extents = Vector3.Abs(Vector3.Transform(Vector3.UnitX, orientation)) * half.X +
+                    Vector3.Abs(Vector3.Transform(Vector3.UnitY, orientation)) * half.Y +
+                    Vector3.Abs(Vector3.Transform(Vector3.UnitZ, orientation)) * half.Z;
+                partMin = center - extents;
+                partMax = center + extents;
+            }
 
             if (!IsFinite(partMin) || !IsFinite(partMax) ||
                 partMin.X > partMax.X || partMin.Y > partMax.Y || partMin.Z > partMax.Z)
