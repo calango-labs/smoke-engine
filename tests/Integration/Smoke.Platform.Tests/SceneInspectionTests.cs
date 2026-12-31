@@ -131,6 +131,22 @@ public sealed class SceneInspectionTests
     }
 
     [Fact]
+    public void RotatedAndScaledRootMovesAttachmentsAndWorldBounds()
+    {
+        var scene = new GameScene();
+        var root = scene.Add(Primitives.Box(new(4f, 1f, 1f)), new(10f, 0f, 0f));
+        scene.Attach(root, Primitives.Cube(1f), new(2f, 0f, 0f));
+        root.Orientation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI / 2f);
+        root.Scale = new(2f, 1f, 1f);
+
+        var parts = SceneInspector.Capture(scene).GetRequiredEntity("entity:0").Parts;
+
+        AssertBoxNear(new(9.5f, -0.5f, -4f), new(10.5f, 0.5f, 4f), parts[0].BoundsWorld);
+        AssertVectorNear(new(10f, 0f, -4f), parts[1].WorldPosition!.Value);
+        AssertBoxNear(new(9.5f, -0.5f, -5f), new(10.5f, 0.5f, -3f), parts[1].BoundsWorld);
+    }
+
+    [Fact]
     public void IndividualAndBatchPositionUpdatesAreReflectedWithoutCallingDraw()
     {
         var scene = new GameScene();
