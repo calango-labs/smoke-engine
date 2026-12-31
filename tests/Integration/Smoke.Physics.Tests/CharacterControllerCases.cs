@@ -259,6 +259,54 @@ internal static class CharacterControllerCases
             $"a moving crate displaces a controller with zero input (got {receiving.State})");
     }
 
+    public static void ValidateMovingPlatform()
+    {
+        using var world = CreateFloorWorld();
+        var orientation = Quaternion.Identity;
+        var center = new Vector3(0, 4.5f, 0);
+        var platform = world.AddKinematicBox(new Vector3(8, 1, 8), center, orientation);
+        using var character = new CharacterController(world, Settings with { CoyoteTime = 0.1f, MaxAirJumps = 1 }, new Vector3(1, 5, 0));
+        character.Step(default, StepSeconds);
+        world.Step(StepSeconds);
+
+        for (var step = 1; step <= 60; step++)
+        {
+            Ride(default);
+            var expected = center + Vector3.Transform(new Vector3(1, 0.5f, 0), orientation);
+            var state = character.State;
+            Require(state.IsGrounded && character.SupportBody == platform && Vector3.Distance(state.Position, expected) < 1e-3f,
+                $"the platform carries the character at step {step} (got {state}, expected {expected})");
+        }
+
+        var allocated = GC.GetAllocatedBytesForCurrentThread();
+        for (var step = 0; step < 60; step++)
+            Ride(default);
+        allocated = GC.GetAllocatedBytesForCurrentThread() - allocated;
+        Require(allocated == 0, $"riding a platform allocates nothing (got {allocated} B)");
+        Require(character.SupportYawDelta > 0 && !character.IsCrushed, "the platform reports its turn and no crush");
+
+        Ride(new CharacterInput(Vector2.Zero, Jump: true));
+        var jump = character.State;
+        Require(!jump.IsGrounded && character.SupportBody is null && jump.Velocity.X > 1 && jump.Velocity.Y > Settings.JumpSpeed,
+            $"a jump keeps the platform's velocity (got {jump})");
+        for (var step = 0; step < 30; step++)
+            Ride(default);
+        Ride(new CharacterInput(Vector2.Zero, Jump: true));
+        Require(character.State.Velocity.Y > 4, $"an air jump rises again (got {character.State})");
+        for (var step = 0; step < 240 && !character.State.IsGrounded; step++)
+            Ride(default);
+        Require(character.SupportBody == platform, $"the character lands on the platform again (got {character.State})");
+
+        void Ride(in CharacterInput input)
+        {
+            center += new Vector3(2, 1, 0) * StepSeconds;
+            orientation = Quaternion.Normalize(Quaternion.CreateFromAxisAngle(Vector3.UnitY, 0.5f * StepSeconds) * orientation);
+            world.DriveKinematicBody(platform, center, orientation, StepSeconds);
+            character.Step(input, StepSeconds);
+            world.Step(StepSeconds);
+        }
+    }
+
     public static void ValidateDeterministicReplay()
     {
         var first = RunCourse(CourseSteps);

@@ -37,10 +37,11 @@ CharacterControllerCases.ValidateFallAndLanding();
 CharacterControllerCases.ValidatePushingDynamicBodies();
 CharacterControllerCases.ValidateCharacterContacts();
 CharacterControllerCases.ValidateDynamicBodiesPushCharacters();
+CharacterControllerCases.ValidateMovingPlatform();
 CharacterControllerCases.ValidateDeterministicReplay();
 CharacterControllerCases.ValidateCharacterArguments();
 
-Console.WriteLine("Native AOT character controller walking, steps, slopes, wall sliding, landing, contacts, pushing, and replay: PASS");
+Console.WriteLine("Native AOT character controller walking, steps, slopes, wall sliding, landing, contacts, pushing, moving platforms, and replay: PASS");
 
 ActiveRagdollCases.ValidateConstraintStabilityUnderGravity();
 PhysicsCases.ValidateSweptContinuousCollision();

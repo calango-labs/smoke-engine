@@ -82,6 +82,55 @@ public sealed class CharacterMovingPlatformTests
     }
 
     [Theory]
+    [InlineData(0f, 0, 0)]
+    [InlineData(2f, -3, 0)]
+    [InlineData(10f, -8, 0)]
+    [InlineData(2f, -3, 1.5f)]
+    [InlineData(null, 3, 0)]
+    public void SeamsBetweenPlatformsAreCrossedBothWaysWithoutAStep(float? leftSpeed, float rightSpeed, float lift)
+    {
+        foreach (var walk in (ReadOnlySpan<float>)[0.3f, -0.3f, 2.5f, -2.5f, 7, -7])
+        {
+            // The top surfaces meet at x = 0 and stay level. Without a left speed that side is static ground.
+            using var world = CreateWorld(floor: false);
+            var size = new Vector3(20, 1, 100);
+            var left = new Vector3(-10, -0.5f, 0);
+            var right = new Vector3(10, -0.5f, 0);
+            var leftBody = leftSpeed is null ? default : world.AddKinematicBox(size, left, Quaternion.Identity);
+            if (leftSpeed is null)
+                world.AddStaticBox(size, left);
+            var rightBody = world.AddKinematicBox(size, right, Quaternion.Identity);
+            using var character = new CharacterController(world, s_settings, new(-0.5f * walk, 0, 0));
+            character.Step(default, StepSeconds);
+            world.Step(StepSeconds);
+            var changes = 0;
+            for (var step = 1; step <= 60; step++)
+            {
+                var before = character.State.Position;
+                var support = character.SupportBody;
+                left += new Vector3(0, lift, leftSpeed ?? 0) * StepSeconds;
+                right += new Vector3(0, lift, rightSpeed) * StepSeconds;
+                if (leftSpeed is not null)
+                    world.DriveKinematicBody(leftBody, left, Quaternion.Identity, StepSeconds);
+                world.DriveKinematicBody(rightBody, right, Quaternion.Identity, StepSeconds);
+                var state = character.Step(new(new(walk, 0)), StepSeconds);
+                world.Step(StepSeconds);
+
+                var context = $"walk {walk}, step {step}: {state}";
+                Assert.True(state.IsGrounded && !character.IsCrushed, context);
+                Assert.True(MathF.Abs(state.Position.Y - lift * step * StepSeconds) < 1e-3f, context);
+                Assert.True(MathF.Abs(state.Position.X - before.X - walk * StepSeconds) < 1e-4f, context);
+                if (character.SupportBody != support)
+                    changes++;
+                var speed = character.SupportBody == rightBody ? rightSpeed : leftSpeed ?? 0;
+                Assert.True(MathF.Abs((state.Position.Z - before.Z) / StepSeconds - speed) < 1e-3f, context);
+            }
+
+            Assert.Equal(1, changes);
+        }
+    }
+
+    [Theory]
     [InlineData(0.05f)]
     [InlineData(3)]
     [InlineData(17)]
