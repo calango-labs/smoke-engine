@@ -818,7 +818,27 @@ internal static class CookedWorldSimulator
             var sizeW = maxW - minW;
             var centerW = (minW + maxW) * 0.5f;
 
-            if (e.IsWalkable && e.MeshName is not null &&
+            if (e.HasMeshCollider)
+            {
+                if (e.AssetHash is null || !modelsByHash.TryGetValue(e.AssetHash, out var meshModel))
+                    continue;
+
+                // Cooked scales are positive here, as AuthoredWorld requires, so the winding holds.
+                var source = meshModel.Mesh.Vertices.Span;
+                var world = Matrix4x4.CreateScale(e.WorldScale) *
+                            Matrix4x4.CreateFromQuaternion(e.WorldRotation.Value) *
+                            Matrix4x4.CreateTranslation(e.WorldPosition);
+                var vertices = new Vector3[source.Length];
+                for (var i = 0; i < source.Length; i++)
+                    vertices[i] = Vector3.Transform(new Vector3(source[i].X, source[i].Y, source[i].Z), world);
+                var indices = meshModel.Mesh.Indices.Span;
+                physics.AddStaticMesh(vertices, indices, Vector3.Zero, Quaternion.Identity, surfaceTag: e.SurfaceTag);
+                var signedIndices = new int[indices.Length];
+                for (var i = 0; i < indices.Length; i++)
+                    signedIndices[i] = checked((int)indices[i]);
+                nav.AddTriangles(vertices, signedIndices);
+            }
+            else if (e.IsWalkable && e.MeshName is not null &&
                 e.MeshName.Contains("Ramp", StringComparison.OrdinalIgnoreCase) &&
                 e.AssetHash is not null && modelsByHash.TryGetValue(e.AssetHash, out var rampModel))
             {

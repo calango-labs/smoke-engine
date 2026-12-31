@@ -126,6 +126,17 @@ The engine never hardcodes gameplay names (such as `PlayerSpawn`, `BossRoom`, or
 }
 ```
 
+## Mesh colliders and surface tags
+
+A node with `collision: true` cooks to an oriented box. Two more node extras change that:
+
+| Extra | Value | Effect |
+| --- | --- | --- |
+| `meshCollider` | `true` | Collides with the mesh triangles instead of its box, for banked turns, loops and tunnels. Faces are one-sided, like rendered faces. |
+| `surfaceTag` | whole number, 0 to 4294967295 | Reported as `PhysicsRayHit.SurfaceTag` and `VehicleWheelState.SurfaceTag`. The game defines the meaning. Split a track into one mesh per surface. |
+
+`GlbWorldMappingProfile` renames both keys. The box heuristics for spawn and collider overlaps skip mesh colliders.
+
 ## CI Integration Example (GitHub Actions)
 
 ```yaml

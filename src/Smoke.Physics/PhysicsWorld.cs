@@ -46,6 +46,7 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
     private bool[] _hasStaticFilter = new bool[64];
     private int _vehicleBodyCount;
     private int _triggerColliderCount;
+    private int _taggedStaticCount;
     private readonly List<PhysicsBodyId> _overlapScratch = [];
     private TriggerOverlapEvent[] _triggerEvents = [];
     private int _triggerEventCount;
@@ -321,6 +322,8 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
         RemoveStaticFilter(handle);
         _simulation.Statics.Remove(handle);
         _statics.Remove(handle);
+        if (record.UserTag != 0)
+            _taggedStaticCount--;
 
         if (record.UsesSharedShape)
         {
@@ -971,6 +974,7 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
                 hits[i] = new PhysicsRayHit(closest.Distance, origin + unitDirection * closest.Distance, closest.Normal, body)
                 {
                     Layer = GetFilter(collidable).Layer,
+                    SurfaceTag = GetSurfaceTag(collidable),
                     IsCharacter = character is not null,
                     Character = character
                 };
@@ -1035,6 +1039,7 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
                 hits[i] = new PhysicsRayHit(raw.Distance, raw.HitPosition, raw.Normal, body)
                 {
                     Layer = GetFilter(collidable).Layer,
+                    SurfaceTag = GetSurfaceTag(collidable),
                     IsCharacter = character is not null,
                     Character = character
                 };
@@ -1187,6 +1192,7 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
             hit = new PhysicsRayHit(closest.Distance, origin + unitDirection * closest.Distance, closest.Normal, body)
             {
                 Layer = GetFilter(closest.Collidable).Layer,
+                SurfaceTag = GetSurfaceTag(closest.Collidable),
                 IsCharacter = character is not null,
                 Character = character
             };
@@ -1238,6 +1244,7 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
         hit = new PhysicsRayHit(closest.Distance, origin + unitDirection * closest.Distance, closest.Normal, body)
         {
             Layer = GetFilter(closest.Collidable).Layer,
+            SurfaceTag = GetSurfaceTag(closest.Collidable),
             IsCharacter = character is not null,
             Character = character
         };
@@ -1285,6 +1292,7 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
         Array.Clear(_hasStaticFilter);
         _vehicleBodyCount = 0;
         _triggerColliderCount = 0;
+        _taggedStaticCount = 0;
         _triggerEventCount = 0;
         _previousBodyOverlapCount = 0;
         _characterContacts?.Clear();
@@ -1515,6 +1523,8 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
     {
         var id = new PhysicsStaticId(handle.Value, Interlocked.Increment(ref s_staticGeneration));
         _statics.Add(handle, new StaticRecord(id, usesSharedShape, zoneKind, userTag));
+        if (userTag != 0)
+            _taggedStaticCount++;
         SetStaticFilter(handle, filter);
         return id;
     }

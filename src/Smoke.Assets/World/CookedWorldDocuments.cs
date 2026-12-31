@@ -1,6 +1,7 @@
 using Smoke.Core;
 using System.Numerics;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Smoke.Assets.World;
 
@@ -207,7 +208,9 @@ public sealed record CookedRegionEntity(
     string? Interaction,
     string? TargetRegion,
     string? TargetPortal,
-    CookedExtraProperty[] Extras)
+    CookedExtraProperty[] Extras,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool HasMeshCollider = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] uint SurfaceTag = 0)
 {
     public string EffectiveId => !string.IsNullOrWhiteSpace(SemanticId) ? SemanticId : LocalKey;
 }

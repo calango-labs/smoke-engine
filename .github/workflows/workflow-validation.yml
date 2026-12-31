@@ -41,4 +41,5 @@ jobs:
           tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" -color
       - name: Check module coverage and reviewer configuration
-        run: python3 tools/review-guidance.py --check
+        shell: pwsh
+        run: ./tools/review-guidance.ps1 -Check

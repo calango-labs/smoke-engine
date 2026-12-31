@@ -404,7 +404,8 @@ public static class GlbWorldPipeline
             fields.Add("meshAsset");
         if (!a.MaterialNames.SequenceEqual(b.MaterialNames, StringComparer.Ordinal))
             fields.Add("materials");
-        if (a.HasCollision != b.HasCollision || !ColliderEqual(a.Collider, b.Collider))
+        if (a.HasCollision != b.HasCollision || !ColliderEqual(a.Collider, b.Collider) ||
+            a.HasMeshCollider != b.HasMeshCollider || a.SurfaceTag != b.SurfaceTag)
             fields.Add("collision");
         if (a.IsWalkable != b.IsWalkable ||
             !string.Equals(a.Role, b.Role, StringComparison.Ordinal) ||
@@ -883,6 +884,8 @@ public static class GlbWorldPipeline
             string? meshName = null;
             string[] materialNames = [];
             CookedColliderBox? collider = null;
+            var hasMeshCollider = false;
+            var surfaceTag = 0u;
             var entityMin = worldPos;
             var entityMax = worldPos;
 
@@ -919,16 +922,43 @@ public static class GlbWorldPipeline
                 regionMin = Vector3.Min(regionMin, entityMin);
                 regionMax = Vector3.Max(regionMax, entityMax);
 
+                if (hasCollision && !TryReadSurfaceTag(node, mapping.SurfaceTagKey, out surfaceTag))
+                {
+                    findings.Add(new WorldDiagnostic(
+                        "COLLIDER_INVALID_SURFACE_TAG", WorldValidationSeverity.Error, WorldValidationCategory.ContentIssue,
+                        $"Collider node '{node.Name}' needs '{mapping.SurfaceTagKey}' to be a whole number from 0 to {uint.MaxValue}.",
+                        RelativeFile: source.RelativePath, RegionId: source.RegionId, SemanticId: semanticId,
+                        NodeIndex: node.SourceNodeIndex, NodePath: nodePath, Field: mapping.SurfaceTagKey));
+                }
+
                 if (hasCollision)
                 {
+                    var wantsMesh = node.TryGetExtraBoolean(mapping.MeshColliderKey, out var meshFlag) && meshFlag;
                     if (hasShear)
                     {
                         findings.Add(new WorldDiagnostic(
                             "COLLIDER_SHEARED_TRANSFORM", WorldValidationSeverity.Error, WorldValidationCategory.ContentIssue,
-                            $"Collider node '{node.Name}' has a sheared world transform and cannot form an exact oriented box collider.",
+                            $"Collider node '{node.Name}' has a sheared world transform and cannot form an exact {(wantsMesh ? "mesh" : "oriented box")} collider.",
                             RelativeFile: source.RelativePath, RegionId: source.RegionId, SemanticId: semanticId,
                             NodeIndex: node.SourceNodeIndex, NodePath: nodePath,
                             Suggestion: "Remove non-uniform parent scale under rotation or apply transforms before export."));
+                    }
+                    else if (wantsMesh)
+                    {
+                        if (!HasTriangleWithArea(meshes[meshIndex], worldScale))
+                        {
+                            findings.Add(new WorldDiagnostic(
+                                "COLLIDER_DEGENERATE_MESH", WorldValidationSeverity.Error, WorldValidationCategory.ContentIssue,
+                                $"Collider node '{node.Name}' has no mesh triangle with an area.",
+                                RelativeFile: source.RelativePath, RegionId: source.RegionId, SemanticId: semanticId,
+                                NodeIndex: node.SourceNodeIndex, NodePath: nodePath));
+                        }
+                        else
+                        {
+                            // Left out of the box heuristics below: the bounds of a loop or banked track are not solid.
+                            hasMeshCollider = true;
+                            colliderCount++;
+                        }
                     }
                     else
                     {
@@ -992,7 +1022,9 @@ public static class GlbWorldPipeline
                 string.IsNullOrWhiteSpace(interaction) ? null : interaction,
                 string.IsNullOrWhiteSpace(targetRegion) ? null : targetRegion,
                 string.IsNullOrWhiteSpace(targetPortal) ? null : targetPortal,
-                cookedExtras);
+                cookedExtras,
+                hasMeshCollider,
+                hasMeshCollider || collider is not null ? surfaceTag : 0u);
         }
 
         // Spatial check 1: spawn inside solid non-walkable obstacle
@@ -1051,6 +1083,13 @@ public static class GlbWorldPipeline
         regionHashInput.Append(source.RegionId).Append('|').Append(ComputeSha256Hex16(bytes)).Append('|');
         foreach (var h in regionSharedHashes.OrderBy(static x => x, StringComparer.Ordinal))
             regionHashInput.Append(h).Append(',');
+        // Only regions that use these features change hash, so earlier cooks of other regions stay valid.
+        for (var i = 0; i < entities.Length; i++)
+        {
+            if (entities[i].HasMeshCollider || entities[i].SurfaceTag != 0)
+                regionHashInput.Append('|').Append(i).Append(':').Append(entities[i].HasMeshCollider ? 'm' : 'b')
+                    .Append(entities[i].SurfaceTag);
+        }
         var regionHash = ComputeSha256Hex16(regionHashInput.ToString());
 
         var cookedRegion = new CookedWorldRegion(
@@ -1091,6 +1130,39 @@ public static class GlbWorldPipeline
             [.. portals],
             [.. regionSharedHashes.OrderBy(static h => h, StringComparer.Ordinal)],
             assetsByHash);
+    }
+
+    // An absent tag is zero; anything but a whole number in range is an authoring mistake.
+    private static bool TryReadSurfaceTag(ImportedSceneNode node, string key, out uint surfaceTag)
+    {
+        surfaceTag = 0;
+        foreach (var extra in node.Extras.Span)
+        {
+            if (!string.Equals(extra.Key, key, StringComparison.Ordinal))
+                continue;
+            if (extra.Kind != ImportedExtraValueKind.Number || extra.NumberValue is < 0 or > uint.MaxValue ||
+                extra.NumberValue != Math.Floor(extra.NumberValue))
+                return false;
+            surfaceTag = (uint)extra.NumberValue;
+        }
+        return true;
+    }
+
+    private static bool HasTriangleWithArea(ImportedMesh mesh, Vector3 scale)
+    {
+        var vertices = mesh.Vertices.Span;
+        var indices = mesh.Indices.Span;
+        for (var i = 0; i + 2 < indices.Length; i += 3)
+        {
+            var a = vertices[(int)indices[i]];
+            var b = vertices[(int)indices[i + 1]];
+            var c = vertices[(int)indices[i + 2]];
+            var origin = new Vector3(a.X, a.Y, a.Z) * scale;
+            var cross = Vector3.Cross(new Vector3(b.X, b.Y, b.Z) * scale - origin, new Vector3(c.X, c.Y, c.Z) * scale - origin);
+            if (cross.LengthSquared() > 1e-12f)
+                return true;
+        }
+        return false;
     }
 
     private static PreparedAssetWork BuildStandaloneMeshAsset(

@@ -31,6 +31,7 @@ public sealed class VehicleController : IDisposable
     private readonly Vector3[] _localWheelOffsets = new Vector3[WheelCount];
     private readonly float[] _wheelSpinRadians = new float[WheelCount];
     private VehicleContactBuffer? _contacts;
+    private IVehicleTireModel? _tireModel;
     private VehicleWheelBuffer _wheels;
     private float _smoothedSteer;
     private float _steerVelocity;
@@ -108,6 +109,29 @@ public sealed class VehicleController : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         _contacts ??= VehicleContactTracker.Attach(_world, ChassisBodyId);
     }
+
+    /// <summary>
+    /// Replaces the default tire forces and visual wheel spin with slip-based tires, a drivetrain and aerodynamics.
+    /// Suspension, anti-roll, steering, sleep and contacts are unchanged. Only callers of this method keep the
+    /// implementation in a Native AOT build. <see cref="VehicleSettings.MaxDriveForceNewtons"/>,
+    /// <see cref="VehicleSettings.LateralGripCoefficient"/> and <see cref="VehicleSettings.RollingResistance"/> no
+    /// longer apply, and gearing and drag set the forward top speed.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">A parameter is invalid.</exception>
+    /// <exception cref="InvalidOperationException">Wheel dynamics are already enabled.</exception>
+    public VehicleWheelDynamics EnableWheelDynamics(in VehicleDynamicsSettings settings)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_tireModel is not null)
+            throw new InvalidOperationException("Wheel dynamics are already enabled on this vehicle.");
+        settings.Validate();
+        var dynamics = new VehicleWheelDynamics(_world, ChassisBodyId, Settings, settings, CaptureState().ForwardSpeedMetersPerSecond);
+        _tireModel = dynamics;
+        return dynamics;
+    }
+
+    /// <summary>The object returned by <see cref="EnableWheelDynamics"/>, or null for the default tire model.</summary>
+    public VehicleWheelDynamics? WheelDynamics => _tireModel as VehicleWheelDynamics;
 
     /// <summary>Consumes contacts from the last world step, retaining any events that do not fit.</summary>
     public int DrainContacts(Span<VehicleContact> destination) => _contacts?.Drain(destination) ?? 0;
@@ -194,6 +218,7 @@ public sealed class VehicleController : IDisposable
             _smoothedSteer = 0f;
             _steerVelocity = 0f;
             _idleRestSeconds = 0f;
+            _tireModel?.Rest();
         }
         State = CaptureState();
     }
@@ -232,7 +257,7 @@ public sealed class VehicleController : IDisposable
         }
 
         // Critically damped steering response so keyboard/gamepad input feels stable at speed for any dt.
-        SpringDamper.StepCriticallyDamped(ref _smoothedSteer, ref _steerVelocity, targetSteer, smoothTimeSeconds: 0.12f, deltaSeconds);
+        SpringDamper.StepCriticallyDamped(ref _smoothedSteer, ref _steerVelocity, targetSteer, Settings.SteeringSmoothTimeSeconds ?? 0.12f, deltaSeconds);
 
         var body = _world.GetBodyState(ChassisBodyId);
         var chassisPos = body.Position;
@@ -251,7 +276,8 @@ public sealed class VehicleController : IDisposable
         var wheelMass = Settings.ChassisMassKg * wheelShare;
 
         var forwardSpeed = Vector3.Dot(linearVel, chassisForward);
-        var speedSteerFactor = Math.Clamp(1f - MathF.Abs(forwardSpeed) / (Settings.MaxForwardSpeedMetersPerSecond * 1.6f), 0.38f, 1f);
+        var speedSteerFactor = Math.Clamp(1f - MathF.Abs(forwardSpeed) / (Settings.MaxForwardSpeedMetersPerSecond * (Settings.SpeedSteerFadeRange ?? 1.6f)),
+            Settings.MinSpeedSteerFactor ?? 0.38f, 1f);
         var steerYaw = -_smoothedSteer * Settings.MaxSteerAngleRadians * speedSteerFactor;
         float frontLeftSteer, frontRightSteer;
         if (twoWheel)
@@ -272,6 +298,8 @@ public sealed class VehicleController : IDisposable
             for (var i = 0; i < wheelCount; i++)
                 speedScale = MathF.Min(speedScale, wheelConditions[i].SpeedLimitScale);
         }
+
+        _tireModel?.BeginStep(_wheelSpinRadians, deltaSeconds);
 
         for (var i = 0; i < wheelCount; i++)
         {
@@ -348,79 +376,87 @@ public sealed class VehicleController : IDisposable
                 wheelForward = ProjectOntoPlane(wheelForward, hit.Normal, chassisForward);
                 wheelRight = ProjectOntoPlane(wheelRight, hit.Normal, chassisRight);
 
-                // 2. Lateral tire friction.
-                var lateralSpeed = Vector3.Dot(pointVelocity, wheelRight);
-                var rearHandbrakeGrip = !isFront && input.Handbrake ? 0.30f : 1.0f;
-                var lateralResponse = Math.Clamp(Settings.LateralGripCoefficient * gripScale * rearHandbrakeGrip * deltaSeconds, 0f, 0.92f);
-                var maxLateralImpulse = MathF.Max(normalForce, wheelMass * 9.81f) * 1.25f * gripScale * rearHandbrakeGrip * deltaSeconds;
-                // Damp the sideways slip and resist gravity's pull across the slope, or the vehicle slides sideways downhill.
-                var lateralGravity = Vector3.Dot(wheelGravityImpulse, wheelRight);
-                var lateralImpulseMag = Math.Clamp(-lateralSpeed * wheelMass * lateralResponse - lateralGravity, -maxLateralImpulse, maxLateralImpulse);
-
-                // 3. Longitudinal drive, braking, handbrake, and rolling resistance.
-                var longitudinalSpeed = Vector3.Dot(pointVelocity, wheelForward);
-                var longitudinalImpulseMag = 0f;
-                // Braking to a stop also cancels gravity's pull along the slope, so a braked vehicle stays put instead of creeping.
-                var holdImpulse = -longitudinalSpeed * wheelMass - Vector3.Dot(wheelGravityImpulse, wheelForward);
-                var coasting = MathF.Abs(throttle) <= 0.01f || powerScale <= 0.001f;
-
-                if (input.Handbrake || brake > 0.01f)
+                if (_tireModel is { } tireModel)
                 {
-                    var brakeStrength = input.Handbrake ? 1.0f : brake;
-                    var maxBrakeImpulse = (Settings.MaxBrakeForceNewtons * wheelShare) * brakeStrength * gripScale * deltaSeconds;
-                    longitudinalImpulseMag = Math.Clamp(holdImpulse, -maxBrakeImpulse, maxBrakeImpulse);
-                }
-                else if (coasting && MathF.Abs(longitudinalSpeed) < StandstillHoldSpeedMetersPerSecond)
-                {
-                    // Nearly stopped without throttle: hold on the brakes, as an automatic does, so it does not roll downhill.
-                    var maxBrakeImpulse = (Settings.MaxBrakeForceNewtons * wheelShare) * gripScale * deltaSeconds;
-                    longitudinalImpulseMag = Math.Clamp(holdImpulse, -maxBrakeImpulse, maxBrakeImpulse);
-                }
-                else if (MathF.Abs(throttle) > 0.01f && powerScale > 0.001f)
-                {
-                    // Reverse braking when throttle opposes current travel direction.
-                    var opposingMotion = (throttle > 0f && longitudinalSpeed < -0.5f) || (throttle < 0f && longitudinalSpeed > 0.5f);
-                    if (opposingMotion)
-                    {
-                        var maxBrakeImpulse = (Settings.MaxBrakeForceNewtons * wheelShare) * gripScale * deltaSeconds;
-                        var stopImpulse = -longitudinalSpeed * wheelMass;
-                        longitudinalImpulseMag = Math.Clamp(stopImpulse, -maxBrakeImpulse, maxBrakeImpulse);
-                    }
-                    else
-                    {
-                        var speedLimit = throttle >= 0f
-                            ? Settings.MaxForwardSpeedMetersPerSecond * Math.Clamp(0.55f + 0.45f * gripScale, 0.55f, 1.0f)
-                            : Settings.MaxReverseSpeedMetersPerSecond * Math.Clamp(0.65f + 0.35f * gripScale, 0.65f, 1.0f);
-                        var speedRatio = Math.Clamp(MathF.Abs(longitudinalSpeed) / MathF.Max(speedLimit * speedScale, 0.5f), 0f, 1f);
-                        var torqueFade = MathF.Max(0f, 1f - speedRatio * speedRatio);
-                        var driveForce = throttle * (Settings.MaxDriveForceNewtons * wheelShare) * powerScale * gripScale * torqueFade;
-                        longitudinalImpulseMag = driveForce * deltaSeconds;
-                    }
+                    tireModel.SetContact(i, new VehicleTireContact(forcePoint, wheelForward, wheelRight, pointVelocity,
+                        normalForce, gripScale, condition.ExtraRollingResistance, compressionRatio));
                 }
                 else
                 {
-                    // Coasting: natural rolling resistance.
-                    longitudinalImpulseMag = -longitudinalSpeed * wheelMass * Math.Clamp(Settings.RollingResistance * deltaSeconds, 0f, 0.85f);
+                    // 2. Lateral tire friction.
+                    var lateralSpeed = Vector3.Dot(pointVelocity, wheelRight);
+                    var rearHandbrakeGrip = !isFront && input.Handbrake ? 0.30f : 1.0f;
+                    var lateralResponse = Math.Clamp(Settings.LateralGripCoefficient * gripScale * rearHandbrakeGrip * deltaSeconds, 0f, 0.92f);
+                    var maxLateralImpulse = MathF.Max(normalForce, wheelMass * 9.81f) * 1.25f * gripScale * rearHandbrakeGrip * deltaSeconds;
+                    // Damp the sideways slip and resist gravity's pull across the slope, or the vehicle slides sideways downhill.
+                    var lateralGravity = Vector3.Dot(wheelGravityImpulse, wheelRight);
+                    var lateralImpulseMag = Math.Clamp(-lateralSpeed * wheelMass * lateralResponse - lateralGravity, -maxLateralImpulse, maxLateralImpulse);
+
+                    // 3. Longitudinal drive, braking, handbrake, and rolling resistance.
+                    var longitudinalSpeed = Vector3.Dot(pointVelocity, wheelForward);
+                    var longitudinalImpulseMag = 0f;
+                    // Braking to a stop also cancels gravity's pull along the slope, so a braked vehicle stays put instead of creeping.
+                    var holdImpulse = -longitudinalSpeed * wheelMass - Vector3.Dot(wheelGravityImpulse, wheelForward);
+                    var coasting = MathF.Abs(throttle) <= 0.01f || powerScale <= 0.001f;
+
+                    if (input.Handbrake || brake > 0.01f)
+                    {
+                        var brakeStrength = input.Handbrake ? 1.0f : brake;
+                        var maxBrakeImpulse = (Settings.MaxBrakeForceNewtons * wheelShare) * brakeStrength * gripScale * deltaSeconds;
+                        longitudinalImpulseMag = Math.Clamp(holdImpulse, -maxBrakeImpulse, maxBrakeImpulse);
+                    }
+                    else if (coasting && MathF.Abs(longitudinalSpeed) < StandstillHoldSpeedMetersPerSecond)
+                    {
+                        // Nearly stopped without throttle: hold on the brakes, as an automatic does, so it does not roll downhill.
+                        var maxBrakeImpulse = (Settings.MaxBrakeForceNewtons * wheelShare) * gripScale * deltaSeconds;
+                        longitudinalImpulseMag = Math.Clamp(holdImpulse, -maxBrakeImpulse, maxBrakeImpulse);
+                    }
+                    else if (MathF.Abs(throttle) > 0.01f && powerScale > 0.001f)
+                    {
+                        // Reverse braking when throttle opposes current travel direction.
+                        var opposingMotion = (throttle > 0f && longitudinalSpeed < -0.5f) || (throttle < 0f && longitudinalSpeed > 0.5f);
+                        if (opposingMotion)
+                        {
+                            var maxBrakeImpulse = (Settings.MaxBrakeForceNewtons * wheelShare) * gripScale * deltaSeconds;
+                            var stopImpulse = -longitudinalSpeed * wheelMass;
+                            longitudinalImpulseMag = Math.Clamp(stopImpulse, -maxBrakeImpulse, maxBrakeImpulse);
+                        }
+                        else
+                        {
+                            var speedLimit = throttle >= 0f
+                                ? Settings.MaxForwardSpeedMetersPerSecond * Math.Clamp(0.55f + 0.45f * gripScale, 0.55f, 1.0f)
+                                : Settings.MaxReverseSpeedMetersPerSecond * Math.Clamp(0.65f + 0.35f * gripScale, 0.65f, 1.0f);
+                            var speedRatio = Math.Clamp(MathF.Abs(longitudinalSpeed) / MathF.Max(speedLimit * speedScale, 0.5f), 0f, 1f);
+                            var torqueFade = MathF.Max(0f, 1f - speedRatio * speedRatio);
+                            var driveForce = throttle * (Settings.MaxDriveForceNewtons * wheelShare) * powerScale * gripScale * torqueFade;
+                            longitudinalImpulseMag = driveForce * deltaSeconds;
+                        }
+                    }
+                    else
+                    {
+                        // Coasting: natural rolling resistance.
+                        longitudinalImpulseMag = -longitudinalSpeed * wheelMass * Math.Clamp(Settings.RollingResistance * deltaSeconds, 0f, 0.85f);
+                    }
+
+                    longitudinalImpulseMag -= longitudinalSpeed * wheelMass * condition.ExtraRollingResistance * deltaSeconds;
+
+                    // Combined tire friction circle (Kamm's circle) so simultaneous hard cornering + braking/throttle share traction.
+                    var totalImpulseSq = lateralImpulseMag * lateralImpulseMag + longitudinalImpulseMag * longitudinalImpulseMag;
+                    var maxCombinedImpulse = MathF.Max(maxLateralImpulse, (Settings.MaxBrakeForceNewtons * wheelShare) * gripScale * deltaSeconds);
+                    if (totalImpulseSq > maxCombinedImpulse * maxCombinedImpulse && totalImpulseSq > 1e-8f)
+                    {
+                        var scale = maxCombinedImpulse / MathF.Sqrt(totalImpulseSq);
+                        lateralImpulseMag *= scale;
+                        longitudinalImpulseMag *= scale;
+                    }
+
+                    var tireImpulse = wheelRight * lateralImpulseMag + wheelForward * longitudinalImpulseMag;
+                    if (tireImpulse.LengthSquared() > 1e-8f)
+                        _world.ApplyImpulseAtPoint(ChassisBodyId, tireImpulse, forcePoint);
+
+                    // Spin wheel visually according to longitudinal travel.
+                    _wheelSpinRadians[i] = WrapRadians(_wheelSpinRadians[i] + (longitudinalSpeed / Settings.WheelRadius) * deltaSeconds);
                 }
-
-                longitudinalImpulseMag -= longitudinalSpeed * wheelMass * condition.ExtraRollingResistance * deltaSeconds;
-
-                // Combined tire friction circle (Kamm's circle) so simultaneous hard cornering + braking/throttle share traction.
-                var totalImpulseSq = lateralImpulseMag * lateralImpulseMag + longitudinalImpulseMag * longitudinalImpulseMag;
-                var maxCombinedImpulse = MathF.Max(maxLateralImpulse, (Settings.MaxBrakeForceNewtons * wheelShare) * gripScale * deltaSeconds);
-                if (totalImpulseSq > maxCombinedImpulse * maxCombinedImpulse && totalImpulseSq > 1e-8f)
-                {
-                    var scale = maxCombinedImpulse / MathF.Sqrt(totalImpulseSq);
-                    lateralImpulseMag *= scale;
-                    longitudinalImpulseMag *= scale;
-                }
-
-                var tireImpulse = wheelRight * lateralImpulseMag + wheelForward * longitudinalImpulseMag;
-                if (tireImpulse.LengthSquared() > 1e-8f)
-                    _world.ApplyImpulseAtPoint(ChassisBodyId, tireImpulse, forcePoint);
-
-                // Spin wheel visually according to longitudinal travel.
-                _wheelSpinRadians[i] = WrapRadians(_wheelSpinRadians[i] + (longitudinalSpeed / Settings.WheelRadius) * deltaSeconds);
 
                 _wheels[i] = new VehicleWheelState(
                     isGrounded: true,
@@ -430,7 +466,8 @@ public sealed class VehicleController : IDisposable
                     spinAngleRadians: _wheelSpinRadians[i],
                     hubWorldPosition: hubWorld,
                     contactPoint: hit.Position,
-                    contactNormal: hit.Normal);
+                    contactNormal: hit.Normal,
+                    surfaceTag: hit.SurfaceTag);
             }
             else
             {
@@ -446,6 +483,9 @@ public sealed class VehicleController : IDisposable
                     contactNormal: chassisUp);
             }
         }
+
+        _tireModel?.Step(new VehicleTireStep(throttle, brake, input.Handbrake, powerScale, speedScale,
+            chassisPos, chassisRot, linearVel, forwardSpeed, deltaSeconds));
 
         // Anti-roll bar across front and rear axles on 4-wheel vehicles to reduce body roll in high-speed turns.
         if (!twoWheel)
@@ -475,6 +515,7 @@ public sealed class VehicleController : IDisposable
             if (_idleRestSeconds >= 0.6f)
             {
                 _world.PutBodyToSleep(ChassisBodyId);
+                _tireModel?.Rest();
                 linearVel = Vector3.Zero;
                 angularVel = Vector3.Zero;
                 forwardSpeed = 0f;

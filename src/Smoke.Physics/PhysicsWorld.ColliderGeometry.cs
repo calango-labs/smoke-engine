@@ -11,6 +11,7 @@ public interface IColliderGeometryVisitor
     void Box(Vector3 center, Quaternion orientation, Vector3 halfSize, bool isStatic, bool isTrigger);
     void Capsule(Vector3 center, Quaternion orientation, float radius, float halfLength, bool isCharacter);
     void Sphere(Vector3 center, float radius);
+    /// <summary>A world-space triangle of a static mesh, such as terrain or a track.</summary>
     void TerrainTriangle(Vector3 a, Vector3 b, Vector3 c);
 }
 
@@ -86,7 +87,6 @@ public sealed partial class PhysicsWorld
                 VisitBody(handle, isCharacter: true);
         }
 
-        // Heightmap meshes are stored in world space at the identity pose.
         var terrainMin = observer - new Vector3(terrainRange);
         var terrainMax = observer + new Vector3(terrainRange);
         foreach (var handle in _statics.Keys)
@@ -95,8 +95,15 @@ public sealed partial class PhysicsWorld
             if (item.Shape.Type != Mesh.Id || !Intersects(item.BoundingBox, terrainMin, terrainMax))
                 continue;
             ref var mesh = ref _simulation.Shapes.GetShape<Mesh>(item.Shape.Index);
-            var triangles = new TerrainTriangleVisitor(mesh, visitor);
-            mesh.Tree.GetOverlaps(terrainMin, terrainMax, _pool, ref triangles);
+            // The mesh tree is in the collider's local space, so bring the query box into it.
+            var toLocal = Matrix4x4.CreateFromQuaternion(Quaternion.Conjugate(item.Pose.Orientation));
+            var center = Vector3.Transform((terrainMin + terrainMax) * 0.5f - item.Pose.Position, toLocal);
+            var half = (terrainMax - terrainMin) * 0.5f;
+            var extent = Vector3.Abs(new Vector3(toLocal.M11, toLocal.M12, toLocal.M13)) * half.X +
+                Vector3.Abs(new Vector3(toLocal.M21, toLocal.M22, toLocal.M23)) * half.Y +
+                Vector3.Abs(new Vector3(toLocal.M31, toLocal.M32, toLocal.M33)) * half.Z;
+            var triangles = new TerrainTriangleVisitor(mesh, item.Pose, visitor);
+            mesh.Tree.GetOverlaps(center - extent, center + extent, _pool, ref triangles);
         }
 
         void VisitBody(BodyHandle handle, bool isCharacter)
@@ -133,12 +140,15 @@ public sealed partial class PhysicsWorld
         bounds.Min.Y <= max.Y && bounds.Max.Y >= min.Y &&
         bounds.Min.Z <= max.Z && bounds.Max.Z >= min.Z;
 
-    private struct TerrainTriangleVisitor(Mesh mesh, IColliderGeometryVisitor visitor) : IBreakableForEach<int>
+    private struct TerrainTriangleVisitor(Mesh mesh, RigidPose pose, IColliderGeometryVisitor visitor) : IBreakableForEach<int>
     {
         public readonly bool LoopBody(int index)
         {
             ref var triangle = ref mesh.Triangles[index];
-            visitor.TerrainTriangle(triangle.A, triangle.B, triangle.C);
+            visitor.TerrainTriangle(
+                Vector3.Transform(triangle.A, pose.Orientation) + pose.Position,
+                Vector3.Transform(triangle.B, pose.Orientation) + pose.Position,
+                Vector3.Transform(triangle.C, pose.Orientation) + pose.Position);
             return true;
         }
     }

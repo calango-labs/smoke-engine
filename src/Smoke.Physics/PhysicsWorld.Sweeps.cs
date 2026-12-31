@@ -112,6 +112,7 @@ public sealed partial class PhysicsWorld
         hit = new PhysicsRayHit(distance, position, normal, body)
         {
             Layer = GetFilter(handler.Collidable).Layer,
+            SurfaceTag = GetSurfaceTag(handler.Collidable),
             IsCharacter = character is not null,
             Character = character
         };
