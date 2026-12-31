@@ -74,6 +74,11 @@ public sealed class CharacterController : IDisposable
     // The support's velocity when the character left it. Zero while grounded.
     private Vector3 _inheritedVelocity;
 
+    private bool _jumpHeld;
+    private bool _canCoyoteJump;
+    private float _timeSinceGround;
+    private int _airJumps;
+
     /// <param name="world">The world to collide with. The controller uses the Y component of its gravity.</param>
     /// <param name="settings">Validated shape and limits. The controller keeps its own reference.</param>
     /// <param name="feetPosition">The initial bottom of the capsule.</param>
@@ -212,6 +217,7 @@ public sealed class CharacterController : IDisposable
         ClearSupport();
         SupportYawDelta = 0;
         _inheritedVelocity = Vector3.Zero;
+        ResetAirJumps();
     }
 
     private static void RequireFiniteFeet(Vector3 feet,
@@ -251,6 +257,8 @@ public sealed class CharacterController : IDisposable
         var wasGrounded = _grounded;
         var jumped = wasGrounded && input.Jump && _settings.JumpSpeed > 0;
         var vertical = jumped ? _settings.JumpSpeed : wasGrounded ? 0 : _verticalSpeed;
+        if (_settings.CoyoteTime > 0 || _settings.MaxAirJumps > 0)
+            ApplyJumpForgiveness(input.Jump, wasGrounded, deltaSeconds, ref jumped, ref vertical);
         if (!wasGrounded || jumped)
             vertical += _world.Gravity.Y * deltaSeconds;
         var carriedVelocity = wasGrounded ? SupportVelocity : _inheritedVelocity with { Y = vertical };
@@ -295,6 +303,8 @@ public sealed class CharacterController : IDisposable
             vertical = MoveWithSupport(_position - aligned, carriedVelocity, vertical, wasCrushed, deltaSeconds);
         if (_grounded)
             _inheritedVelocity = Vector3.Zero;
+        else if (wasGrounded)
+            _canCoyoteJump = !jumped;
         _verticalSpeed = _grounded ? 0 : vertical;
         _velocity = (_position - start) / deltaSeconds;
         if (_position != start && _contactProxy is { } movedProxy)
@@ -324,6 +334,7 @@ public sealed class CharacterController : IDisposable
         ClearSupport();
         SupportYawDelta = 0;
         _inheritedVelocity = Vector3.Zero;
+        ResetAirJumps();
         _velocity = (_position - start) / deltaSeconds;
         if (_position != start && _contactProxy is { } movedProxy)
             _world.MoveCharacterProxy(movedProxy, _position + _centerHeight * Vector3.UnitY);
@@ -337,6 +348,49 @@ public sealed class CharacterController : IDisposable
         _disposed = true;
         if (_contactProxy is { } proxy)
             _world.RemoveCharacterProxy(proxy);
+    }
+
+    private void ResetAirJumps()
+    {
+        _canCoyoteJump = false;
+        _timeSinceGround = 0;
+        _airJumps = 0;
+    }
+
+    /// <summary>Limits jumps to new presses and adds the ones allowed after leaving the ground.</summary>
+    private void ApplyJumpForgiveness(bool held, bool wasGrounded, float deltaSeconds, ref bool jumped, ref float vertical)
+    {
+        var pressed = held && !_jumpHeld;
+        _jumpHeld = held;
+        if (wasGrounded)
+        {
+            ResetAirJumps();
+            if (jumped && !pressed)
+            {
+                jumped = false;
+                vertical = 0;
+            }
+
+            return;
+        }
+
+        // Half a step of slack keeps rounding in the accumulated time from adding or losing a step.
+        var inTime = _canCoyoteJump && _timeSinceGround + deltaSeconds * 0.5f < _settings.CoyoteTime;
+        _timeSinceGround += deltaSeconds;
+        if (!pressed || _settings.JumpSpeed <= 0)
+            return;
+        if (inTime)
+        {
+            // The same jump as from the ground, including the vertical speed of the platform the character left.
+            vertical = _settings.JumpSpeed + _inheritedVelocity.Y;
+            _canCoyoteJump = false;
+        }
+        else if (_airJumps < _settings.MaxAirJumps)
+        {
+            vertical = MathF.Max(vertical, _settings.JumpSpeed);
+            _canCoyoteJump = false;
+            _airJumps++;
+        }
     }
 
     private void ClearSupport()

@@ -447,7 +447,7 @@ public sealed class CharacterMovingPlatformTests
     {
         using var world = CreateWorld();
         var platform = world.AddKinematicBox(new(20, 1, 20), new(0, 4.5f, 0), Quaternion.Identity);
-        using var character = new CharacterController(world, s_settings with { EnableCharacterContacts = true }, new(1, 5, 1));
+        using var character = new CharacterController(world, s_settings with { EnableCharacterContacts = true, CoyoteTime = 0.1f, MaxAirJumps = 1 }, new(1, 5, 1));
         Run(0, 1_000);
         var before = GC.GetAllocatedBytesForCurrentThread();
         Run(1_000, 6_000);
