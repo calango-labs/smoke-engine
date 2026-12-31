@@ -26,6 +26,28 @@ public readonly struct Entity : IEquatable<Entity>
         set => Owner.SetPosition(Index, value);
     }
 
+    /// <summary>
+    /// World rotation of the entity and its attached parts, stored normalized. Defaults to <see cref="Quaternion.Identity"/>.
+    /// The first non-default orientation or scale set after sealing may allocate once.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">The quaternion is non-finite or has a near-zero norm.</exception>
+    public Quaternion Orientation
+    {
+        get => Owner.GetOrientation(Index);
+        set => Owner.SetOrientation(Index, value);
+    }
+
+    /// <summary>
+    /// Multiplier applied over each part's <see cref="MeshVisual.Scale"/> and attachment offset. Defaults to <see cref="Vector3.One"/>.
+    /// The first non-default orientation or scale set after sealing may allocate once.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">An axis is non-finite or not positive.</exception>
+    public Vector3 Scale
+    {
+        get => Owner.GetScale(Index);
+        set => Owner.SetScale(Index, value);
+    }
+
     public bool Visible
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -48,10 +70,12 @@ public readonly record struct EntityPart(
     Vector3 Scale,
     BoundingBox3 LocalBounds);
 
-/// <summary>Translation-only scene that batches entities by shared mesh for instanced rendering. Populate during Load.</summary>
+/// <summary>Scene that batches entities by shared mesh for instanced rendering. Populate during Load.</summary>
 public sealed class GameScene
 {
     private readonly record struct Part(int Root, Vector3 Offset, int BatchIndex, int InstanceIndex, int Next);
+
+    private record struct EntityTransform(Quaternion Orientation, Vector3 Scale);
 
     private sealed class BatchGroup(
         MeshData mesh,
@@ -79,6 +103,9 @@ public sealed class GameScene
     private readonly List<int> _dirty = [];
     private bool[]? _queued;
     private IViewportRenderer? _attachedRenderer;
+    // Both stay null until a scene uses transforms. Part scales keep each visual's own scale, indexed like _parts.
+    private List<EntityTransform>? _transforms;
+    private List<Vector3>? _partScales;
 
     public int EntityCount => _visible.Count;
     public int BatchCount => _batches.Count;
@@ -121,7 +148,7 @@ public sealed class GameScene
         {
             var part = _parts[i];
             var batch = _batches[part.BatchIndex];
-            var scale = batch.Instances[part.InstanceIndex].Scale;
+            var scale = _partScales is { } partScales ? partScales[i] : batch.Instances[part.InstanceIndex].Scale;
             destination[--writeIndex] = new EntityPart(
                 batch.Mesh.Name,
                 part.Offset,
@@ -142,6 +169,7 @@ public sealed class GameScene
         _loadPositions.Add(position);
         _visible.Add(true);
         _firstPart.Add(-1);
+        _transforms?.Add(new EntityTransform(Quaternion.Identity, Vector3.One));
         AddPart(index, visual, position, Vector3.Zero, tint);
         return new Entity(this, index);
     }
@@ -166,6 +194,7 @@ public sealed class GameScene
         int instanceIndex = batch.Instances.Count;
         batch.Instances.Add(new ViewportMeshInstance(worldPosition, Quaternion.Identity, visual.Scale) { Tint = tint });
         _parts.Add(new Part(root, offset, batchIndex, instanceIndex, _firstPart[root]));
+        _partScales?.Add(visual.Scale);
         _firstPart[root] = _parts.Count - 1;
     }
 
@@ -290,6 +319,73 @@ public sealed class GameScene
         }
     }
 
+    internal Quaternion GetOrientation(int index) =>
+        _transforms is { } transforms ? transforms[index].Orientation : Quaternion.Identity;
+
+    internal Vector3 GetScale(int index) =>
+        _transforms is { } transforms ? transforms[index].Scale : Vector3.One;
+
+    internal void SetOrientation(int index, Quaternion orientation)
+    {
+        var current = GetOrientation(index);
+        if (current == orientation) return;
+        orientation = NormalizeOrientation(orientation);
+        if (current == orientation) return;
+        CollectionsMarshal.AsSpan(EnsureTransforms())[index].Orientation = orientation;
+        MarkDirty(index);
+    }
+
+    internal void SetScale(int index, Vector3 scale)
+    {
+        ArgumentOutOfRangeException.ThrowIfNotFinitePositive(scale.X);
+        ArgumentOutOfRangeException.ThrowIfNotFinitePositive(scale.Y);
+        ArgumentOutOfRangeException.ThrowIfNotFinitePositive(scale.Z);
+        if (GetScale(index) == scale) return;
+        EnsurePartScales();
+        CollectionsMarshal.AsSpan(EnsureTransforms())[index].Scale = scale;
+        MarkDirty(index);
+    }
+
+    /// <summary>Allocates transform storage up front so later orientation and scale writes do not allocate.</summary>
+    internal void ReserveTransforms()
+    {
+        EnsureTransforms();
+        EnsurePartScales();
+    }
+
+    private static Quaternion NormalizeOrientation(Quaternion value)
+    {
+        // Double precision keeps large finite components from overflowing the norm.
+        double x = value.X, y = value.Y, z = value.Z, w = value.W;
+        double lengthSquared = x * x + y * y + z * z + w * w;
+        if (!double.IsFinite(lengthSquared) || lengthSquared < 1e-12)
+            throw new ArgumentOutOfRangeException(nameof(value), value, "Orientation requires a finite quaternion with a non-zero norm.");
+        double inverse = 1d / Math.Sqrt(lengthSquared);
+        return new Quaternion((float)(x * inverse), (float)(y * inverse), (float)(z * inverse), (float)(w * inverse));
+    }
+
+    private List<EntityTransform> EnsureTransforms()
+    {
+        if (_transforms is { } existing) return existing;
+        var transforms = new List<EntityTransform>(_visible.Count);
+        CollectionsMarshal.SetCount(transforms, _visible.Count);
+        CollectionsMarshal.AsSpan(transforms).Fill(new EntityTransform(Quaternion.Identity, Vector3.One));
+        return _transforms = transforms;
+    }
+
+    // Must run before the first non-unit scale reaches an instance, while instances still hold the visual scale.
+    private void EnsurePartScales()
+    {
+        if (_partScales is not null) return;
+        var partScales = new List<Vector3>(_parts.Count);
+        for (int i = 0; i < _parts.Count; i++)
+        {
+            var part = _parts[i];
+            partScales.Add(_batches[part.BatchIndex].Instances[part.InstanceIndex].Scale);
+        }
+        _partScales = partScales;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void SetVisible(int index, bool visible)
     {
@@ -357,12 +453,19 @@ public sealed class GameScene
         {
             var part = _parts[i];
             var batch = _batches[part.BatchIndex];
-            var instance = Resolve(in part, batch.Instances[part.InstanceIndex]);
+            var instance = Resolve(i, in part, batch.Instances[part.InstanceIndex]);
             batch.Instances[part.InstanceIndex] = instance;
             if (configurePreview)
             {
-                min = Vector3.Min(min, instance.Position + batch.BoundsMin * instance.Scale);
-                max = Vector3.Max(max, instance.Position + batch.BoundsMax * instance.Scale);
+                if (instance.Orientation == Quaternion.Identity)
+                {
+                    min = Vector3.Min(min, instance.Position + batch.BoundsMin * instance.Scale);
+                    max = Vector3.Max(max, instance.Position + batch.BoundsMax * instance.Scale);
+                }
+                else
+                {
+                    IncludeRotatedBounds(in instance, batch.BoundsMin, batch.BoundsMax, ref min, ref max);
+                }
             }
         }
 
@@ -460,8 +563,44 @@ public sealed class GameScene
         return removed;
     }
 
-    private ViewportMeshInstance Resolve(in Part part, ViewportMeshInstance current) =>
-        current with { Position = GetPosition(part.Root) + part.Offset, Visible = _visible[part.Root] };
+    // Center and extents of the scaled box, rotated through the absolute values of the rotation matrix.
+    private static void IncludeRotatedBounds(
+        in ViewportMeshInstance instance,
+        Vector3 boundsMin,
+        Vector3 boundsMax,
+        ref Vector3 min,
+        ref Vector3 max)
+    {
+        var rotation = Matrix4x4.CreateFromQuaternion(instance.Orientation);
+        var center = instance.Position + Vector3.Transform((boundsMin + boundsMax) * 0.5f * instance.Scale, rotation);
+        var half = (boundsMax - boundsMin) * 0.5f * instance.Scale;
+        var extents =
+            Vector3.Abs(new Vector3(rotation.M11, rotation.M12, rotation.M13)) * half.X +
+            Vector3.Abs(new Vector3(rotation.M21, rotation.M22, rotation.M23)) * half.Y +
+            Vector3.Abs(new Vector3(rotation.M31, rotation.M32, rotation.M33)) * half.Z;
+        min = Vector3.Min(min, center - extents);
+        max = Vector3.Max(max, center + extents);
+    }
+
+    private ViewportMeshInstance Resolve(int partIndex, in Part part, ViewportMeshInstance current) =>
+        _transforms is null
+            ? current with { Position = GetPosition(part.Root) + part.Offset, Visible = _visible[part.Root] }
+            : ResolveTransformed(partIndex, in part, current);
+
+    private ViewportMeshInstance ResolveTransformed(int partIndex, in Part part, ViewportMeshInstance current)
+    {
+        var transform = _transforms![part.Root];
+        var offset = part.Offset * transform.Scale;
+        if (transform.Orientation != Quaternion.Identity)
+            offset = Vector3.Transform(offset, transform.Orientation);
+        return current with
+        {
+            Position = GetPosition(part.Root) + offset,
+            Orientation = transform.Orientation,
+            Scale = _partScales is { } partScales ? partScales[partIndex] * transform.Scale : current.Scale,
+            Visible = _visible[part.Root]
+        };
+    }
 
     public void Draw(IViewportRenderer renderer)
     {
@@ -472,7 +611,7 @@ public sealed class GameScene
             {
                 var part = _parts[i];
                 var batch = _batches[part.BatchIndex];
-                var instance = Resolve(in part, batch.Instances[part.InstanceIndex]);
+                var instance = Resolve(i, in part, batch.Instances[part.InstanceIndex]);
                 batch.Instances[part.InstanceIndex] = instance;
                 renderer.SetMeshBatchInstance(batch.Handle, part.InstanceIndex, instance);
             }
