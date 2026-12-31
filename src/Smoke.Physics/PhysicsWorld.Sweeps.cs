@@ -160,6 +160,31 @@ public sealed partial class PhysicsWorld
     }
 
     /// <summary>
+    /// Sweeps an upright capsule against one kinematic body while both move, the body with <paramref name="velocity"/>. The end poses
+    /// are exact. Between them the capsule follows a straight line in the body's frame.
+    /// </summary>
+    internal bool SweepCapsuleAgainstMoving(in Capsule capsule, Vector3 center, Vector3 displacement, CollidableReference body,
+        BodyVelocity velocity, float deltaSeconds, out bool startsOverlapping)
+    {
+        var reference = _simulation.Bodies.GetBodyReference(body.BodyHandle);
+        var turn = -velocity.Angular * deltaSeconds;
+        var fromBody = center + displacement - reference.Pose.Position - velocity.Linear * deltaSeconds;
+        var angle = turn.Length();
+        if (angle > 0)
+            fromBody = Vector3.Transform(fromBody, Quaternion.CreateFromAxisAngle(turn / angle, angle));
+        var relativeMove = reference.Pose.Position + fromBody - center;
+        startsOverlapping = false;
+        if (relativeMove == Vector3.Zero && angle == 0)
+            return false;
+
+        var handler = new ClosestSweepHit { World = this, LayerMask = CollisionLayer.All, IncludeOtherCharacters = true, Only = body.Packed };
+        _simulation.Sweep(capsule, new RigidPose(center), new BodyVelocity(relativeMove, turn), 1, _pool, ref handler,
+            SweepMinimumProgression, SweepConvergenceThreshold, SweepMaximumIterations);
+        startsOverlapping = handler.StartsOverlapping;
+        return handler.Found;
+    }
+
+    /// <summary>
     /// Checks whether a vertical capsule overlaps any collider matching <paramref name="layerMask"/>.
     /// Does not mutate physics state or teleport any body.
     /// </summary>
@@ -372,7 +397,9 @@ public sealed partial class PhysicsWorld
         return (bounds.Min, bounds.Max);
     }
 
-    private CharacterController? GetCharacterProxy(CollidableReference collidable) =>
+    internal BodyVelocity GetBodyVelocity(CollidableReference body) => _simulation.Bodies.GetBodyReference(body.BodyHandle).Velocity;
+
+    internal CharacterController? GetCharacterProxy(CollidableReference collidable) =>
         collidable.Mobility == CollidableMobility.Kinematic && _characterContacts is not null &&
         _characterContacts.TryGetValue(collidable.BodyHandle, out var contact) ? contact.Controller : null;
 
@@ -402,6 +429,8 @@ public sealed partial class PhysicsWorld
         public bool HasIgnoredBody;
         public int IgnoredBodyHandle;
         public uint IgnoredNonCollidingGroup;
+        /// <summary>When nonzero, only the collidable with this packed reference is tested.</summary>
+        public uint Only;
         /// <summary>When set, colliders that do not collide with this filter are skipped.</summary>
         public CollisionFilter? CharacterFilter;
         public bool Found;
@@ -441,6 +470,8 @@ public sealed partial class PhysicsWorld
 
         private readonly bool IsIgnored(CollidableReference collidable)
         {
+            if (Only != 0)
+                return Only != collidable.Packed;
             var filter = World.GetFilter(collidable);
             var layer = filter.Layer;
             if ((IgnoreTriggers && (layer & CollisionLayer.Trigger) != 0) ||

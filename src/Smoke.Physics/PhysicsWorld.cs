@@ -360,6 +360,30 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
         return RegisterDynamicBody(_simulation.Bodies.Add(description), filter ?? CollisionFilter.DefaultDynamic);
     }
 
+    /// <summary>Adds an oriented kinematic box at rest given its full dimensions, world-space center and orientation.</summary>
+    /// <remarks>
+    /// Contacts and gravity never move the body. Move it with <see cref="DriveKinematicBody"/>, for example as a
+    /// platform, lift or door. <paramref name="filter"/> defaults to <see cref="CollisionFilter.DefaultDynamic"/>,
+    /// because queries limited to <see cref="CollisionLayer.WorldStatic"/> expect geometry that stays in place.
+    /// </remarks>
+    public PhysicsBodyId AddKinematicBox(
+        Vector3 size,
+        Vector3 position,
+        Quaternion orientation,
+        CollisionFilter? filter = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var box = CreateBox(size, position);
+        var unitOrientation = ValidateUnitQuaternion(orientation, nameof(orientation));
+
+        // Bepu may put a body below its sleep threshold to sleep before integrating a newly driven velocity, which
+        // would stall slow platforms. This threshold lets only a body that is effectively at rest sleep.
+        var shape = _simulation.Shapes.Add(box);
+        var description = BodyDescription.CreateKinematic(new RigidPose(position, unitOrientation),
+            new CollidableDescription(shape), new BodyActivityDescription(1e-10f));
+        return RegisterDynamicBody(_simulation.Bodies.Add(description), filter ?? CollisionFilter.DefaultDynamic);
+    }
+
     /// <summary>Adds a dynamic multi-box compound body (e.g. tiered vehicle chassis + cab) with shifted inertia.</summary>
     public PhysicsBodyId AddDynamicCompoundBox(
         ReadOnlySpan<(Vector3 Size, Vector3 LocalOffset, float Mass)> parts,
@@ -821,6 +845,8 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
             ? _threadDispatcher
             : null;
         _simulation.Timestep(deltaSeconds, dispatcher);
+        if (_characterContacts is { Count: > 0 })
+            CompleteCharacterSteps();
         if (_vehicleContactTracker is { } postVehicleTracker)
             postVehicleTracker.FlushPostStep();
         if (_previousBodyOverlapCount > 0)

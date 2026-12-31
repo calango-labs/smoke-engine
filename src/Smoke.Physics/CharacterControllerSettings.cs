@@ -1,3 +1,5 @@
+using Smoke.Extensions;
+
 namespace Smoke.Physics;
 
 /// <summary>Shape and movement limits for a <see cref="CharacterController"/>. Distances are meters, speeds meters per second.</summary>
@@ -21,6 +23,17 @@ public sealed record CharacterControllerSettings
 
     /// <summary>The upward speed a jump request sets while grounded. Zero disables jumping.</summary>
     public float JumpSpeed { get; init; } = 5f;
+
+    /// <summary>How long, in seconds, after losing the ground without jumping a jump still counts as a ground jump. Zero disables it.</summary>
+    /// <remarks>
+    /// Rounded to the nearest whole number of steps. When this or <see cref="MaxAirJumps"/> is set, every jump needs a
+    /// new press: a step with <see cref="CharacterInput.Jump"/> after one without it.
+    /// </remarks>
+    public float CoyoteTime { get; init; }
+
+    /// <summary>How many times the character can jump again before landing. Zero disables air jumps.</summary>
+    /// <remarks>An air jump sets the upward speed to <see cref="JumpSpeed"/>, unless the character already rises faster.</remarks>
+    public int MaxAirJumps { get; init; }
 
     /// <summary>The horizontal force, in newtons, applied to a dynamic body the character walks into. Zero disables pushing.</summary>
     public float PushForce { get; init; }
@@ -50,6 +63,8 @@ public sealed record CharacterControllerSettings
             throw new ArgumentOutOfRangeException(nameof(MaxSlopeDegrees), "The slope limit must be between 0 and 90 degrees.");
         RequireNonNegative(GroundSnapDistance, nameof(GroundSnapDistance));
         RequireNonNegative(JumpSpeed, nameof(JumpSpeed));
+        ArgumentOutOfRangeException.ThrowIfNotFiniteNonNegative(CoyoteTime);
+        ArgumentOutOfRangeException.ThrowIfNegative(MaxAirJumps);
         RequireNonNegative(PushForce, nameof(PushForce));
         RequirePositive(VehicleContactMassKg, nameof(VehicleContactMassKg));
         RequirePositive(ContactSkin, nameof(ContactSkin));

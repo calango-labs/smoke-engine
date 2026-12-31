@@ -4,7 +4,11 @@ namespace Smoke.Physics;
 
 /// <summary>A character's movement request for one fixed step.</summary>
 /// <param name="HorizontalVelocity">Desired velocity in meters per second: X maps to world X and Y to world Z.</param>
-/// <param name="Jump">Requests a jump. It applies only when the character starts the step grounded.</param>
+/// <param name="Jump">
+/// Requests a jump while the button is held. It applies when the character starts the step grounded, so by default a
+/// held request jumps again after each landing. <see cref="CharacterControllerSettings.CoyoteTime"/> and
+/// <see cref="CharacterControllerSettings.MaxAirJumps"/> allow it in the air and make each jump need a new press.
+/// </param>
 public readonly record struct CharacterInput(Vector2 HorizontalVelocity, bool Jump = false);
 
 /// <summary>A character's resolved state after a step.</summary>

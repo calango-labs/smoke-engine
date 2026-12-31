@@ -49,17 +49,19 @@ public sealed partial class PhysicsWorld
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         // AddCharacterProxy owns a unique shape for the lifetime of this body.
-        var shape = _simulation.Bodies.GetBodyReference(handle).Collidable.Shape;
-        _simulation.Shapes.GetShape<Capsule>(shape.Index) = capsule;
-        MoveCharacterProxy(handle, center);
+        var body = _simulation.Bodies.GetBodyReference(handle);
+        _simulation.Shapes.GetShape<Capsule>(body.Collidable.Shape.Index) = capsule;
+        MoveCharacterProxy(handle, center, body.Velocity.Linear);
     }
 
-    internal void MoveCharacterProxy(BodyHandle handle, Vector3 center)
+    /// <param name="velocity">Moves the proxy during the next world step only, see <see cref="CompleteCharacterSteps"/>.</param>
+    internal void MoveCharacterProxy(BodyHandle handle, Vector3 center, Vector3 velocity = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var body = _simulation.Bodies.GetBodyReference(handle);
         body.Awake = true;
         body.Pose.Position = center;
+        body.Velocity.Linear = velocity;
         body.UpdateBounds();
     }
 
@@ -74,6 +76,25 @@ public sealed partial class PhysicsWorld
             contact.Displacement = Vector3.Zero;
             contact.Distance = 0f;
         }
+    }
+
+    /// <summary>Reads the pose and velocity of a body that can carry a character. Fails for removed and dynamic bodies.</summary>
+    internal bool TryGetKinematicMotion(PhysicsBodyId body, out RigidPose pose, out BodyVelocity velocity)
+    {
+        if (IsBodyValid(body))
+        {
+            var reference = _simulation.Bodies.GetBodyReference(new BodyHandle(body.Handle));
+            if (reference.Kinematic)
+            {
+                pose = reference.Pose;
+                velocity = reference.Velocity;
+                return true;
+            }
+        }
+
+        pose = default;
+        velocity = default;
+        return false;
     }
 
     internal Vector3 TakeCharacterPush(BodyHandle handle)
@@ -108,6 +129,12 @@ public sealed partial class PhysicsWorld
         }
     }
 
+    private void CompleteCharacterSteps()
+    {
+        foreach (var contact in _characterContacts!.Values)
+            contact.Controller.CompleteWorldStep();
+    }
+
     private bool CollectCharacterPush<TManifold>(CollidablePair pair, ref TManifold manifold)
         where TManifold : unmanaged, IContactManifold<TManifold>
     {
@@ -125,14 +152,15 @@ public sealed partial class PhysicsWorld
             return (layer & CollisionLayer.Deformable) != 0;
 
         var body = _simulation.Bodies.GetBodyReference(other.BodyHandle);
-        var offsetA = characterIsA ? _simulation.Bodies.GetBodyReference(character.BodyHandle).Pose.Position - body.Pose.Position : Vector3.Zero;
+        var proxy = _simulation.Bodies.GetBodyReference(character.BodyHandle);
+        var offsetA = characterIsA ? proxy.Pose.Position - body.Pose.Position : Vector3.Zero;
         for (var index = 0; index < manifold.Count; index++)
         {
             manifold.GetContact(index, out var offset, out var normal, out var depth, out _);
             // Bepu's normal points from B to A. Convert it to the direction from the dynamic body into the character.
             if (!characterIsA)
                 normal = -normal;
-            var contactVelocity = body.Velocity.Linear + Vector3.Cross(body.Velocity.Angular, offset + offsetA);
+            var contactVelocity = body.Velocity.Linear + Vector3.Cross(body.Velocity.Angular, offset + offsetA) - proxy.Velocity.Linear;
             var approach = Vector3.Dot(contactVelocity, normal);
             if (approach <= 0)
                 continue;

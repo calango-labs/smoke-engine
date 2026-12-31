@@ -243,6 +243,9 @@ public sealed class PhysicsTests
     public void CharacterReplaysDeterministically() => CharacterControllerCases.ValidateDeterministicReplay();
 
     [Fact]
+    public void CharacterRidesAndJumpsFromMovingPlatform() => CharacterControllerCases.ValidateMovingPlatform();
+
+    [Fact]
     public void InvalidCharacterInputsAreRejected() => CharacterControllerCases.ValidateCharacterArguments();
 
     [Fact]
