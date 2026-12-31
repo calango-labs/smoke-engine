@@ -17,15 +17,30 @@ public abstract class Game : GameSubsystem
     private GraphicsQualitySettings _pendingGraphicsQuality;
     private int _hasPendingGraphicsQuality;
 
+    /// <summary>The window that runs this game. Unavailable in the constructor: reading it before the game is attached throws.</summary>
     protected ApplicationWindow Window => _window ?? throw new InvalidOperationException(
         "Window is not available until the game is attached to a host.");
+    /// <summary>The effective settings last applied to the renderer, after locks. Change them with <see cref="SetGraphicsQuality(GraphicsQualityLevel)"/>.</summary>
     public GraphicsQualitySettings GraphicsQuality { get; private set; } = GraphicsQualitySettings.Preset(GraphicsQualityLevel.High);
+    /// <summary>Presets, locks and mappers used to resolve quality changes. A running game holds its own copy of <see cref="GraphicsOptions.Profile"/>.</summary>
     public GraphicsQualityProfile GraphicsProfile => _graphicsProfile ??= new GraphicsQualityProfile();
+    /// <summary>The scene drawn automatically each frame. Add entities during <see cref="Load"/>. It is sealed when loading ends.</summary>
     protected GameScene Scene { get; } = new();
     internal bool IsSceneSealed => Scene.IsSealed;
+    /// <summary>The default camera, submitted each frame before <see cref="Draw"/>. Call <see cref="ISceneRenderQueue.SetCamera"/> in Draw to replace it.</summary>
     protected FollowCameraController Camera { get; } = new();
+    /// <summary>Movement held on the keyboard, with a length of at most 1.
+    /// X is D minus A, Y is E minus Q, and Z is S minus W, so W points to -Z.</summary>
     protected Vector3 Movement { get; private set; }
 
+    /// <summary>Creates the game, opens its window and runs until the window closes.</summary>
+    /// <remarks>
+    /// Call it from the main thread, which owns the window and renderer until the game ends. Supports Windows and macOS.
+    /// To run game logic without a window, use <see cref="GameWindow"/> and its Step method.
+    /// </remarks>
+    /// <param name="configure">Sets options before the window is created. Later changes to the options have no effect.</param>
+    /// <param name="cancellationToken">Ends the game and cancels the returned task.</param>
+    /// <exception cref="PlatformNotSupportedException">The platform is neither Windows nor macOS.</exception>
     public static Task RunAsync<T>(Action<GameOptions>? configure = null, CancellationToken cancellationToken = default)
         where T : Game, new()
     {
@@ -34,6 +49,7 @@ public abstract class Game : GameSubsystem
         return RunAsyncCore<T>(configuration, cancellationToken);
     }
 
+    /// <summary>Runs the game with default options until the window closes or <paramref name="cancellationToken"/> is canceled.</summary>
     public static Task RunAsync<T>(CancellationToken cancellationToken) where T : Game, new() =>
         RunAsync<T>(null, cancellationToken);
 
@@ -50,8 +66,16 @@ public abstract class Game : GameSubsystem
             cancellationToken: cancellationToken);
     }
 
+    /// <summary>Override to create entities and load resources. Runs once, before the first <see cref="Update"/>.</summary>
+    /// <remarks>
+    /// <see cref="RunAsync{T}(Action{GameOptions}, CancellationToken)"/> calls it on a worker thread while the window shows a loading screen.
+    /// Do not call the renderer here. Use <see cref="ConfigureRenderer"/> instead.
+    /// <see cref="Restart"/> is not called afterwards, so call it from here to share the initial setup.
+    /// </remarks>
     protected virtual void Load() { }
 
+    /// <summary>Asynchronous alternative to <see cref="Load"/>, with the same threading rules. The default implementation calls Load.</summary>
+    /// <param name="cancellationToken">Canceled when the window closes during loading.</param>
     protected virtual ValueTask LoadAsync(CancellationToken cancellationToken)
     {
         Load();
@@ -62,17 +86,28 @@ public abstract class Game : GameSubsystem
     /// Called once per event on the window thread. Held movement keys are polled separately.</summary>
     protected internal virtual bool HandleInput(in InputEvent input) => false;
 
+    /// <summary>Advances the game by one fixed step. It can run zero or several times per rendered frame, and does not run while paused or minimized.</summary>
+    /// <param name="deltaTime">The constant step duration in seconds, 1/60 by default. It is not the frame time.</param>
     protected abstract void Update(float deltaTime);
+    /// <summary>Override to return the game to its initial state. Called when R is pressed, unless <see cref="HandleInput"/> consumes the key.
+    /// Entities stay in the scene, so reset their positions and visibility here.</summary>
     protected virtual void Restart() { }
+    /// <summary>Override to release resources when the game ends. It also runs when loading fails, so some fields may still be unset.</summary>
     protected virtual void Unload() { }
 
+    /// <summary>Asynchronous alternative to <see cref="Unload"/>. The default implementation calls Unload.</summary>
+    /// <param name="cancellationToken">Not canceled during normal shutdown.</param>
     protected virtual ValueTask UnloadAsync(CancellationToken cancellationToken)
     {
         Unload();
         return ValueTask.CompletedTask;
     }
 
+    /// <summary>Override to set up lighting, atmosphere and other renderer state. Runs once on the renderer thread,
+    /// after <see cref="Load"/> and the initial graphics quality, and before the scene is uploaded.</summary>
     protected virtual void ConfigureRenderer(IViewportRenderer renderer) { }
+    /// <summary>Override to submit per-frame rendering such as overlays or a custom camera. Runs once per rendered frame on the renderer thread,
+    /// after the frame's updates and after <see cref="Scene"/> and <see cref="Camera"/> are submitted. Change game state in <see cref="Update"/>.</summary>
     protected virtual void Draw(IViewportRenderer renderer) { }
 
     protected sealed override void OnInitialize()

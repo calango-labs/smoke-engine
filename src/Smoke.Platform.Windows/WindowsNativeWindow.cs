@@ -261,7 +261,7 @@ public static unsafe partial class WindowsNativeWindow
         int x, int y, int width, int height, nint parent, nint menu, nint instance, nint parameter);
 
     /// <summary>
-    /// Turns relative mouse look on or off for a window: while on, <see cref="InputEventKind.MouseMove"/> becomes
+    /// Turns relative mouse look on or off for a window: while on, <see cref="InputEventKind.MousePosition"/> becomes
     /// <see cref="InputEventKind.MouseDelta"/> events and the pointer is held at the centre of the client area.
     /// </summary>
     public static void SetRelativeMouse(nint handle, bool enabled)

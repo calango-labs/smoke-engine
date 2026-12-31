@@ -751,12 +751,17 @@ public interface IFrameCapture
 /// <summary>Graphics-API-agnostic viewport renderer contract shared by runtime applications, demos, and tools.</summary>
 public interface IViewportRenderer : IRenderSettings, ISceneRenderQueue, IUIRenderer, IFrameCapture, IMaterialShaderRegistry, IDisposable
 {
+    /// <summary>The name of the graphics device.</summary>
     string DeviceName { get; }
     /// <summary>Resolve the rendering adapter on the renderer thread, even before the first frame.</summary>
     GraphicsDeviceInfo? GetSelectedDevice() => null;
+    /// <summary>The width of the render output in pixels.</summary>
     uint Width { get; }
+    /// <summary>The height of the render output in pixels.</summary>
     uint Height { get; }
+    /// <summary>The number of frames presented, not counting loading frames.</summary>
     ulong PresentedFrameCount { get; }
+    /// <summary>The name of the current mesh or batch preview, for diagnostics.</summary>
     string MeshName { get; }
 
     /// <summary>True while the first scene is still uploading behind a loading screen; the host skips application updates.</summary>
@@ -767,6 +772,7 @@ public interface IViewportRenderer : IRenderSettings, ISceneRenderQueue, IUIRend
     /// <summary>Keeps the loading screen active while the application prepares CPU-side scene data before registering GPU batches.</summary>
     void SetExternalSceneLoading(bool active, float progress = 0f) { }
 
+    /// <summary>Renders and presents one frame for a drawable size in pixels. The runtime calls this. Games submit their work in Game.Draw.</summary>
     void RenderFrame(uint width, uint height);
 }
 
