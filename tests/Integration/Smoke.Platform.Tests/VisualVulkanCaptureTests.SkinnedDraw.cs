@@ -501,7 +501,7 @@ public sealed partial class VisualVulkanCaptureTests
         EnsureVulkanOrSkipOrFail();
         var root = SkinnedOutputDirectory("motion");
         var captures = new Dictionary<SkinnedMotion, SkinnedCapture>();
-        foreach (var motion in Enum.GetValues<SkinnedMotion>())
+        foreach (var motion in Enum.GetValues<SkinnedMotion>().Where(static m => SkinnedTimingEnabled || m < SkinnedMotion.NearMovePlain))
             captures[motion] = await CaptureSkinnedAsync(root, MotionStages(motion), motion: true, prefix: $"{motion}-");
 
         var pose = Changed(SkinnedMotion.PoseChange, SkinnedMotion.PoseFresh);
@@ -525,8 +525,11 @@ public sealed partial class VisualVulkanCaptureTests
         Log($"MOTION still={stillPixels} firstFrame={firstPixels} firstFrameVsLater={firstLater} respawnHidden={respawnPixels} " +
             $"respawnPlain={plainPixels} settledAfterPoseChange={settledPose}");
         // Recorded, not asserted: the same move from 5 m passes the packing limit and gets no blur at all.
-        var near = Changed(SkinnedMotion.NearMovePlain, SkinnedMotion.NearMoveFresh);
-        Log($"LIMIT 1 m move seen from 5 m: {CountSolidDivergence(near.Actual, near.Reference)}");
+        if (SkinnedTimingEnabled)
+        {
+            var near = Changed(SkinnedMotion.NearMovePlain, SkinnedMotion.NearMoveFresh);
+            Log($"LIMIT 1 m move seen from 5 m: {CountSolidDivergence(near.Actual, near.Reference)}");
+        }
 
         Assert.True(moving >= 100, $"A pose change must blur the moving segments, got {moving} evidence={root}");
         Assert.True(fixedPart <= 4, $"The fixed segment must stay sharp, got {fixedPart} evidence={root}");

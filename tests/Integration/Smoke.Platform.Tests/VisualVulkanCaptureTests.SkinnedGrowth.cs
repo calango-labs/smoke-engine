@@ -14,6 +14,12 @@ namespace Smoke.Platform.Tests;
 
 public sealed partial class VisualVulkanCaptureTests
 {
+    /// <summary>
+    /// Setting <c>SMOKE_SKINNED_TIMING=1</c> repeats the skinned workloads for stable times and records the uncompared motion limit.
+    /// It takes about 30 seconds more.
+    /// </summary>
+    private static bool SkinnedTimingEnabled => Environment.GetEnvironmentVariable("SMOKE_SKINNED_TIMING") == "1";
+
     /// <summary>One presented frame of the growth workload.</summary>
     private readonly record struct GrowthFrame(int Visible, int Drawn, ulong PaletteRingBytes, long UpdateBytes, long RenderBytes,
         double RenderMilliseconds, double PackMilliseconds);
@@ -22,9 +28,8 @@ public sealed partial class VisualVulkanCaptureTests
     /// Shows 1, 9 and 33 of 33 animated poses, then repeats the same steps. The rings only grow in the first pass, so the
     /// second pass isolates the cost of the extra poses from the cost of the growth.
     /// </summary>
-    private sealed class SkinnedGrowthApplication : IRuntimeApplication<IViewportRenderer>
+    private sealed class SkinnedGrowthApplication(int framesPerPhase) : IRuntimeApplication<IViewportRenderer>
     {
-        public const int FramesPerPhase = 90;
         public static readonly int[] Phases = [1, 9, 33, 1, 9, 33];
         private const int PoseCount = 33;
 
@@ -37,7 +42,7 @@ public sealed partial class VisualVulkanCaptureTests
         private SkinnedBatchHandle _batch;
         private int _frame;
 
-        public GrowthFrame[] Frames { get; } = new GrowthFrame[FramesPerPhase * Phases.Length];
+        public GrowthFrame[] Frames { get; } = new GrowthFrame[framesPerPhase * Phases.Length];
         public bool MeasureFrameAllocations => true;
 
         public void Initialize(IViewportRenderer renderer)
@@ -60,8 +65,8 @@ public sealed partial class VisualVulkanCaptureTests
         {
             if (_frame >= Frames.Length)
                 return;
-            var visible = Phases[_frame / FramesPerPhase];
-            if (_frame % FramesPerPhase == 0)
+            var visible = Phases[_frame / framesPerPhase];
+            if (_frame % framesPerPhase == 0)
                 for (var i = 0; i < PoseCount; i++)
                     renderer.SetSkinnedMeshInstance(_batch, i, _instances[i] with { Visible = i < visible });
             for (var i = 0; i < PoseCount; i++)
@@ -74,7 +79,7 @@ public sealed partial class VisualVulkanCaptureTests
             var vulkan = (VulkanViewportRenderer)renderer;
             var waits = vulkan.LastPresentedSubmission;
             var skinning = vulkan.LastPresentedSkinning;
-            Frames[_frame] = new(Phases[_frame / FramesPerPhase], skinning.Instances, _paletteUsage().AllocatedBytes,
+            Frames[_frame] = new(Phases[_frame / framesPerPhase], skinning.Instances, _paletteUsage().AllocatedBytes,
                 timing.UpdateAllocatedBytes, timing.RenderAllocatedBytes,
                 Milliseconds(timing.RenderTicks - waits.FenceWaitTicks - waits.ImageAcquireTicks - waits.QueuePresentTicks),
                 Milliseconds(skinning.PackTicks));
@@ -89,12 +94,14 @@ public sealed partial class VisualVulkanCaptureTests
     public void SkinnedRingGrowthAllocatesNothingInSteadyState()
     {
         EnsureVulkanOrSkipOrFail();
-        const int runs = 7, frames = SkinnedGrowthApplication.FramesPerPhase;
+        var timing = SkinnedTimingEnabled;
+        var frames = timing ? 90 : 12;
+        var runs = timing ? 8 : 1;
         var all = new List<GrowthFrame[]>();
-        // The first run compiles the code paths and is not reported.
-        for (var run = 0; run <= runs; run++)
+        // With timing on, the first run compiles the code paths and is not reported.
+        for (var run = 0; run < runs; run++)
         {
-            var application = new SkinnedGrowthApplication();
+            var application = new SkinnedGrowthApplication(frames);
             var messages = new List<string>();
             SmokeRuntime.Run("Smoke Skinned Growth", 1280, 720, application, messages.Add, new RuntimeOptions
             {
@@ -104,7 +111,7 @@ public sealed partial class VisualVulkanCaptureTests
                 PipelineCacheDirectory = "off"
             });
             Assert.DoesNotContain(messages, IsRendererMessage);
-            if (run > 0)
+            if (run > 0 || !timing)
                 all.Add(application.Frames);
         }
 
@@ -115,7 +122,7 @@ public sealed partial class VisualVulkanCaptureTests
             Assert.All(phaseRuns, f => Assert.All(f, x => Assert.Equal(x.Visible, x.Drawn)));
             var growths = phase == 0 ? [] : all.Select(f => Enumerable.Range(start, frames).Where(i => f[i].PaletteRingBytes != f[i - 1].PaletteRingBytes)
                 .Select(i => i - start).ToArray()).ToArray();
-            var steady = phaseRuns.Select(static f => f[(frames / 2)..]).ToArray();
+            var steady = phaseRuns.Select(f => f[(frames / 2)..]).ToArray();
             Log($"GROWTH phase {phase} visible={SkinnedGrowthApplication.Phases[phase]} pass={(phase < 3 ? "first" : "second")} " +
                 $"ringGrowthFrames=[{(growths.Length == 0 ? "n/a" : string.Join(' ', growths[0]))}] ringBytes={phaseRuns[0][^1].PaletteRingBytes} " +
                 $"managed bytes frame0={Join(phaseRuns.Select(static f => f[0].RenderBytes))} frame1={Join(phaseRuns.Select(static f => f[1].RenderBytes))} " +
