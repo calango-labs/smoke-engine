@@ -324,7 +324,16 @@ public sealed class ImportedScene
             if (jointOfNode.TryGetValue(channel.NodeIndex, out var joint))
                 tracks.Add(new AnimationTrack(joint, channel.Path, channel.Interpolation, channel.Times.Span, channel.Values.Span));
         }
-        return new AnimationClip(animation.Name, skin.Joints.Length, tracks.ToArray());
+        var joints = skin.Joints.Span;
+        var names = new string[joints.Length];
+        var parents = new int[joints.Length];
+        for (var joint = 0; joint < joints.Length; joint++)
+        {
+            var node = Nodes.Span[joints[joint]];
+            names[joint] = node.Name;
+            parents[joint] = node.ParentIndex is int parent && jointOfNode.TryGetValue(parent, out var parentJoint) ? parentJoint : -1;
+        }
+        return new AnimationClip(animation.Name, joints.Length, tracks.ToArray()) { SkeletonLayout = Skeleton.ComputeLayout(names, parents) };
     }
 
     /// <summary>Creates GPU skinning input for the skinned mesh instantiated by a node.</summary>

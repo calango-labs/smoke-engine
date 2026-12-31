@@ -9,7 +9,7 @@ namespace Smoke.Assets;
 /// <summary>A skinned model with its skeleton, clips and sockets. Immutable, so any number of characters and threads can share one.</summary>
 public sealed class SkinnedModelAsset
 {
-    private const float BoundsSamplesPerSecond = 30f;
+    private const float MaximumBoundsStep = 1f / 30f;
 
     private readonly RgbaTextureImage[] _images;
     private readonly MeshTexture[] _textures;
@@ -27,6 +27,13 @@ public sealed class SkinnedModelAsset
     public SkinnedModelAsset(SkinnedMeshData mesh, Skeleton skeleton, ReadOnlySpan<RgbaTextureImage> images,
         ReadOnlySpan<MeshTexture> textures, ReadOnlySpan<AnimationClip> clips, ReadOnlySpan<AssetSocketBinding> sockets,
         float boundsMargin = 0.25f)
+        : this(boundsMargin, mesh, skeleton, images.ToArray(), textures.ToArray(), clips.ToArray(), sockets.ToArray())
+    {
+    }
+
+    /// <summary>Takes the arrays without copying them, so models made by <see cref="WithClips"/> share their images.</summary>
+    private SkinnedModelAsset(float boundsMargin, SkinnedMeshData mesh, Skeleton skeleton, RgbaTextureImage[] images,
+        MeshTexture[] textures, AnimationClip[] clips, AssetSocketBinding[] sockets)
     {
         ArgumentNullException.ThrowIfNull(mesh);
         ArgumentNullException.ThrowIfNull(skeleton);
@@ -40,14 +47,18 @@ public sealed class SkinnedModelAsset
                 throw new ArgumentException(
                     $"Clip '{clip.Name}' animates {clip.JointCount} joints, but model '{mesh.Mesh.Name}' has {skeleton.JointCount}. It belongs to another skeleton.",
                     nameof(clips));
+            if (clip.SkeletonLayout is { } layout && layout != skeleton.Layout)
+                throw new ArgumentException(
+                    $"Clip '{clip.Name}' was made for joints with other names, order or parents than model '{mesh.Mesh.Name}'. It belongs to another skeleton. Retarget it first.",
+                    nameof(clips));
         }
 
         Mesh = mesh;
         Skeleton = skeleton;
-        _images = images.ToArray();
-        _textures = textures.ToArray();
-        _clips = clips.ToArray();
-        _sockets = sockets.ToArray();
+        _images = images;
+        _textures = textures;
+        _clips = clips;
+        _sockets = sockets;
         BoundsMargin = boundsMargin;
         AnimatedBounds = MeasureBounds();
     }
@@ -70,7 +81,9 @@ public sealed class SkinnedModelAsset
     public float BoundsMargin { get; }
 
     /// <summary>
-    /// A model-space box around the bind pose and every clip, sampled 30 times per second, plus <see cref="BoundsMargin"/>.
+    /// A model-space box around the bind pose and every clip, plus <see cref="BoundsMargin"/>. It samples every key and at least
+    /// 30 times per second, and covers the arc between two samples. Joints that turn against each other between two samples can
+    /// leave that arc by a small distance, which the margin absorbs.
     /// The renderer culls with it. Objects held in a socket have their own bounds and do not need to fit.
     /// </summary>
     public BoundingBox3 AnimatedBounds { get; }
@@ -103,17 +116,46 @@ public sealed class SkinnedModelAsset
 
     /// <summary>
     /// Returns a model that also contains <paramref name="clips"/>, for example from a separate animation pack or a mirrored clip.
-    /// The mesh and textures are shared and <see cref="AnimatedBounds"/> is measured again.
+    /// The mesh and textures are shared, also on the GPU within one scene, and <see cref="AnimatedBounds"/> is measured again.
     /// </summary>
-    /// <exception cref="ArgumentException">A clip has a different joint count, so it belongs to another skeleton.</exception>
+    /// <exception cref="ArgumentException">A clip belongs to a skeleton with other joints.</exception>
     public SkinnedModelAsset WithClips(params ReadOnlySpan<AnimationClip> clips) =>
-        new(Mesh, Skeleton, _images, _textures, [.. _clips, .. clips], _sockets, BoundsMargin);
+        new(BoundsMargin, Mesh, Skeleton, _images, _textures, [.. _clips, .. clips], _sockets);
 
     private ArgumentException NotFound(string kind, string name, IEnumerable<string> available)
     {
         var names = string.Join(", ", available);
         return new ArgumentException(
             $"Model '{Mesh.Mesh.Name}' has no {kind} named '{name}'. Available: {(names.Length == 0 ? "none" : names)}.", nameof(name));
+    }
+
+    /// <summary>Every key time, so that no pose of a key is missed, and enough times between them to stay within the maximum step.</summary>
+    private static void CollectSampleTimes(AnimationClip clip, List<float> times)
+    {
+        var keys = new SortedSet<float> { 0f };
+        foreach (var track in clip.Tracks)
+        {
+            foreach (var time in track.Times)
+            {
+                keys.Add(time);
+                // A stepped joint holds its old value until just before the key, while the other joints keep moving.
+                if (track.Interpolation == AnimationInterpolation.Step && time > 0f)
+                    keys.Add(MathF.BitDecrement(time));
+            }
+        }
+
+        times.Clear();
+        foreach (var key in keys)
+        {
+            if (times.Count > 0)
+            {
+                var start = times[^1];
+                var steps = (int)MathF.Ceiling((key - start) / MaximumBoundsStep);
+                for (var step = 1; step < steps; step++)
+                    times.Add(start + (key - start) * step / steps);
+            }
+            times.Add(key);
+        }
     }
 
     private BoundingBox3 MeasureBounds()
@@ -146,16 +188,18 @@ public sealed class SkinnedModelAsset
         var local = new JointTransform[joints];
         var model = new Matrix4x4[joints];
         var palette = new Matrix4x4[joints];
+        var previous = new Vector3[joints * 8];
         SkeletonPose.CopyRestPose(Skeleton, local);
-        IncludePose(ref min, ref max);
+        IncludePose(ref min, ref max, continues: false);
+        var times = new List<float>();
         foreach (var clip in _clips)
         {
-            var steps = Math.Max(1, (int)MathF.Ceiling(clip.Duration * BoundsSamplesPerSecond));
-            for (var step = 0; step <= steps; step++)
+            CollectSampleTimes(clip, times);
+            for (var i = 0; i < times.Count; i++)
             {
                 SkeletonPose.CopyRestPose(Skeleton, local);
-                clip.Sample(clip.Duration * step / steps, local);
-                IncludePose(ref min, ref max);
+                clip.Sample(times[i], local);
+                IncludePose(ref min, ref max, continues: i > 0);
             }
         }
         return new BoundingBox3(min - new Vector3(BoundsMargin), max + new Vector3(BoundsMargin));
@@ -168,7 +212,7 @@ public sealed class SkinnedModelAsset
             jointMax[joint] = Vector3.Max(jointMax[joint], position);
         }
 
-        void IncludePose(ref Vector3 poseMin, ref Vector3 poseMax)
+        void IncludePose(ref Vector3 poseMin, ref Vector3 poseMax, bool continues)
         {
             SkeletonPose.EvaluatePalette(Skeleton, local, model, palette);
             for (var joint = 0; joint < joints; joint++)
@@ -183,6 +227,16 @@ public sealed class SkinnedModelAsset
                         (corner & 4) == 0 ? jointMin[joint].Z : jointMax[joint].Z), palette[joint]);
                     poseMin = Vector3.Min(poseMin, point);
                     poseMax = Vector3.Max(poseMax, point);
+                    ref var last = ref previous[joint * 8 + corner];
+                    if (continues)
+                    {
+                        // Up to half a turn, an arc between two samples stays inside the sphere that has them as poles.
+                        var middle = (last + point) * 0.5f;
+                        var radius = new Vector3(Vector3.Distance(last, point) * 0.5f);
+                        poseMin = Vector3.Min(poseMin, middle - radius);
+                        poseMax = Vector3.Max(poseMax, middle + radius);
+                    }
+                    last = point;
                 }
             }
         }

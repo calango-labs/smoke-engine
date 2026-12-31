@@ -1,5 +1,8 @@
 using Smoke.Animation;
 using Smoke.Assets;
+using Smoke.Characters;
+using Smoke.Graphics.Abstractions;
+using Smoke.Hosting;
 using Smoke.Platform.Tests.VisualTesting;
 using System.Numerics;
 using System.Text.Json.Nodes;
@@ -48,9 +51,8 @@ public sealed class SkinnedModelAssetTests
             for (var step = 0; step < 47; step++)
                 foreach (ref readonly var v in Column.SkinOnCpu(Column.SamplePalette(name, duration * step / 47f)).Vertices.Span)
                 {
-                    // Samples between the measured ones may stand out by the sagitta of a 1/30 s step.
                     var p = new Vector3(v.X, v.Y, v.Z);
-                    Assert.True(Vector3.Distance(p, Vector3.Clamp(p, tight.AnimatedBounds.Min, tight.AnimatedBounds.Max)) < 0.01f, $"{name} {p}");
+                    Assert.True(Vector3.Distance(p, Vector3.Clamp(p, tight.AnimatedBounds.Min, tight.AnimatedBounds.Max)) < 1e-4f, $"{name} {p}");
                 }
         // Not so loose that culling stops working.
         Assert.InRange(tight.AnimatedBounds.Max.X, 1.3f, 1.9f);
@@ -60,6 +62,91 @@ public sealed class SkinnedModelAssetTests
         Assert.True(Vector3.Distance(tight.AnimatedBounds.Max + new Vector3(1.5f), margin.AnimatedBounds.Max) < 1e-4f);
         Assert.True(Vector3.Distance(tight.AnimatedBounds.Min - new Vector3(0.25f), LoadColumn().AnimatedBounds.Min) < 1e-4f);
         Assert.Throws<ArgumentOutOfRangeException>(() => LoadColumn(boundsMargin: -1f));
+    }
+
+    [Theory]
+    [InlineData("spike")]
+    [InlineData("arc")]
+    [InlineData("step")]
+    public void AnimatedBoundsCoverMotionBetweenRegularSamples(string motion)
+    {
+        const AnimationInterpolation linear = AnimationInterpolation.Linear, step = AnimationInterpolation.Step;
+        AnimationTrack[] tracks = motion switch
+        {
+            // Out and back within 10 ms, away from any multiple of 1/30 s.
+            "spike" => [new(2, AnimationPath.Translation, linear, [0f, 0.51f, 0.515f, 0.52f, 1f],
+                [new(0f, 0.7f, 0f, 0f), new(0f, 0.7f, 0f, 0f), new(3f, 0.7f, 0f, 0f), new(0f, 0.7f, 0f, 0f), new(0f, 0.7f, 0f, 0f)])],
+            // Most of a half turn between two neighboring samples.
+            "arc" => [new(1, AnimationPath.Rotation, linear, [0f, 0.03f], [Turn(-85f), Turn(85f)])],
+            // The tip stays far out until the last moment, while the root carries it on.
+            _ => [new(2, AnimationPath.Translation, step, [0f, 0.03f], [new(4f, 0f, 0f, 0f), Vector4.Zero]),
+                new(1, AnimationPath.Translation, linear, [0f, 0.03f], [Vector4.Zero, new(2f, 0f, 0f, 0f)])],
+        };
+        var clip = new AnimationClip(motion, 3, tracks);
+        var model = LoadColumn(boundsMargin: 0f).WithClips(clip);
+        var bounds = model.AnimatedBounds;
+        var palette = new Matrix4x4[3];
+        var reach = 0f;
+        for (var i = 0; i <= 400; i++)
+        {
+            var local = model.Skeleton.RestPose.ToArray();
+            clip.Sample(clip.Duration * i / 400f, local);
+            SkeletonPose.EvaluatePalette(model.Skeleton, local, new Matrix4x4[3], palette);
+            foreach (ref readonly var v in Column.SkinOnCpu(palette).Vertices.Span)
+            {
+                var p = new Vector3(v.X, v.Y, v.Z);
+                reach = MathF.Max(reach, p.Length());
+                Assert.True(Vector3.Distance(p, Vector3.Clamp(p, bounds.Min, bounds.Max)) < 1e-4f, $"{motion} at sample {i}: {p} outside {bounds}");
+            }
+        }
+        Assert.True(reach > 2f);
+        Assert.True((bounds.Max - bounds.Min).Length() < 5f * reach, $"{bounds} is far larger than the motion.");
+
+        static Vector4 Turn(float degrees)
+        {
+            var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, degrees * MathF.PI / 180f);
+            return new(q.X, q.Y, q.Z, q.W);
+        }
+    }
+
+    [Fact]
+    public void ClipsAndMasksOfAnotherRigWithTheSameJointCountAreRejected()
+    {
+        var model = LoadColumn();
+        // Another file with the same joints fits, whatever its proportions.
+        var twin = LoadColumn(static g => g["nodes"]![4]!["translation"] = new JsonArray(0f, 0.9f, 0f));
+        Assert.Equal(model.Skeleton.Layout, twin.Skeleton.Layout);
+        Assert.Equal(5, model.WithClips(twin.GetClip("Run").WithMetadata(null)).Clips.Length);
+
+        var renamed = LoadColumn(static g => g["nodes"]![4]!["name"] = "Neck");
+        Assert.Equal(3, renamed.Skeleton.JointCount);
+        var clip = Assert.Throws<ArgumentException>(() => model.WithClips(renamed.GetClip("Run")));
+        Assert.Contains("'Run' was made for joints with other names", clip.Message, StringComparison.Ordinal);
+        var locomotion = AnimatedCharacterTests.CreateLocomotion(model);
+        var mask = Assert.Throws<ArgumentException>(() => new CharacterAnimationSet(model, locomotion, null,
+            [new(model.GetClip("Aim"), Mask: BoneMask.FromSubtree(renamed.Skeleton, 0))]));
+        Assert.Contains("mask was made for joints with other names", mask.Message, StringComparison.Ordinal);
+        Assert.Throws<ArgumentException>(() => BoneMask.Union(BoneMask.FromSubtree(model.Skeleton, 0), BoneMask.FromSubtree(renamed.Skeleton, 0)));
+    }
+
+    [Fact]
+    public void ModelsThatShareAMeshAlsoShareTheBatch()
+    {
+        var plain = LoadColumn();
+        var model = new SkinnedModelAsset(plain.Mesh, plain.Skeleton, [new(1, 1, new byte[] { 255, 255, 255, 255 })], [new(0, default)], plain.Clips, []);
+        var lift = new AnimationClip("Lift", 3,
+            [new AnimationTrack(1, AnimationPath.Translation, AnimationInterpolation.Linear, [0f, 1f], [Vector4.Zero, new(0f, 0f, 3f, 0f)])]);
+        var extended = model.WithClips(lift);
+        Assert.True(model.Images.Length > 0 && model.Images.Equals(extended.Images) && model.Textures.Equals(extended.Textures));
+        var scene = new GameScene();
+        var renderer = new RecordingViewportRenderer();
+        _ = new AnimatedCharacter(scene, new(model, AnimatedCharacterTests.CreateLocomotion(model)));
+        _ = new AnimatedCharacter(scene, new(extended, AnimatedCharacterTests.CreateLocomotion(extended)));
+        scene.Initialize(renderer);
+
+        var batch = Assert.Single(renderer.SkinnedBatches);
+        Assert.Equal(2, batch.Instances.Length);
+        Assert.Equal(extended.AnimatedBounds.Max, batch.BoundsMax);
     }
 
     [Fact]

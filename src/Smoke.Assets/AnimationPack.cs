@@ -346,7 +346,7 @@ public sealed class AnimationPack
                 tracks[t] = AnimationTrack.FromNormalizedKeys(joint, path, interpolation, times, values);
             }
             var metadata = ReadClipMetadata(reader, clipNames[c]);
-            clips[c] = new AnimationClip(clipNames[c], jointCount, tracks, metadata);
+            clips[c] = new AnimationClip(clipNames[c], jointCount, tracks, metadata) { SkeletonLayout = skeleton.Layout };
         }
         return new AnimationPack(skeleton, clipNames, clips) { TargetReady = targetReady, _directionOnlyJoints = directionOnly };
     }

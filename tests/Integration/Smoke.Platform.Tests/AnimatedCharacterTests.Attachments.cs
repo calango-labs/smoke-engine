@@ -152,7 +152,18 @@ public sealed partial class AnimatedCharacterTests
         Assert.Throws<ArgumentException>(() => character.Attach(weapon, hand, new(Vector3.Zero, default, Vector3.One)));
         Assert.Equal(Vector3.Zero, weapon.Position);
 
+        var body = character.Entity;
+        body.Scale = new(1f, 1.5f, 1f);
+        // Without attachments any scale is fine.
+        character.Commit();
+        Assert.Contains("uniform scale", Assert.Throws<InvalidOperationException>(
+            () => character.Attach(weapon, hand, Transform3.Identity)).Message, StringComparison.Ordinal);
+        body.Scale = new(1.5f);
         character.Attach(weapon, hand, Transform3.Identity);
+        body.Scale = new(1.5f, 1.5f, 1f);
+        Assert.Contains("uniform scale", Assert.Throws<InvalidOperationException>(character.Commit).Message, StringComparison.Ordinal);
+        body.Scale = Vector3.One;
+        character.Commit();
         Assert.Throws<ArgumentException>(() => character.Attach(weapon, hand, Transform3.Identity));
         var late = scene.Add(Primitives.Cube());
         scene.Seal();

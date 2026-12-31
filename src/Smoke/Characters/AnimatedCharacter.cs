@@ -116,16 +116,17 @@ public sealed class AnimatedCharacter
     /// </summary>
     /// <remarks>
     /// The entity keeps its own culling bounds and visibility: hide it together with the body. Animated joint scale does not reach it,
-    /// but <see cref="Entity.Scale"/> of the character does and should then be uniform.
+    /// but <see cref="Entity.Scale"/> of the character does. It must stay uniform: <see cref="Commit"/> refuses any other scale.
     /// </remarks>
     /// <param name="entity">Another entity of the same scene.</param>
     /// <param name="socket">A joint or node of the model, from <see cref="SkinnedModelAsset.GetSocket"/>.</param>
     /// <param name="grip">The entity's place relative to the socket, in model units. <see cref="Transform3.Identity"/> puts its origin on the socket.</param>
-    /// <exception cref="InvalidOperationException">The scene is sealed.</exception>
+    /// <exception cref="InvalidOperationException">The scene is sealed, or the character's scale is not uniform.</exception>
     /// <exception cref="ArgumentException">The entity or socket cannot be used, or the entity is already attached to this character.</exception>
     public void Attach(Entity entity, in AssetSocketBinding socket, in Transform3 grip)
     {
-        _scene.EnsureLoading();
+        if (_scene.IsSealed)
+            throw new InvalidOperationException("Attach entities while loading, before the scene is sealed.");
         if (!_scene.Contains(entity) || entity == Entity)
             throw new ArgumentException("Expected another entity in the character's scene.", nameof(entity));
         foreach (ref readonly var attached in _attachments.AsSpan())
@@ -143,6 +144,7 @@ public sealed class AnimatedCharacter
         if (grip.Orientation.LengthSquared() < 1e-6f)
             throw new ArgumentException("The grip needs a non-zero orientation.", nameof(grip));
 
+        RequireUniformScale();
         _attachments = [.. _attachments, new Attachment(entity, socket, grip with { Orientation = Quaternion.Normalize(grip.Orientation) })];
         PlaceAttachments();
     }
@@ -215,8 +217,11 @@ public sealed class AnimatedCharacter
     /// <summary>
     /// Draws the current <see cref="LocalPose"/> at the current place from the next frame on, and moves the attached entities with it.
     /// </summary>
+    /// <exception cref="InvalidOperationException">An entity is attached and the character's scale is not uniform.</exception>
     public void Commit()
     {
+        if (_attachments.Length > 0)
+            RequireUniformScale();
         var skeleton = _set.Model.Skeleton;
         SkeletonPose.EvaluatePalette(skeleton, _localPose, _modelTransforms, _scene.EditPalette(Entity));
         var entity = Entity;
@@ -248,6 +253,14 @@ public sealed class AnimatedCharacter
         Entity.ResetMotion();
         foreach (ref readonly var attachment in _attachments.AsSpan())
             attachment.Entity.ResetMotion();
+    }
+
+    // Position, orientation and scale cannot express the shear that another scale gives to a turned entity.
+    private void RequireUniformScale()
+    {
+        var scale = Entity.Scale;
+        if (MathF.Max(MathF.Abs(scale.X - scale.Y), MathF.Abs(scale.X - scale.Z)) > 1e-4f * MathF.Abs(scale.X))
+            throw new InvalidOperationException($"A character with attached entities needs a uniform scale, but it has {scale}.");
     }
 
     private void PlaceAttachments()

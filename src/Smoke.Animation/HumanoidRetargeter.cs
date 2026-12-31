@@ -193,7 +193,7 @@ public static class HumanoidRetargeter
             }
         }
         if (direct && count == clip.Tracks.Length)
-            return clip;
+            return clip.WithLayout(target.Layout);
         var tracks = new AnimationTrack[count];
         var i = 0;
         foreach (var track in clip.Tracks)
@@ -204,7 +204,7 @@ public static class HumanoidRetargeter
             tracks[i++] = joint == track.Joint ? track :
                 AnimationTrack.FromNormalizedKeys(joint, track.Path, track.Interpolation, track.Times, track.Values);
         }
-        return new AnimationClip(clip.Name, target.JointCount, tracks);
+        return new AnimationClip(clip.Name, target.JointCount, tracks) { SkeletonLayout = target.Layout };
     }
 
     private static bool IsStaticSocket(Skeleton source, AnimationTrack track)
@@ -349,7 +349,7 @@ public static class HumanoidRetargeter
             tracks.Add(new AnimationTrack(map[index].Target, AnimationPath.Rotation, AnimationInterpolation.Linear, times, rotations[index]));
         }
         tracks.Add(new AnimationTrack(hipsTarget, AnimationPath.Translation, AnimationInterpolation.Linear, times, hipsTranslation));
-        return new AnimationClip(clip.Name, target.JointCount, [.. tracks]);
+        return new AnimationClip(clip.Name, target.JointCount, [.. tracks]) { SkeletonLayout = target.Layout };
     }
 
     /// <summary>

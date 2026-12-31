@@ -75,7 +75,7 @@ public readonly struct Entity : IEquatable<Entity>
 }
 
 /// <summary>A skinned mesh, its model-space bounds and optional textures for <see cref="GameScene.AddSkinned"/>.</summary>
-/// <param name="Mesh">The geometry and joint weights. Entities added with an equal visual are drawn as instances.</param>
+/// <param name="Mesh">The geometry and joint weights. Entities added with the same mesh and textures are drawn as instances.</param>
 /// <param name="BoundsMin">The smallest corner that any pose reaches.</param>
 /// <param name="BoundsMax">The largest corner that any pose reaches. The renderer culls with these bounds, so a pose outside them can vanish at the screen edge.</param>
 /// <param name="Images">The images referenced by <paramref name="Textures"/>.</param>
@@ -115,8 +115,8 @@ public sealed class GameScene
         public MeshData Mesh { get; } = mesh;
         public ReadOnlyMemory<RgbaTextureImage> Images { get; } = images;
         public ReadOnlyMemory<MeshTexture> Textures { get; } = textures;
-        public Vector3 BoundsMin { get; } = boundsMin;
-        public Vector3 BoundsMax { get; } = boundsMax;
+        public Vector3 BoundsMin { get; protected set; } = boundsMin;
+        public Vector3 BoundsMax { get; protected set; } = boundsMax;
         public List<ViewportMeshInstance> Instances { get; } = [];
         public MeshBatchHandle Handle { get; set; }
 
@@ -144,7 +144,15 @@ public sealed class GameScene
         private SkinnedBatchHandle _handle;
         private bool _palettesChanged;
 
-        public SkinnedVisual Visual { get; } = visual;
+        /// <summary>Whether both draw the same mesh and textures. Bounds may differ, for example between models with other clips.</summary>
+        public bool Matches(in SkinnedVisual visual) =>
+            ReferenceEquals(_mesh, visual.Mesh) && Images.Equals(visual.Images) && Textures.Equals(visual.Textures);
+
+        public void IncludeBounds(in SkinnedVisual visual)
+        {
+            BoundsMin = Vector3.Min(BoundsMin, visual.BoundsMin);
+            BoundsMax = Vector3.Max(BoundsMax, visual.BoundsMax);
+        }
 
         /// <summary>Reserves the palette of the next instance in its bind pose.</summary>
         public void AddPalette()
@@ -294,7 +302,7 @@ public sealed class GameScene
 
     /// <summary>
     /// Adds a visible entity drawn with GPU skinning, in its bind pose until something animates it. Call it only while loading.
-    /// Entities added with an equal visual share one batch and each keep their own pose.
+    /// Entities added with the same mesh and textures share one batch, culled with the bounds of all of them, and each keep their own pose.
     /// </summary>
     /// <remarks>
     /// The renderer can represent the motion of a skinned instance up to about 5.5% of its view depth per frame. A faster one is drawn
@@ -329,8 +337,11 @@ public sealed class GameScene
     {
         for (int i = 0; i < _batches.Count; i++)
         {
-            if (_batches[i] is SkinnedBatchGroup existing && existing.Visual == visual)
+            if (_batches[i] is SkinnedBatchGroup existing && existing.Matches(in visual))
+            {
+                existing.IncludeBounds(in visual);
                 return i;
+            }
         }
         var batch = new SkinnedBatchGroup(in visual);
         _batches.Add(batch);
@@ -345,10 +356,11 @@ public sealed class GameScene
     /// The joint palette of a skinned entity, one matrix per joint, submitted on the next draw. Write it before the next
     /// <see cref="AddSkinned"/> call, which may move the storage. Once the scene is sealed the storage no longer moves.
     /// </summary>
-    internal Span<Matrix4x4> EditPalette(Entity entity) =>
-        FindSkin(entity.Index, out int instanceIndex) is { } batch
+    /// <exception cref="ArgumentException">The entity was not created by <see cref="AddSkinned"/> in this scene.</exception>
+    public Span<Matrix4x4> EditPalette(Entity entity) =>
+        Contains(entity) && FindSkin(entity.Index, out int instanceIndex) is { } batch
             ? batch.EditPalette(instanceIndex)
-            : throw new ArgumentException("Expected an entity created by AddSkinned.", nameof(entity));
+            : throw new ArgumentException("Expected an entity that this scene created with AddSkinned.", nameof(entity));
 
     private SkinnedBatchGroup? FindSkin(int root, out int instanceIndex)
     {

@@ -311,6 +311,88 @@ public sealed partial class AnimatedCharacterTests
     }
 
     [Fact]
+    public void NoPoseLeaksFromOneStepIntoTheNext()
+    {
+        var tip = BoneMask.FromSubtree(Model.Skeleton, Tip);
+        var set = CreateSet(Model.GetClip("Aim"), new(Model.GetClip("Run"), 0.05f, 0.05f, tip), new CharacterAction(Model.GetClip("Aim"), 0.05f, 0.05f));
+        var used = new AnimatedCharacter(new GameScene(), set);
+        var clean = new AnimatedCharacter(new GameScene(), set);
+        // Masked, whole body, then masked again. The third starts while the second still plays.
+        (int Frame, int Action)[] plays = [(5, 0), (50, 1), (60, 0), (110, 1)];
+        for (var frame = 0; frame < 160; frame++)
+        {
+            foreach (var (at, action) in plays)
+            {
+                if (at != frame)
+                    continue;
+                used.Animator.PlayAction(action);
+                clean.Animator.PlayAction(action);
+            }
+            // Whatever the game or an earlier layer left in the pose must not reach the next step.
+            used.LocalPose.Fill(new(new(9f, 9f, 9f), Quaternion.CreateFromAxisAngle(Vector3.UnitZ, 2f), new(3f)));
+            used.ModelTransforms.Fill(default);
+            var state = frame is > 80 and < 95 ? Airborne() : Grounded(speed: frame % 40 * 0.1f);
+            used.Advance(Step, state, Vector3.UnitZ);
+            clean.Advance(Step, state, Vector3.UnitZ);
+            Assert.True(clean.LocalPose.SequenceEqual(used.LocalPose), $"Frame {frame}");
+            Assert.True(clean.ModelTransforms.SequenceEqual(used.ModelTransforms), $"Frame {frame}");
+        }
+    }
+
+    [Fact]
+    public void RestartNeitherRepeatsNorAddsMarkers()
+    {
+        AnimationMarker<int>[] markers = [new(0f, 1), new(0.5f, 2), new(1f, 3)];
+        var character = new AnimatedCharacter(new GameScene(), CreateSet(null, new CharacterAction(Model.GetClip("Aim"), Markers: markers)));
+        character.Animator.PlayAction(0);
+        Assert.Equal([1, 2], Play(18));
+        character.Restart(default, Vector3.UnitZ);
+        Assert.True(character.Events.IsEmpty);
+        // The interrupted action reports nothing more.
+        Assert.Empty(Play(60));
+        // Playing it again reports every marker once, also right after another restart.
+        for (var round = 0; round < 3; round++)
+        {
+            character.Restart(default, Vector3.UnitZ);
+            character.Animator.PlayAction(0);
+            Assert.Equal([1, 2, 3], Play(60));
+        }
+
+        List<int> Play(int steps)
+        {
+            var events = new List<int>();
+            for (var i = 0; i < steps; i++)
+            {
+                character.Advance(Step, Grounded(), Vector3.UnitZ);
+                events.AddRange(character.Events);
+            }
+            return events;
+        }
+    }
+
+    [Fact]
+    public void CommitWhileLoadingReachesTheFirstFrame()
+    {
+        // Load may pose a character and add others afterwards, which moves the palette storage.
+        var scene = new GameScene();
+        var renderer = new RecordingViewportRenderer();
+        var set = CreateSet();
+        var first = new AnimatedCharacter(scene, set);
+        first.Advance(0.2f, Grounded(new(3f, 0f, 0f), 5f), Vector3.UnitZ);
+        first.Commit();
+        for (var i = 0; i < 40; i++)
+            _ = new AnimatedCharacter(scene, set);
+        first.Commit();
+        scene.Initialize(renderer);
+
+        AssertNear(Column.SamplePalette("Run", 0.2f), renderer.SkinnedBatches[0].Palette(0));
+        AssertNear(Column.SamplePalette("Idle", 0f), renderer.SkinnedBatches[0].Palette(40));
+        Assert.Equal(3f, renderer.SkinnedBatches[0].Instances[0].Position.X);
+        scene.Draw(renderer);
+        Assert.Equal(1, renderer.SkinnedBatches[0].PaletteSubmissions);
+    }
+
+    [Fact]
     public void ForeignClipsMasksAndSkeletonsAreRejected()
     {
         var other = SkinnedModelAssetTests.LoadColumn();
@@ -362,11 +444,11 @@ public sealed partial class AnimatedCharacterTests
 
         events = 0;
         var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 1000; i++)
+        for (var i = 0; i < 2000; i++)
             Run(i);
         Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
         // The workload really played actions, one second each.
-        Assert.InRange(events, 9 * 7, 9 * 12);
+        Assert.InRange(events, 9 * 15, 9 * 24);
 
         void Run(int step)
         {

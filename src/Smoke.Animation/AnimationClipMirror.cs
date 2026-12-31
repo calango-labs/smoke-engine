@@ -88,7 +88,7 @@ public static class AnimationClipMirror
             tracks[joint * 2] = new AnimationTrack(joint, AnimationPath.Translation, AnimationInterpolation.Linear, times, translations[joint]);
             tracks[joint * 2 + 1] = new AnimationTrack(joint, AnimationPath.Rotation, AnimationInterpolation.Linear, times, rotations[joint]);
         }
-        return new AnimationClip(clip.Name + "_Mirrored", count, tracks);
+        return new AnimationClip(clip.Name + "_Mirrored", count, tracks) { SkeletonLayout = skeleton.Layout };
     }
 
     /// <summary>The joint on the other side of the body with the same role, or <paramref name="joint"/> itself on the centre line.</summary>

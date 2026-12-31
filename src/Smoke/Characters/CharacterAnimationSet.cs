@@ -99,5 +99,9 @@ public sealed class CharacterAnimationSet
             throw new ArgumentException(
                 $"The mask covers {mask.JointCount} joints, but model '{Model.Mesh.Mesh.Name}' has {Model.Skeleton.JointCount}. It belongs to another skeleton.",
                 parameter);
+        if (mask?.SkeletonLayout is { } layout && layout != Model.Skeleton.Layout)
+            throw new ArgumentException(
+                $"The mask was made for joints with other names, order or parents than model '{Model.Mesh.Mesh.Name}'. It belongs to another skeleton.",
+                parameter);
     }
 }

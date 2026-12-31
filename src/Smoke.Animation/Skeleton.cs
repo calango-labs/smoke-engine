@@ -59,6 +59,26 @@ public sealed class Skeleton
             _rootParentTransforms[joint] = rootParentTransforms.IsEmpty ? Matrix4x4.Identity : rootParentTransforms[joint];
         _evaluationOrder = CreateEvaluationOrder(_parents);
         _profile = profile;
+        Layout = ComputeLayout(_names, _parents);
+    }
+
+    /// <summary>The <see cref="Layout"/> of a skeleton with these joints. A parent of -1 marks a root.</summary>
+    public static ulong ComputeLayout(ReadOnlySpan<string> names, ReadOnlySpan<int> parents)
+    {
+        if (names.Length != parents.Length)
+            throw new ArgumentException("Every joint requires a parent.", nameof(parents));
+
+        // FNV-1a, so the value is the same in every process.
+        const ulong prime = 1099511628211;
+        var hash = 14695981039346656037;
+        for (var joint = 0; joint < names.Length; joint++)
+        {
+            foreach (var character in names[joint])
+                hash = (hash ^ character) * prime;
+            // No character has this value, so names cannot run into each other.
+            hash = (hash ^ (0x10000u + (uint)(parents[joint] + 1))) * prime;
+        }
+        return hash;
     }
 
     /// <summary>Resolves humanoid landmarks on first use without changing authored joint names.</summary>
@@ -66,6 +86,13 @@ public sealed class Skeleton
         LazyInitializer.EnsureInitialized(ref _humanoid, () => new HumanoidRig(this, _profile));
 
     public int JointCount => _names.Length;
+
+    /// <summary>
+    /// Identifies the joint names, order and hierarchy. Skeletons loaded from different files with the same joints have the same layout,
+    /// even when their rest poses differ.
+    /// </summary>
+    public ulong Layout { get; }
+
     public ReadOnlySpan<string> Names => _names;
     public ReadOnlySpan<int> Parents => _parents;
     public ReadOnlySpan<JointTransform> RestPose => _restPose;

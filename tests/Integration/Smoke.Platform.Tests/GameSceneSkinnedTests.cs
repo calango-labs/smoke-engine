@@ -11,23 +11,26 @@ public sealed class GameSceneSkinnedTests
 {
     private static readonly SkinnedColumnFixture Column = SkinnedColumnFixture.Create();
     private static readonly SkinnedVisual Visual = new(Column.Mesh, Column.AnimatedMin, Column.AnimatedMax);
+    private static readonly SkinnedVisual OtherVisual = Visual with { Mesh = SkinnedColumnFixture.Create().Mesh };
 
     [Fact]
-    public void EqualVisualsShareOneBatchInTheirBindPose()
+    public void VisualsOfOneMeshShareOneBatchInTheirBindPose()
     {
         var scene = new GameScene();
         var renderer = new RecordingViewportRenderer();
         for (var i = 0; i < 9; i++)
             scene.AddSkinned(Visual, new(i, 0, 0), new(1f, 0.5f, i / 9f));
-        var wide = scene.AddSkinned(Visual with { BoundsMax = Visual.BoundsMax + Vector3.One });
-        wide.Scale = new(2f);
+        scene.AddSkinned(Visual with { BoundsMax = Visual.BoundsMax + Vector3.One }, new(4, 0, 0));
+        var other = scene.AddSkinned(OtherVisual);
+        other.Scale = new(2f);
         scene.Initialize(renderer);
 
         Assert.Equal(2, scene.BatchCount);
         Assert.Empty(renderer.Batches);
         var batch = renderer.SkinnedBatches[0];
-        Assert.Equal(9, batch.Instances.Length);
-        Assert.Equal((Visual.BoundsMin, Visual.BoundsMax), (batch.BoundsMin, batch.BoundsMax));
+        Assert.Equal(10, batch.Instances.Length);
+        // The renderer culls every instance with the same box, so it holds the largest one.
+        Assert.Equal((Visual.BoundsMin, Visual.BoundsMax + Vector3.One), (batch.BoundsMin, batch.BoundsMax));
         Assert.Equal(new Vector3(8, 0, 0), batch.Instances[8].Position);
         Assert.Equal(new Vector3(1f, 0.5f, 8 / 9f), batch.Instances[8].Tint);
         Assert.Equal(1, batch.PaletteSubmissions);
@@ -35,7 +38,7 @@ public sealed class GameSceneSkinnedTests
         Assert.Equal(new Vector3(2f), Assert.Single(renderer.SkinnedBatches[1].Instances).Scale);
         // The preview covers the skinned bounds of both ends of the row.
         Assert.Equal(Visual.BoundsMin.X * 2f, renderer.Preview!.Value.Min.X, 1e-4f);
-        Assert.Equal(8 + Visual.BoundsMax.X, renderer.Preview.Value.Max.X, 1e-4f);
+        Assert.Equal(9 + Visual.BoundsMax.X, renderer.Preview.Value.Max.X, 1e-4f);
     }
 
     [Fact]
@@ -123,7 +126,7 @@ public sealed class GameSceneSkinnedTests
         var renderer = new RecordingViewportRenderer { FailingUpload = failingUpload, FailPalettes = failPalettes };
         scene.Add(Primitives.Cube());
         scene.AddSkinned(Visual);
-        scene.AddSkinned(Visual with { BoundsMax = Visual.BoundsMax + Vector3.One });
+        scene.AddSkinned(OtherVisual);
 
         Assert.Throws<InvalidOperationException>(() => scene.InitializeAdditive(renderer));
 
@@ -182,8 +185,11 @@ public sealed class GameSceneSkinnedTests
 
         var prototype = scene.AddSkinned(Visual);
         scene.Attach(prototype, Primitives.Cube());
+        Assert.Throws<ArgumentException>(() => scene.EditPalette(scene.Add(Primitives.Cube())).Length);
+        Assert.Throws<ArgumentException>(() => new GameScene().EditPalette(prototype).Length);
+        Assert.Throws<ArgumentException>(() => scene.EditPalette(default).Length);
         Assert.Throws<ArgumentException>(() => new EntityPool(scene, prototype, 2));
-        Assert.Equal(1, scene.EntityCount);
+        Assert.Equal(2, scene.EntityCount);
         scene.Seal();
         Assert.Throws<InvalidOperationException>(() => scene.AddSkinned(Visual));
     }
