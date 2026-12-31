@@ -36,21 +36,30 @@ public readonly record struct InputEvent(
     ModifierKeys Modifiers = ModifierKeys.None,
     bool IsRepeat = false)
 {
+    /// <summary>The key. Meaningful only when <see cref="Kind"/> is <see cref="InputEventKind.Key"/>.</summary>
     public KeyCode Key => (KeyCode)Code;
+    /// <summary>The button. Meaningful only for <see cref="InputEventKind.GamepadButton"/> events.</summary>
     public GamepadButton GamepadButton => (GamepadButton)Code;
+    /// <summary>The axis. Meaningful only for <see cref="InputEventKind.GamepadAxis"/> events.</summary>
     public GamepadAxis GamepadAxis => (GamepadAxis)Code;
+    /// <summary>The normalized axis value. Meaningful only for <see cref="InputEventKind.GamepadAxis"/> events.</summary>
     public float AxisValue => X;
+    /// <summary>Whether this is an Escape key press, including repeats.</summary>
     public bool IsEscapePressed => Kind == InputEventKind.Key && Code == (int)KeyCode.Escape && IsDown;
 
+    /// <summary>Creates a gamepad connection event. <see cref="IsDown"/> tells whether it connected.</summary>
     public static InputEvent FromGamepadConnected(bool connected, int controllerIndex = 0) =>
         new(InputEventKind.GamepadConnected, Code: controllerIndex, IsDown: connected);
 
+    /// <summary>Creates a gamepad button event.</summary>
     public static InputEvent FromGamepadButton(GamepadButton button, bool isDown) =>
         new(InputEventKind.GamepadButton, Code: (int)button, IsDown: isDown);
 
+    /// <summary>Creates a gamepad axis event from a value in [-1, 1] for sticks or [0, 1] for triggers.</summary>
     public static InputEvent FromGamepadAxis(GamepadAxis axis, float value) =>
         new(InputEventKind.GamepadAxis, Code: (int)axis, X: value);
 
+    /// <summary>Converts pointer movement, the right button, the wheel and loss of focus. Returns null for other events, including the left button.</summary>
     public PointerInput? ToPointerInput() => Kind switch
     {
         InputEventKind.MousePosition => new PointerInput(PointerInputKind.Position, X, Y),

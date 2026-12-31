@@ -1,0 +1,10 @@
+<Project>
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))" />
+  <PropertyGroup>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- Comments are optional: allow undocumented members, undocumented parameters and references to overloads. -->
+    <NoWarn>$(NoWarn);CS1591;CS1573;CS0419</NoWarn>
+    <!-- Report comments that name a missing member or parameter without failing the build. -->
+    <WarningsNotAsErrors>$(WarningsNotAsErrors);CS1572;CS1574;CS1734</WarningsNotAsErrors>
+  </PropertyGroup>
+</Project>

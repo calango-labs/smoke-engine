@@ -68,8 +68,10 @@ public sealed class KeyboardState
     private readonly bool[] _pressed = new bool[256];
     private readonly bool[] _released = new bool[256];
 
+    /// <summary>Whether any key was newly pressed since the last <see cref="EndFrame"/>.</summary>
     public bool WasAnyPressed { get; private set; }
 
+    /// <summary>Applies a window event. Losing focus releases every key. Other events that are not key events are ignored.</summary>
     public void Process(in InputEvent input)
     {
         if (input.Kind == InputEventKind.Focus && !input.IsDown)
@@ -95,11 +97,16 @@ public sealed class KeyboardState
         }
     }
 
+    /// <summary>Whether <paramref name="key"/> is held.</summary>
     public bool IsDown(KeyCode key) => (uint)key < (uint)_down.Length && _down[(int)key];
+    /// <summary>Whether either Shift key is held.</summary>
     public bool IsShiftDown => IsDown(KeyCode.Shift) || IsDown(KeyCode.LeftShift) || IsDown(KeyCode.RightShift);
+    /// <summary>Whether <paramref name="key"/> was newly pressed since the last <see cref="EndFrame"/>. Key repeat does not count.</summary>
     public bool WasPressed(KeyCode key) => (uint)key < (uint)_pressed.Length && _pressed[(int)key];
+    /// <summary>Whether <paramref name="key"/> was released since the last <see cref="EndFrame"/>.</summary>
     public bool WasReleased(KeyCode key) => (uint)key < (uint)_released.Length && _released[(int)key];
 
+    /// <summary>Returns 1 while only <paramref name="positive"/> is held, -1 while only <paramref name="negative"/> is held, and 0 otherwise.</summary>
     public float Axis(KeyCode positive, KeyCode negative) =>
         (IsDown(positive) ? 1f : 0f) - (IsDown(negative) ? 1f : 0f);
 
@@ -111,6 +118,7 @@ public sealed class KeyboardState
         Array.Clear(_released);
     }
 
+    /// <summary>Releases every key and clears the per-frame flags without reporting releases.</summary>
     public void Clear()
     {
         WasAnyPressed = false;

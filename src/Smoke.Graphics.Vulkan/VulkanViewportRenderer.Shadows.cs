@@ -595,6 +595,8 @@ public sealed unsafe partial class VulkanViewportRenderer
         _shadowDescriptors.Destroy();
     }
 
+    private readonly bool[] _probeSlotZeroed = new bool[MaxFramesInFlight];
+
     /// <summary>
     /// Fits the light's orthographic volume for each active cascade and writes the frame's shadow uniforms. Returns the
     /// number of active cascades written to <paramref name="lightVolumes"/>, or zero when this frame draws no shadows.
@@ -609,8 +611,6 @@ public sealed unsafe partial class VulkanViewportRenderer
     /// shadow texels in world space, so a moving camera does not make shadow edges shimmer. Each cascade's depth range
     /// extends toward the light to the scene bounds so off-screen casters between the light and visible receivers still cast.
     /// </remarks>
-    private readonly bool[] _probeSlotZeroed = new bool[MaxFramesInFlight];
-
     private int UpdateShadowFit(in SceneConstants scene, Vector3 eye, float aspect, float focalLength,
         float nearPlane, float farPlane, ref SceneUniforms uniforms, Span<ViewFrustum> lightVolumes)
     {

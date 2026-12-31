@@ -11,6 +11,7 @@ public readonly record struct FixedStepContext(
     int StepIndexInFrame,
     int TotalStepsInFrame)
 {
+    /// <summary>The constant step duration in seconds, in single precision.</summary>
     public float StepSecondsF => (float)StepSeconds;
 }
 
@@ -26,8 +27,11 @@ public readonly record struct FrameStepContext(
     int FixedStepsExecuted,
     bool IsSimulationPaused)
 {
+    /// <summary>Time since the previous frame in seconds, after the clock's frame limit. It advances while the simulation is paused.</summary>
     public float RenderDeltaSecondsF => (float)RenderDeltaSeconds;
+    /// <summary>The frame time given to the simulation in seconds. Zero while paused.</summary>
     public float SimulationDeltaSecondsF => (float)SimulationDeltaSeconds;
+    /// <summary>Progress toward the next fixed step, from 0 to 1. Use it to blend the last two simulation states when rendering.</summary>
     public float InterpolationAlphaF => (float)InterpolationAlpha;
 }
 

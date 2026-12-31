@@ -672,10 +672,6 @@ public sealed partial class CookedTexture
         b = (byte)((b5 << 3) | (b5 >> 2));
     }
 
-    /// <summary>
-    /// Averages 2×2 texels. With <paramref name="srgbColor"/> the RGB channels are decoded to linear light, averaged and
-    /// re-encoded through lookup tables; alpha and linear data are averaged as stored.
-    /// </summary>
     private static void PreserveAlphaCoverage(byte[] rgba, int[] offsets, int[] sizes, float cutoff)
     {
         var threshold = Math.Clamp(cutoff, 0f, 1f) * 255f;
@@ -713,6 +709,10 @@ public sealed partial class CookedTexture
         return count == 0 ? 0f : passing / (float)count;
     }
 
+    /// <summary>
+    /// Averages 2×2 texels. With <paramref name="srgbColor"/> the RGB channels are decoded to linear light, averaged and
+    /// re-encoded through lookup tables; alpha and linear data are averaged as stored.
+    /// </summary>
     private static void DownsampleBox2x2(ReadOnlySpan<byte> src, int srcW, int srcH, Span<byte> dst, int dstW, int dstH,
         bool srgbColor)
     {

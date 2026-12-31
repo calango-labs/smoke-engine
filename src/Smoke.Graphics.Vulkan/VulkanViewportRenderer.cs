@@ -495,7 +495,7 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
     /// <summary>
     /// Fraction of the swapchain size the scene renders at, in [<see cref="MinimumRenderScale"/>, 1]. The scene,
     /// ambient occlusion, TAA and bloom run at the reduced size; the final composite upsamples it to the swapchain,
-    /// and overlays and UI draw at full size. Changes within <see cref="MaxRenderExtent"/> apply in place without
+    /// and overlays and UI draw at full size. Changes within <see cref="IVulkanPassHost.MaxRenderExtent"/> apply in place without
     /// recreating swapchain resources.
     /// </summary>
     public float RenderScale
