@@ -648,7 +648,6 @@ public sealed class GameScene
         return removed;
     }
 
-    // Center and extents of the scaled box, rotated through the absolute values of the rotation matrix.
     private static void IncludeRotatedBounds(
         in ViewportMeshInstance instance,
         Vector3 boundsMin,
@@ -656,15 +655,16 @@ public sealed class GameScene
         ref Vector3 min,
         ref Vector3 max)
     {
-        var rotation = Matrix4x4.CreateFromQuaternion(instance.Orientation);
-        var center = instance.Position + Vector3.Transform((boundsMin + boundsMax) * 0.5f * instance.Scale, rotation);
-        var half = (boundsMax - boundsMin) * 0.5f * instance.Scale;
-        var extents =
-            Vector3.Abs(new Vector3(rotation.M11, rotation.M12, rotation.M13)) * half.X +
-            Vector3.Abs(new Vector3(rotation.M21, rotation.M22, rotation.M23)) * half.Y +
-            Vector3.Abs(new Vector3(rotation.M31, rotation.M32, rotation.M33)) * half.Z;
-        min = Vector3.Min(min, center - extents);
-        max = Vector3.Max(max, center + extents);
+        for (int i = 0; i < 8; i++)
+        {
+            var corner = new Vector3(
+                (i & 1) == 0 ? boundsMin.X : boundsMax.X,
+                (i & 2) == 0 ? boundsMin.Y : boundsMax.Y,
+                (i & 4) == 0 ? boundsMin.Z : boundsMax.Z);
+            corner = instance.Position + Vector3.Transform(corner * instance.Scale, instance.Orientation);
+            min = Vector3.Min(min, corner);
+            max = Vector3.Max(max, corner);
+        }
     }
 
     private ViewportMeshInstance Resolve(in Part part, ViewportMeshInstance current) =>
