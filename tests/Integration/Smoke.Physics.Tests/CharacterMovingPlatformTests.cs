@@ -8,6 +8,8 @@ public sealed class CharacterMovingPlatformTests
     private const float StepSeconds = 1f / 60;
     private const float Gravity = 9.81f;
     private static readonly CharacterControllerSettings s_settings = new();
+    // Tells the body under test apart from the support in overlap queries.
+    private static readonly CollisionFilter s_neighbour = new(CollisionLayer.Debris, CollisionLayer.All);
 
     [Fact]
     public void TranslatingAndRotatingPlatformCarriesWithoutLagOrSlip()
@@ -87,19 +89,23 @@ public sealed class CharacterMovingPlatformTests
     [InlineData(10f, -8, 0)]
     [InlineData(2f, -3, 1.5f)]
     [InlineData(null, 3, 0)]
+    [InlineData(0f, 0, -1.5f)]
+    [InlineData(2f, -3, -1.5f)]
+    [InlineData(0f, 0, -4)]
+    [InlineData(10f, -8, -4)]
     public void SeamsBetweenPlatformsAreCrossedBothWaysWithoutAStep(float? leftSpeed, float rightSpeed, float lift)
     {
-        foreach (var walk in (ReadOnlySpan<float>)[0.3f, -0.3f, 2.5f, -2.5f, 7, -7])
+        foreach (var walk in (ReadOnlySpan<float>)[0.3f, -0.3f, 1, -1, 2.5f, -2.5f, 7, -7])
         {
             // The top surfaces meet at x = 0 and stay level. Without a left speed that side is static ground.
             using var world = CreateWorld(floor: false);
             var size = new Vector3(20, 1, 100);
             var left = new Vector3(-10, -0.5f, 0);
             var right = new Vector3(10, -0.5f, 0);
-            var leftBody = leftSpeed is null ? default : world.AddKinematicBox(size, left, Quaternion.Identity);
+            var leftBody = leftSpeed is null ? default : world.AddKinematicBox(size, left, Quaternion.Identity, s_neighbour);
             if (leftSpeed is null)
                 world.AddStaticBox(size, left);
-            var rightBody = world.AddKinematicBox(size, right, Quaternion.Identity);
+            var rightBody = world.AddKinematicBox(size, right, Quaternion.Identity, s_neighbour);
             using var character = new CharacterController(world, s_settings, new(-0.5f * walk, 0, 0));
             character.Step(default, StepSeconds);
             world.Step(StepSeconds);
@@ -120,6 +126,7 @@ public sealed class CharacterMovingPlatformTests
                 Assert.True(state.IsGrounded && !character.IsCrushed, context);
                 Assert.True(MathF.Abs(state.Position.Y - lift * step * StepSeconds) < 1e-3f, context);
                 Assert.True(MathF.Abs(state.Position.X - before.X - walk * StepSeconds) < 1e-4f, context);
+                AssertClear(world, character);
                 if (character.SupportBody != support)
                     changes++;
                 var speed = character.SupportBody == rightBody ? rightSpeed : leftSpeed ?? 0;
@@ -128,6 +135,222 @@ public sealed class CharacterMovingPlatformTests
 
             Assert.Equal(1, changes);
         }
+    }
+
+    [Theory]
+    [InlineData(-2.9f)]
+    [InlineData(-2)]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void NeighbourThatStaysAboveADescendingPlatformHoldsTheCharacter(float neighbourSpeed)
+    {
+        foreach (var x in (ReadOnlySpan<float>)[-0.02f, -0.1f, -0.2f, -0.3f])
+        {
+            using var world = CreateWorld(floor: false);
+            var platform = world.AddKinematicBox(new(4, 1, 4), new(-2, -0.5f, 0), Quaternion.Identity);
+            var neighbour = world.AddKinematicBox(new(4, 1, 4), new(2, -0.5f, 0), Quaternion.Identity, s_neighbour);
+            using var character = new CharacterController(world, s_settings, new(x, 0, 0));
+            character.Step(default, StepSeconds);
+            // The bottom of the capsule reaches below the edge it rests on.
+            var sag = s_settings.Radius - MathF.Sqrt(s_settings.Radius * s_settings.Radius - x * x);
+            for (var step = 1; step <= 60; step++)
+            {
+                var time = step * StepSeconds;
+                world.DriveKinematicBody(neighbour, new(2, neighbourSpeed * time - 0.5f, 0), Quaternion.Identity, StepSeconds);
+                Advance(world, platform, character, default, new(-2, -3 * time - 0.5f, 0), Quaternion.Identity);
+                Assert.True(character.State.IsGrounded, $"step {step}: {character.State}");
+                // Nothing pushes a character away from a body that comes towards it. A rising neighbour that does not
+                // support the character may enter it by one step of its rise, which the next step corrects.
+                AssertClear(world, character, step == 1 || x < -0.15f ? MathF.Max(0, neighbourSpeed) * StepSeconds : 0);
+                if (step > 1 && x > -0.15f)
+                    Assert.InRange(character.State.Position.Y - neighbourSpeed * time, -sag - 5e-3f, 3 * StepSeconds);
+            }
+
+            // Farther out, the edge may turn the character aside onto its own platform instead of holding it.
+            if (x > -0.15f)
+                Assert.Equal(neighbour, character.SupportBody);
+        }
+    }
+
+    [Theory]
+    [InlineData(5, 0, false)]
+    [InlineData(3, 0, false)]
+    [InlineData(2.99f, 0, true)]
+    [InlineData(2, 0, true)]
+    [InlineData(0, 0, true)]
+    [InlineData(0, 5, true)]
+    [InlineData(-2, 0, true)]
+    public void WallAheadBlocksOnlyIfThePlatformCatchesUpWithIt(float wallSpeedX, float wallSpeedZ, bool blocks)
+    {
+        using var world = CreateWorld(floor: false);
+        var platform = world.AddKinematicBox(new(40, 1, 40), new(0, -0.5f, 0), Quaternion.Identity);
+        var wallCenter = new Vector3(s_settings.Radius + 0.006f + 0.1f, 1.5f, 0);
+        var wall = world.AddKinematicBox(new(0.2f, 3, 60), wallCenter, Quaternion.Identity, s_neighbour);
+        using var character = new CharacterController(world, s_settings, Vector3.Zero);
+        character.Step(default, StepSeconds);
+        var x = 0f;
+        for (var step = 1; step <= 120; step++)
+        {
+            var face = wallCenter.X - 0.1f;
+            wallCenter += new Vector3(wallSpeedX, 0, wallSpeedZ) * StepSeconds;
+            world.DriveKinematicBody(wall, wallCenter, Quaternion.Identity, StepSeconds);
+            Advance(world, platform, character, default, new(x += 3 * StepSeconds, -0.5f, 0), Quaternion.Identity);
+            Assert.True(character.State.IsGrounded, $"step {step}: {character.State}");
+            if (!blocks)
+                Assert.Equal(x, character.State.Position.X, 1e-3f);
+            else if (wallSpeedX < 0)
+            {
+                // Nothing pushes a character out of an approaching wall, but the platform must not carry it in.
+                Assert.True(character.State.Position.X <= face - s_settings.Radius + 1e-3f, $"{character.State}, wall at {face}");
+                break;
+            }
+
+            AssertClear(world, character);
+        }
+
+        Assert.Equal(blocks, x - character.State.Position.X > 0.005f);
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(-3)]
+    public void PaddleTurningWithThePlatformNeverBlocks(float turnRate)
+    {
+        using var world = CreateWorld(floor: false);
+        var platform = world.AddKinematicBox(new(20, 1, 20), new(0, -0.5f, 0), Quaternion.Identity);
+        var paddle = world.AddKinematicBox(new(16, 3, 0.2f), new(0, 1.5f, 0), Quaternion.Identity, s_neighbour);
+        // The platform moves the character towards the current pose of the paddle, which it almost touches.
+        var place = new Vector3(3, 0, MathF.Sign(turnRate) * (s_settings.Radius + 0.1f + 1e-3f));
+        using var character = new CharacterController(world, s_settings, place);
+        character.Step(default, StepSeconds);
+        for (var step = 1; step <= 300; step++)
+        {
+            var orientation = Yaw(turnRate * step * StepSeconds);
+            world.DriveKinematicBody(paddle, new(0, 1.5f, 0), orientation, StepSeconds);
+            Advance(world, platform, character, default, new(0, -0.5f, 0), orientation);
+            AssertNear(Vector3.Transform(place, orientation), character.State.Position, 2e-3f);
+            AssertClear(world, character);
+        }
+    }
+
+    [Fact]
+    public void WallRetreatingALittleMoreSlowlyKeepsPartOfTheSkin()
+    {
+        for (var i = 0; i < 40; i++)
+        {
+            using var world = CreateWorld(floor: false);
+            var platform = world.AddKinematicBox(new(40, 1, 40), new(0, -0.5f, 0), Quaternion.Identity);
+            var wallX = s_settings.Radius + 0.106f;
+            var wall = world.AddKinematicBox(new(0.2f, 3, 40), new(wallX, 1.5f, 0), Quaternion.Identity);
+            using var character = new CharacterController(world, s_settings, Vector3.Zero);
+            character.Step(default, StepSeconds);
+            var wallSpeed = 3 - 0.002f * (i + 1);
+            for (var step = 1; step <= 300; step++)
+            {
+                var x = wallSpeed * step * StepSeconds;
+                world.DriveKinematicBody(wall, new(wallX + x, 1.5f, 0), Quaternion.Identity, StepSeconds);
+                Advance(world, platform, character, default, new(3 * step * StepSeconds, -0.5f, 0), Quaternion.Identity);
+                var depth = character.State.Position.X + s_settings.Radius - (wallX + x - 0.1f);
+                Assert.True(depth < s_settings.ContactSkin * 0.5f + 1e-4f, $"speed {wallSpeed}, step {step}: {depth} m deep");
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(12)]
+    [InlineData(-12)]
+    [InlineData(2)]
+    public void JumpBesideACabinWallLandsInTheSamePlace(float speed)
+    {
+        using var world = CreateWorld(floor: false);
+        var platform = world.AddKinematicBox(new(10, 1, 10), new(0, -0.5f, 0), Quaternion.Identity);
+        var wallX = s_settings.Radius + 0.101f;
+        var wall = world.AddKinematicBox(new(0.2f, 6, 10), new(wallX, 3, 0), Quaternion.Identity, s_neighbour);
+        using var character = new CharacterController(world, s_settings, Vector3.Zero);
+        character.Step(default, StepSeconds);
+        var airborne = 0;
+        for (var step = 1; step <= 120; step++)
+        {
+            var x = speed * step * StepSeconds;
+            world.DriveKinematicBody(wall, new(wallX + x, 3, 0), Quaternion.Identity, StepSeconds);
+            Advance(world, platform, character, new(Vector2.Zero, Jump: step == 30), new(x, -0.5f, 0), Quaternion.Identity);
+            Assert.Equal(x, character.State.Position.X, 2e-3f);
+            AssertClear(world, character);
+            airborne += character.State.IsGrounded ? 0 : 1;
+        }
+
+        Assert.InRange(airborne, 59, 63);
+        Assert.Equal(platform, character.SupportBody);
+    }
+
+    [Theory]
+    [InlineData(1, 0)]
+    [InlineData(1, -1.5f)]
+    [InlineData(-2.5f, -4)]
+    public void PlatformsTurningTogetherCarryACharacterOverTheirSeam(float turnRate, float lift)
+    {
+        using var world = CreateWorld(floor: false);
+        var left = world.AddKinematicBox(new(8, 1, 8), new(-4, -0.5f, 0), Quaternion.Identity, s_neighbour);
+        var right = world.AddKinematicBox(new(8, 1, 8), new(4, -0.5f, 0), Quaternion.Identity, s_neighbour);
+        var wall = world.AddKinematicBox(new(8, 3, 0.2f), new(0, 1.5f, 3 + s_settings.Radius + 0.1f), Quaternion.Identity, s_neighbour);
+        using var character = new CharacterController(world, s_settings, new(0.05f, 0, 3));
+        character.Step(default, StepSeconds);
+        for (var step = 1; step <= 600; step++)
+        {
+            var orientation = Yaw(turnRate * step * StepSeconds);
+            var center = new Vector3(0, lift * step * StepSeconds, 0);
+            world.DriveKinematicBody(left, center + Vector3.Transform(new(-4, -0.5f, 0), orientation), orientation, StepSeconds);
+            world.DriveKinematicBody(wall, center + Vector3.Transform(new(0, 1.5f, 3 + s_settings.Radius + 0.1f), orientation), orientation, StepSeconds);
+            Advance(world, right, character, default, center + Vector3.Transform(new(4, -0.5f, 0), orientation), orientation);
+            Assert.True(character.State.IsGrounded, $"step {step}: {character.State}");
+            AssertNear(center + Vector3.Transform(new(0.05f, 0, 3), orientation), character.State.Position, 2e-3f);
+            AssertClear(world, character);
+        }
+    }
+
+    [Theory]
+    [InlineData(1, 0.5f)]
+    [InlineData(2.5f, 2.4f)]
+    [InlineData(-3, -1)]
+    [InlineData(1, 0)]
+    public void PaddleTurningMoreSlowlyThanThePlatformPushesTheCharacterBack(float turnRate, float paddleRate)
+    {
+        using var world = CreateWorld(floor: false);
+        var platform = world.AddKinematicBox(new(20, 1, 20), new(0, -0.5f, 0), Quaternion.Identity);
+        var paddle = world.AddKinematicBox(new(16, 3, 0.2f), new(0, 1.5f, 0), Quaternion.Identity, s_neighbour);
+        using var character = new CharacterController(world, s_settings, new(3, 0, MathF.Sign(turnRate) * 0.6f));
+        character.Step(default, StepSeconds);
+        for (var step = 1; step <= 300; step++)
+        {
+            world.DriveKinematicBody(paddle, new(0, 1.5f, 0), Yaw(paddleRate * step * StepSeconds), StepSeconds);
+            Advance(world, platform, character, default, new(0, -0.5f, 0), Yaw(turnRate * step * StepSeconds));
+            Assert.True(character.State.IsGrounded, $"step {step}: {character.State}");
+            AssertClear(world, character);
+            var side = Vector3.Transform(character.State.Position, Yaw(-paddleRate * step * StepSeconds)).Z;
+            Assert.True(side * MathF.Sign(turnRate) > 0.4f, $"step {step} passes through the paddle: {side}");
+        }
+    }
+
+    [Fact]
+    public void ObstacleThatTurnsTheCarriedCharacterAsideDoesNotLetItIntoARetreatingWall()
+    {
+        using var world = CreateWorld(floor: false);
+        // The ceiling slopes up towards the wall, so it turns the rise into a move against the wall.
+        world.AddStaticBox(new(20, 1, 20), new(0, 3.2f, 0), Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 4));
+        var platform = world.AddKinematicBox(new(4, 1, 4), new(0, -0.5f, 0), Quaternion.Identity);
+        var wallX = s_settings.Radius + 0.103f;
+        var wall = world.AddKinematicBox(new(0.2f, 12, 8), new(wallX, 1.5f, 0), Quaternion.Identity, s_neighbour);
+        using var character = new CharacterController(world, s_settings, Vector3.Zero);
+        character.Step(default, StepSeconds);
+        for (var step = 1; step <= 20; step++)
+        {
+            var x = 0.4f * step * StepSeconds;
+            world.DriveKinematicBody(wall, new(wallX + x, 1.5f, 0), Quaternion.Identity, StepSeconds);
+            Advance(world, platform, character, default, new(x, 4 * step * StepSeconds - 0.5f, 0), Quaternion.Identity);
+            AssertClear(world, character);
+        }
+
+        Assert.True(character.State.Position.Y < 1.3f, $"the ceiling was never reached: {character.State}");
     }
 
     [Theory]
@@ -571,6 +794,15 @@ public sealed class CharacterMovingPlatformTests
     }
 
     private static Quaternion Yaw(float radians) => Quaternion.CreateFromAxisAngle(Vector3.UnitY, radians);
+
+    /// <summary>Checks the nominal capsule, less the contact skin, against the neighbour's pose after the world step.</summary>
+    private static void AssertClear(PhysicsWorld world, CharacterController character, float allowance = 0)
+    {
+        var settings = character.Settings;
+        var center = character.State.Position + new Vector3(0, settings.Height * 0.5f + allowance, 0);
+        Assert.False(world.CheckCapsuleOverlap(center, settings.Radius - settings.ContactSkin, settings.Height * 0.5f - settings.Radius,
+            s_neighbour.Layer), $"{character.State} is inside the neighbour");
+    }
 
     private static void AssertNear(Vector3 expected, Vector3 actual, float tolerance) =>
         Assert.True(Vector3.Distance(expected, actual) <= tolerance, $"expected {expected}, got {actual}");

@@ -21,7 +21,8 @@ namespace Smoke.Physics;
 /// height, but such a move gives no velocity to inherit.
 /// </para>
 /// <para>
-/// The carried motion is swept: geometry in the way stops the character while the platform moves on. Dynamic bodies
+/// The carried motion is swept: geometry in the way stops the character while the platform moves on. A kinematic body
+/// that clears the way during the same step, such as the next slab of a lift or the wall of a cabin, does not. Dynamic bodies
 /// support a character without carrying it. Facing is never changed, see <see cref="SupportYawDelta"/>. On a tilting
 /// platform the feet follow the surface and the capsule stays upright, until the slope limit makes it slide.
 /// </para>
@@ -71,6 +72,10 @@ public sealed class CharacterController : IDisposable
     private PhysicsBodyId _landedOn;
     // The kinematic body that rose into the feet and that the capsule has no room to leave, found during the current step.
     private PhysicsBodyId _embeddedIn;
+    // The motion being swept while the support carries the character, and its duration. Zero seconds outside of it.
+    private Vector3 _carryStart;
+    private Vector3 _carryMove;
+    private float _carrySeconds;
     // The support's velocity when the character left it. Zero while grounded.
     private Vector3 _inheritedVelocity;
 
@@ -273,9 +278,7 @@ public sealed class CharacterController : IDisposable
                 walk = Vector3.Normalize(along) * walk.Length();
         }
 
-        if (_inheritedVelocity != Vector3.Zero)
-            WalkWithInheritedVelocity(walk, deltaSeconds);
-        else if (walk != Vector3.Zero)
+        if (walk != Vector3.Zero)
             Walk(walk, stayOnGround, deltaSeconds);
 
         if (_embeddedIn.IsValid)
@@ -299,6 +302,8 @@ public sealed class CharacterController : IDisposable
             vertical = Settle(-vertical * deltaSeconds, stayOnGround, vertical, deltaSeconds);
         }
 
+        if (!_grounded && _inheritedVelocity != Vector3.Zero)
+            MoveWithInheritedVelocity(deltaSeconds);
         if (_landedOn.IsValid || _support.IsValid)
             vertical = MoveWithSupport(_position - aligned, carriedVelocity, vertical, wasCrushed, deltaSeconds);
         if (_grounded)
@@ -417,7 +422,11 @@ public sealed class CharacterController : IDisposable
         if (error > Height * Height)
             ClearSupport();
         else if (error > SupportTolerance * SupportTolerance)
-            CarryTo(_support, target, pose.Orientation, deltaSeconds);
+        {
+            // Every body is at its current pose here, so all of them block.
+            MoveIgnoring(_support, target - _position, deltaSeconds);
+            KeepPlaceOnSupport(target, pose.Orientation);
+        }
     }
 
     /// <summary>
@@ -439,7 +448,7 @@ public sealed class CharacterController : IDisposable
             if (!_grounded && !wasCrushed)
             {
                 _inheritedVelocity = contactVelocity;
-                MoveIgnoring(support, contactVelocity * deltaSeconds, deltaSeconds);
+                Carry(support, contactVelocity * deltaSeconds, horizontal: false, deltaSeconds);
                 vertical += contactVelocity.Y;
             }
 
@@ -479,7 +488,8 @@ public sealed class CharacterController : IDisposable
             return carriedVelocity.Y;
         }
 
-        CarryTo(support, target, orientation, deltaSeconds);
+        Carry(support, target - _position, horizontal: false, deltaSeconds);
+        KeepPlaceOnSupport(target, orientation);
         var turn = orientation * Quaternion.Conjugate(_supportOrientation);
         SupportYawDelta = 2 * MathF.Atan2(turn.W < 0 ? -turn.Y : turn.Y, MathF.Abs(turn.W));
         SupportVelocity = contactVelocity;
@@ -489,19 +499,79 @@ public sealed class CharacterController : IDisposable
 
     private float SupportTolerance => _settings.ContactSkin * 0.1f;
 
-    /// <summary>Sweeps the character to where its support takes it. An obstacle moves the character's place on the support.</summary>
-    private void CarryTo(PhysicsBodyId support, Vector3 target, Quaternion orientation, float deltaSeconds)
+    /// <summary>Moves the character's place on the support if an obstacle kept it from reaching <paramref name="target"/>.</summary>
+    private void KeepPlaceOnSupport(Vector3 target, Quaternion orientation)
     {
-        MoveIgnoring(support, target - _position, deltaSeconds);
         var shortfall = _position - target;
         if (shortfall.LengthSquared() > SupportTolerance * SupportTolerance)
             _supportAnchor += Vector3.Transform(shortfall, Quaternion.Conjugate(orientation));
     }
 
+    /// <summary>
+    /// Sweeps the character along motion that happens during the coming world step, given or left by a support. Sweeps
+    /// see other kinematic bodies at their current pose, so the ones that will have cleared the way by then are passed.
+    /// Returns the first blocking hit.
+    /// </summary>
+    private CapsuleSweepHit? Carry(PhysicsBodyId support, Vector3 move, bool horizontal, float deltaSeconds)
+    {
+        var liftBudget = _liftBudget;
+        _carryStart = _position;
+        _carryMove = move;
+        _carrySeconds = deltaSeconds;
+        // Without a support, keep ignoring a platform below that dropped out of the way of the fall.
+        if (support.IsValid)
+        {
+            _ignored.Clear();
+            _ignored.Add(ToCollidable(support));
+        }
+
+        var firstPassed = _ignored.Count;
+        var blocked = Slide(move, horizontal, deltaSeconds, push: false);
+        _carrySeconds = 0;
+
+        // Bodies were passed for the full motion. If something else turned the character aside, check them again.
+        var moved = _position - _carryStart;
+        if (_ignored.Count > firstPassed && Vector3.DistanceSquared(moved, move) > MinMoveDistance * MinMoveDistance &&
+            MeetsPassedBody(firstPassed, moved, deltaSeconds))
+        {
+            _position = _carryStart;
+            _liftBudget = liftBudget;
+            _ignored.RemoveRange(firstPassed, _ignored.Count - firstPassed);
+            blocked = Slide(move, horizontal, deltaSeconds, push: false);
+        }
+
+        _ignored.Clear();
+        return blocked;
+    }
+
+    private bool MeetsPassedBody(int firstPassed, Vector3 moved, float deltaSeconds)
+    {
+        for (var i = firstPassed; i < _ignored.Count; i++)
+            if (_ignored[i].Mobility == CollidableMobility.Kinematic &&
+                _world.SweepCapsuleAgainstMoving(_queryShape, _carryStart + _centerHeight * Vector3.UnitY, moved, _ignored[i],
+                    deltaSeconds, out var startsOverlapping) && !startsOverlapping)
+                return true;
+        return false;
+    }
+
+    /// <summary>Whether a kinematic body that blocks the carried motion at its current pose stays clear of it while both move.</summary>
+    private bool ClearsTheWay(in CapsuleSweepHit hit)
+    {
+        if (hit.Collidable.Mobility != CollidableMobility.Kinematic || hit.IsCharacter || _ignored.Count == MaxIgnoredOverlaps)
+            return false;
+        // Keep half of the skin, because sweeps miss contacts of a capsule that almost touches.
+        var padded = new Capsule(_queryShape.Radius + _settings.ContactSkin * 0.5f, _queryShape.Length);
+        return !_world.SweepCapsuleAgainstMoving(padded, _carryStart + _centerHeight * Vector3.UnitY, _carryMove, hit.Collidable,
+            _carrySeconds, out _);
+    }
+
+    private static CollidableReference ToCollidable(PhysicsBodyId kinematic) =>
+        new(CollidableMobility.Kinematic, new BodyHandle(kinematic.Handle));
+
     private void MoveIgnoring(PhysicsBodyId body, Vector3 move, float deltaSeconds)
     {
         _ignored.Clear();
-        _ignored.Add(new CollidableReference(CollidableMobility.Kinematic, new BodyHandle(body.Handle)));
+        _ignored.Add(ToCollidable(body));
         Slide(move, horizontal: false, deltaSeconds, push: false);
         _ignored.Clear();
     }
@@ -515,10 +585,10 @@ public sealed class CharacterController : IDisposable
     }
 
     /// <summary>Moves an airborne character with the velocity of the platform it left. A wall removes the part going into it.</summary>
-    private void WalkWithInheritedVelocity(Vector3 walk, float deltaSeconds)
+    private void MoveWithInheritedVelocity(float deltaSeconds)
     {
         var inherited = _inheritedVelocity with { Y = 0 };
-        if (Slide(walk + inherited * deltaSeconds, horizontal: true, deltaSeconds) is not { } blocked)
+        if (Carry(default, inherited * deltaSeconds, horizontal: true, deltaSeconds) is not { } blocked)
             return;
         var flat = new Vector3(blocked.Normal.X, 0, blocked.Normal.Z);
         if (flat.LengthSquared() <= 1e-8f)
@@ -704,7 +774,13 @@ public sealed class CharacterController : IDisposable
             if (!_world.SweepCapsule(_queryShape, center, move, _ignored, _contactProxy, out hit))
                 return false;
             if (!hit.StartsOverlapping)
-                return true;
+            {
+                if (_carrySeconds <= 0 || !ClearsTheWay(hit))
+                    return true;
+                _ignored.Add(hit.Collidable);
+                continue;
+            }
+
             if (_world.IsStaticMesh(hit.Collidable))
             {
                 if (TryLiftOutOfStaticMesh(move))
