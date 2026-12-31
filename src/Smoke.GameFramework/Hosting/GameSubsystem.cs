@@ -14,8 +14,11 @@ public sealed class GameContext
         Clock = clock;
     }
 
+    /// <summary>Services shared by the subsystems of the host. Registration closes before initialization.</summary>
     public GameServiceRegistry Services { get; }
+    /// <summary>Events shared by the subsystems of the host. Cleared at the end of every frame.</summary>
     public GameEventBus Events { get; }
+    /// <summary>The clock that drives fixed steps and pausing.</summary>
     public SimulationClock Clock { get; }
 }
 
@@ -48,8 +51,11 @@ public abstract class GameSubsystem : IDisposable, IAsyncDisposable
     protected GameContext Context => _context ?? throw new InvalidOperationException(
         $"Subsystem '{GetType().Name}' has not been attached to a {nameof(GameHost)} yet.");
 
+    /// <summary>Shortcut for <see cref="GameContext.Services"/>. Throws before the subsystem is attached.</summary>
     protected GameServiceRegistry Services => Context.Services;
+    /// <summary>Shortcut for <see cref="GameContext.Events"/>. Throws before the subsystem is attached.</summary>
     protected GameEventBus Events => Context.Events;
+    /// <summary>Shortcut for <see cref="GameContext.Clock"/>. Throws before the subsystem is attached.</summary>
     protected SimulationClock Clock => Context.Clock;
 
     internal void Attach(GameContext context)
@@ -76,16 +82,23 @@ public abstract class GameSubsystem : IDisposable, IAsyncDisposable
     /// </summary>
     protected virtual void OnRegisterServices(GameServiceRegistry services) { }
 
+    /// <summary>Override to resolve services and acquire resources. Runs once, in <see cref="ExecutionOrder"/>.</summary>
     protected virtual void OnInitialize() { }
+    /// <summary>Used instead of <see cref="OnInitialize"/> when the host initializes asynchronously. The default implementation calls OnInitialize.</summary>
     protected virtual ValueTask OnInitializeAsync(CancellationToken cancellationToken)
     {
         OnInitialize();
         return ValueTask.CompletedTask;
     }
+    /// <summary>Override for deterministic simulation. Runs zero or more times per frame with a constant step, and not while paused.</summary>
     protected virtual void OnFixedUpdate(in FixedStepContext step) { }
+    /// <summary>Override for per-frame work. Runs once per frame after all fixed steps, even while the simulation is paused.</summary>
     protected virtual void OnUpdate(in FrameStepContext frame) { }
+    /// <summary>Override for work that depends on the frame's final state, such as cameras. Runs once per frame after every OnUpdate, even while paused.</summary>
     protected virtual void OnLateUpdate(in FrameStepContext frame) { }
+    /// <summary>Override to release resources. Runs once, in reverse initialization order, and also after a failed <see cref="OnInitialize"/>.</summary>
     protected virtual void OnShutdown() { }
+    /// <summary>Used instead of <see cref="OnShutdown"/> when the host is disposed asynchronously. The default implementation calls OnShutdown.</summary>
     protected virtual ValueTask OnShutdownAsync(CancellationToken cancellationToken)
     {
         OnShutdown();

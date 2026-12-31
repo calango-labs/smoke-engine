@@ -11,7 +11,7 @@ public interface IOverlayBackdropSource
 }
 
 /// <summary>
-/// Smoothly fades <see cref="IViewportRenderer.BackdropBlur"/> during <see cref="GameHost.RenderFrame"/>
+/// Smoothly fades <see cref="IRenderSettings.BackdropBlur"/> during <see cref="GameHost.RenderFrame"/>
 /// based on the registered <see cref="IOverlayBackdropSource"/>.
 /// </summary>
 public sealed partial class OverlayBackdropSubsystem : GameSubsystem, IRenderSubsystem

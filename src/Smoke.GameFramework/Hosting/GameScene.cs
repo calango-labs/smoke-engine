@@ -16,8 +16,11 @@ public readonly struct Entity : IEquatable<Entity>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal Entity(GameScene owner, int index) => (Owner, Index) = (owner, index);
 
+    /// <summary>Whether this handle came from a scene. False for a default value, whose other members cannot be used.</summary>
     public bool IsValid => Owner is not null;
 
+    /// <summary>The world-space position. Must be finite.
+    /// Can change at any time, including after the scene is sealed. The change appears on the next draw and moves attached parts too.</summary>
     public Vector3 Position
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -48,6 +51,7 @@ public readonly struct Entity : IEquatable<Entity>
         set => Owner.SetScale(Index, value);
     }
 
+    /// <summary>Whether the entity and its attached parts are drawn. True when created. Toggle it to show and hide objects during play.</summary>
     public bool Visible
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -111,12 +115,16 @@ public sealed class GameScene
     private List<EntityTransform>? _transforms;
     private List<Vector3>? _partScales;
 
+    /// <summary>The number of entities added, including hidden ones. Attached parts do not count.</summary>
     public int EntityCount => _visible.Count;
     public int BatchCount => _batches.Count;
+    /// <summary>Whether loading has ended. A sealed scene rejects <see cref="Add"/> and <see cref="Attach"/>.</summary>
     public bool IsSealed => _queued is not null;
+    /// <summary>Whether the scene is registered with a renderer.</summary>
     public bool IsAttachedToRenderer { get; private set; }
     internal IViewportRenderer? AttachedRenderer => _attachedRenderer;
 
+    /// <summary>Whether <paramref name="entity"/> belongs to this scene.</summary>
     public bool Contains(Entity entity) =>
         ReferenceEquals(entity.Owner, this) && (uint)entity.Index < (uint)_visible.Count;
 
@@ -162,6 +170,12 @@ public sealed class GameScene
         return count;
     }
 
+    /// <summary>Adds a visible entity. Call it only while loading, and create in advance any objects that appear later, for example with <see cref="EntityPool"/>.</summary>
+    /// <param name="visual">The geometry and scale. Entities that share a mesh and textures are drawn as instances.</param>
+    /// <param name="position">The world-space position.</param>
+    /// <param name="color">A tint with components from 0 to 1. White when omitted.</param>
+    /// <returns>A handle for moving and hiding the entity.</returns>
+    /// <exception cref="InvalidOperationException">The scene is sealed.</exception>
     public Entity Add(MeshVisual visual, Vector3 position = default, Vector3? color = null)
     {
         EnsureLoading();
@@ -458,6 +472,7 @@ public sealed class GameScene
         MarkDirty(index);
     }
 
+    /// <summary>Ends loading. Entities can then move, rotate, scale and change visibility, but not be added. <see cref="Initialize"/> also seals. Repeated calls do nothing.</summary>
     public void Seal()
     {
         if (_queued is not null) return;
@@ -484,6 +499,7 @@ public sealed class GameScene
         _dirty.Add(index);
     }
 
+    /// <summary>Seals the scene, uploads its meshes and frames the preview camera on it. Smoke.Game calls this for its own scene. Use the renderer thread.</summary>
     public void Initialize(IViewportRenderer renderer)
     {
         InitializeCore(renderer, configurePreview: true);
@@ -491,7 +507,7 @@ public sealed class GameScene
 
     /// <summary>
     /// Registers this scene's batches with <paramref name="renderer"/> without calling
-    /// <see cref="IViewportRenderer.SetBatchPreview"/>, preserving the active camera, primary mesh,
+    /// <see cref="ISceneRenderQueue.SetBatchPreview"/>, preserving the active camera, primary mesh,
     /// and global renderer state for additive multi-scene composition.
     /// If any batch upload fails, all batches registered by this call are rolled back.
     /// </summary>
@@ -580,7 +596,7 @@ public sealed class GameScene
 
     /// <summary>
     /// Removes all mesh batches owned by this scene from <paramref name="renderer"/> via normal
-    /// deferred retirement (<see cref="IViewportRenderer.RemoveMeshBatch"/>). Safe to call repeatedly.
+    /// deferred retirement (<see cref="ISceneRenderQueue.RemoveMeshBatch"/>). Safe to call repeatedly.
     /// Throws <see cref="InvalidOperationException"/> without mutating state if <paramref name="renderer"/>
     /// is not the renderer this scene is currently attached to.
     /// </summary>
@@ -669,6 +685,7 @@ public sealed class GameScene
         };
     }
 
+    /// <summary>Sends entities that changed since the last call to the renderer. Smoke.Game calls this for its own scene. Use the renderer thread.</summary>
     public void Draw(IViewportRenderer renderer)
     {
         if (_transforms is not null)

@@ -60,6 +60,7 @@ public sealed class CharacterController : IDisposable
                 _position + _centerHeight * Vector3.UnitY, this);
     }
 
+    /// <summary>The settings given at creation.</summary>
     public CharacterControllerSettings Settings => _settings;
 
     internal bool IsLiveIn(PhysicsWorld world) => !_disposed && ReferenceEquals(_world, world);
@@ -97,6 +98,7 @@ public sealed class CharacterController : IDisposable
         return true;
     }
 
+    /// <summary>The feet position, velocity and ground contact after the last step or teleport.</summary>
     public CharacterState State => new(_position, _velocity, _grounded, _grounded ? _groundNormal : Vector3.UnitY);
 
     /// <summary>Enables or disables collisions on the character's kinematic contact proxy (e.g. while seated in a vehicle).</summary>

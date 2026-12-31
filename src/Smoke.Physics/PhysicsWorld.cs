@@ -22,7 +22,9 @@ public readonly record struct StaticBoxSpec(
 /// <summary>Owns a Bepu simulation and its memory. Access it from one thread and advance it with fixed time steps.</summary>
 public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRaycastSource, ISphereSweepSource, IDisposable
 {
+    /// <summary>The default number of solver velocity iterations per substep.</summary>
     public const int DefaultVelocityIterationCount = 2;
+    /// <summary>The default number of solver substeps per step.</summary>
     public const int DefaultSubstepCount = 2;
     private const int MaxTriggerEventsPerStep = 256;
 
@@ -58,8 +60,16 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
     private int _nextRayBlock;
     private bool _disposed;
 
+    /// <summary>The default worker count for this machine: two fewer than its logical processors, and at least one.</summary>
     public static int RecommendedWorkerThreadCount => JobCoordinator.RecommendedWorkerCount;
 
+    /// <summary>Creates an empty world. Dispose it to release its memory.</summary>
+    /// <param name="gravity">Acceleration in meters per second squared, usually negative on Y.</param>
+    /// <param name="velocityIterationCount">Solver velocity iterations per substep. Higher values cost more and stiffen contacts.</param>
+    /// <param name="substepCount">Solver substeps per step. Higher values cost more and stabilize stacks and constraints.</param>
+    /// <param name="workerThreadCount">Simulation threads, including the caller. Uses <see cref="RecommendedWorkerThreadCount"/> when omitted.</param>
+    /// <param name="deterministic">Whether the solver uses its deterministic mode, at some cost.</param>
+    /// <param name="jobCoordinator">A shared thread pool. It overrides <paramref name="workerThreadCount"/> and stays owned by the caller.</param>
     public PhysicsWorld(
         Vector3 gravity,
         int velocityIterationCount = DefaultVelocityIterationCount,
@@ -108,11 +118,17 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
     /// <summary>The constant acceleration applied to dynamic bodies and character controllers.</summary>
     public Vector3 Gravity { get; }
 
+    /// <summary>The number of solver velocity iterations per substep.</summary>
     public int VelocityIterationCount { get; }
+    /// <summary>The number of solver substeps per step.</summary>
     public int SubstepCount { get; }
+    /// <summary>The number of simulation threads, including the caller.</summary>
     public int WorkerThreadCount => _threadDispatcher.ThreadCount;
+    /// <summary>The thread pool that runs simulation work.</summary>
     public JobCoordinator JobCoordinator { get; }
+    /// <summary>Whether the solver uses its deterministic mode.</summary>
     public bool Deterministic => _simulation.Deterministic;
+    /// <summary>The number of registered shared shapes that have not been released.</summary>
     public int SharedShapeCount => _sharedShapes?.Count ?? 0;
 
     /// <summary>Registers a reusable box shape in the BepuPhysics narrow-phase shape cache.</summary>
@@ -430,6 +446,7 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
             ? new CollidableDescription(shape, 0.1f, ContinuousDetection.Continuous())
             : new CollidableDescription(shape);
 
+    /// <summary>Returns the current pose and velocity of a body. Throws if the body was removed.</summary>
     public PhysicsBodyState GetBodyState(PhysicsBodyId body)
     {
         var reference = _simulation.Bodies.GetBodyReference(RequireBody(body));
@@ -695,6 +712,10 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
         reference.Velocity.Linear = velocity;
     }
 
+    /// <summary>Replaces the velocity of a body and wakes it.</summary>
+    /// <param name="body">A live body in this world.</param>
+    /// <param name="linear">Linear velocity in meters per second.</param>
+    /// <param name="angular">Angular velocity in radians per second around each world axis.</param>
     public void SetBodyVelocity(PhysicsBodyId body, Vector3 linear, Vector3 angular)
     {
         ValidateFinite(linear, nameof(linear));
@@ -705,6 +726,7 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
         reference.Velocity.Angular = angular;
     }
 
+    /// <summary>Removes a body and invalidates its identifier.</summary>
     public void RemoveBody(PhysicsBodyId body)
     {
         var handle = RequireBody(body);
@@ -755,6 +777,7 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
 
         internal PhysicsStepController(PhysicsWorld world) => _world = world;
 
+        /// <summary>Advances the borrowed world by one step. Throws after this controller releases control.</summary>
         public void Step(float deltaSeconds)
         {
             ObjectDisposedException.ThrowIf(!ReferenceEquals(_world._stepController, this), this);
@@ -768,6 +791,9 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
         }
     }
 
+    /// <summary>Advances the simulation by one step. Call it once per fixed update, after stepping character controllers.</summary>
+    /// <param name="deltaSeconds">The step in seconds. Must be finite and positive. Keep it constant for stable results.</param>
+    /// <exception cref="InvalidOperationException">A step controller from <see cref="AcquireStepController"/> is active.</exception>
     public void Step(float deltaSeconds)
     {
         if (_stepController is not null)

@@ -31,6 +31,8 @@ public sealed class ApplicationWindow
         IsResizable = configuration.Resizable;
     }
 
+    /// <summary>The window title. Cannot be empty.
+    /// Set it from the thread that created the window. A title set during loading is applied when loading ends.</summary>
     public string Title
     {
         get => _title;
@@ -80,7 +82,9 @@ public sealed class ApplicationWindow
     /// <summary>Current drawable framebuffer height in physical pixels (cached).</summary>
     public int FramebufferHeight { get; private set; }
 
+    /// <summary>Whether the user can resize the window. Set through <see cref="WindowOptions.Resizable"/>.</summary>
     public bool IsResizable { get; }
+    /// <summary>Whether <see cref="Close"/> has been called.</summary>
     public bool IsCloseRequested { get; private set; }
     internal bool IsAttached => _nativeWindow is not null;
 
