@@ -5,6 +5,7 @@ using Smoke.Graphics.Abstractions;
 using System.Buffers.Binary;
 using System.Numerics;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace Smoke.Platform.Tests.VisualTesting;
 
@@ -137,7 +138,8 @@ internal sealed class SkinnedColumnFixture
         _ => throw new ArgumentOutOfRangeException(nameof(clip))
     };
 
-    private static byte[] BuildGlb()
+    /// <summary>Builds the file. <paramref name="edit"/> changes its JSON first, for example to break a rule on purpose.</summary>
+    public static byte[] BuildGlb(Action<JsonObject>? edit = null)
     {
         using var bin = new MemoryStream();
         var views = new List<object>();
@@ -292,7 +294,9 @@ internal sealed class SkinnedColumnFixture
             bufferViews = views,
             accessors
         };
-        return Pack(JsonSerializer.SerializeToUtf8Bytes(gltf), bin.ToArray());
+        var json = JsonSerializer.SerializeToNode(gltf)!.AsObject();
+        edit?.Invoke(json);
+        return Pack(JsonSerializer.SerializeToUtf8Bytes(json), bin.ToArray());
 
         static float Smooth(float distance)
         {
