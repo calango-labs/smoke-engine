@@ -64,6 +64,11 @@ public static class VisualVulkanProbe
 /// </summary>
 public static class VisualVulkanCaptureSession
 {
+    /// <summary>Runs every stage in one renderer session and reads back one frame per stage.</summary>
+    /// <remarks>
+    /// Validation messages reach only <paramref name="validationMessageHandler"/>. Without it, <paramref name="vulkanValidation"/>
+    /// enables the layer but nothing observes its messages. A layer that was requested and is unavailable is reported the same way.
+    /// </remarks>
     public static async Task<VisualVulkanSessionResult> CaptureAsync<TGame>(
         Func<CancellationToken, ValueTask<GameTestSession<TGame>>> sessionFactory,
         Func<TGame, GameScene> sceneSelector,
@@ -76,6 +81,7 @@ public static class VisualVulkanCaptureSession
         Func<IViewportRenderer, GraphicsQualityLevel, VisualTemporalStabilizationInfo>? configureRenderer = null,
         Action<TGame, IViewportRenderer>? drawAdditional = null,
         bool vulkanValidation = false,
+        Action<string>? validationMessageHandler = null,
         CancellationToken cancellationToken = default)
         where TGame : Game
     {
@@ -98,6 +104,7 @@ public static class VisualVulkanCaptureSession
             configureRenderer,
             drawAdditional,
             vulkanValidation,
+            validationMessageHandler,
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -113,6 +120,7 @@ public static class VisualVulkanCaptureSession
         Func<IViewportRenderer, GraphicsQualityLevel, VisualTemporalStabilizationInfo>? configureRenderer = null,
         Action<TGame, IViewportRenderer>? drawAdditional = null,
         bool vulkanValidation = false,
+        Action<string>? validationMessageHandler = null,
         CancellationToken cancellationToken = default)
         where TGame : Game
     {
@@ -144,6 +152,7 @@ public static class VisualVulkanCaptureSession
                 checked((int)width),
                 checked((int)height),
                 app,
+                validationMessageHandler,
                 options: new RuntimeOptions
                 {
                     ShowWindow = false,
