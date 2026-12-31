@@ -242,6 +242,16 @@ public sealed class GameScene
         bool hasTextures = !visual.Images.IsEmpty || !visual.Textures.IsEmpty;
         if (!hasTextures && _defaultBatchByMesh.TryGetValue(visual.Mesh, out int existingDefault))
             return existingDefault;
+        if (hasTextures)
+        {
+            // Load-time scan over distinct batches, so untextured scenes carry no second lookup.
+            for (int i = 0; i < _batches.Count; i++)
+            {
+                var batch = _batches[i];
+                if (ReferenceEquals(batch.Mesh, visual.Mesh) && batch.Images.Equals(visual.Images) && batch.Textures.Equals(visual.Textures))
+                    return i;
+            }
+        }
 
         var (boundsMin, boundsMax) = ComputeLocalBounds(visual.Mesh);
         int batchIndex = _batches.Count;

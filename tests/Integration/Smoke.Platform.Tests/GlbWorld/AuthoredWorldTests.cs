@@ -62,6 +62,8 @@ public sealed class AuthoredWorldTests
         var renderer = new InstanceRecorder();
         scene.Initialize(renderer);
 
+        // Floor, unit block and crate: textured instances share a batch too.
+        Assert.Equal(3, scene.BatchCount);
         Assert.False(renderer.At(GhostCenter).Visible);
         Assert.True(renderer.At(LedgeCenter).Visible);
         Assert.Equal(1f, MathF.Abs(Vector3.Transform(Vector3.UnitX, renderer.At(LedgeCenter).Orientation).Z), 4);
