@@ -11,6 +11,9 @@
     <ProjectReference Include="../Smoke.Physics/Smoke.Physics.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Smoke" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../../tools/Smoke.Generators/Smoke.Generators.csproj"
                       OutputItemType="Analyzer" ReferenceOutputAssembly="false" PrivateAssets="all" />
   </ItemGroup>
