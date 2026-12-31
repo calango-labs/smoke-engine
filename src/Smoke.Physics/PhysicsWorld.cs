@@ -845,6 +845,8 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
             ? _threadDispatcher
             : null;
         _simulation.Timestep(deltaSeconds, dispatcher);
+        if (_characterContacts is { Count: > 0 })
+            CompleteCharacterSteps();
         if (_vehicleContactTracker is { } postVehicleTracker)
             postVehicleTracker.FlushPostStep();
         if (_previousBodyOverlapCount > 0)

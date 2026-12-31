@@ -22,7 +22,9 @@ namespace Smoke.Physics;
 /// </para>
 /// <para>
 /// The carried motion is swept: geometry in the way stops the character while the platform moves on. A kinematic body
-/// that clears the way during the same step, such as the next slab of a lift or the wall of a cabin, does not. Dynamic bodies
+/// that clears the way during the same step, such as the next slab of a lift or the wall of a cabin, does not. Neither
+/// does another character carried along, in whatever order they step. Between <see cref="Step"/> and
+/// <see cref="PhysicsWorld.Step"/>, queries find a carried character's contact proxy where the platform still is. Dynamic bodies
 /// support a character without carrying it. Facing is never changed, see <see cref="SupportYawDelta"/>. On a tilting
 /// platform the feet follow the surface and the capsule stays upright, until the slope limit makes it slide.
 /// </para>
@@ -76,6 +78,13 @@ public sealed class CharacterController : IDisposable
     private Vector3 _carryStart;
     private Vector3 _carryMove;
     private float _carrySeconds;
+    // Set until the carried motion is final, which outlasts _carrySeconds. Ends questions that neighbours ask in a circle.
+    private bool _carrying;
+    // How far the last step carried the feet ahead of the contact proxy. The world step moves the proxy the rest of the way.
+    private Vector3 _proxyLead;
+    // The carried motion of the coming world step, once this step or the prediction for a neighbour found it.
+    private Vector3 _expectedCarry;
+    private bool _carryKnown;
     // The support's velocity when the character left it. Zero while grounded.
     private Vector3 _inheritedVelocity;
 
@@ -135,7 +144,7 @@ public sealed class CharacterController : IDisposable
 
         var length = height - 2 * radius;
         if (_contactProxy is { } proxy)
-            _world.ResizeCharacterProxy(proxy, new Capsule(radius, length), _position + height * .5f * Vector3.UnitY);
+            _world.ResizeCharacterProxy(proxy, new Capsule(radius, length), _position - _proxyLead + height * .5f * Vector3.UnitY);
         _queryShape = new Capsule(radius - _settings.ContactSkin, length);
         _centerHeight = height * .5f;
         return true;
@@ -223,6 +232,8 @@ public sealed class CharacterController : IDisposable
         SupportYawDelta = 0;
         _inheritedVelocity = Vector3.Zero;
         ResetAirJumps();
+        _proxyLead = Vector3.Zero;
+        _carryKnown = false;
     }
 
     private static void RequireFiniteFeet(Vector3 feet,
@@ -246,6 +257,9 @@ public sealed class CharacterController : IDisposable
         _pushed.Clear();
         _liftBudget = Height;
         var start = _position;
+        var proxyWasBehind = _proxyLead != Vector3.Zero;
+        _proxyLead = Vector3.Zero;
+        _carryKnown = false;
         SupportYawDelta = 0;
         _landedOn = default;
         _embeddedIn = default;
@@ -312,8 +326,7 @@ public sealed class CharacterController : IDisposable
             _canCoyoteJump = !jumped;
         _verticalSpeed = _grounded ? 0 : vertical;
         _velocity = (_position - start) / deltaSeconds;
-        if (_position != start && _contactProxy is { } movedProxy)
-            _world.MoveCharacterProxy(movedProxy, _position + _centerHeight * Vector3.UnitY);
+        FinishProxy(start, proxyWasBehind, deltaSeconds);
         return State;
     }
 
@@ -330,6 +343,8 @@ public sealed class CharacterController : IDisposable
         _pushed.Clear();
         _liftBudget = Height;
         var start = _position;
+        var proxyWasBehind = _proxyLead != Vector3.Zero;
+        _proxyLead = Vector3.Zero;
         if (_contactProxy is { } proxy)
             Slide(_world.TakeCharacterPush(proxy), horizontal: false, deltaSeconds, push: false);
         Slide(desiredVelocity * deltaSeconds, horizontal: false, deltaSeconds, push: false);
@@ -341,9 +356,30 @@ public sealed class CharacterController : IDisposable
         _inheritedVelocity = Vector3.Zero;
         ResetAirJumps();
         _velocity = (_position - start) / deltaSeconds;
-        if (_position != start && _contactProxy is { } movedProxy)
-            _world.MoveCharacterProxy(movedProxy, _position + _centerHeight * Vector3.UnitY);
+        FinishProxy(start, proxyWasBehind, deltaSeconds);
         return State;
+    }
+
+    /// <summary>
+    /// Leaves the contact proxy where the character is before the carried motion, at the same instant as every other body,
+    /// with the velocity that takes it along during the world step.
+    /// </summary>
+    private void FinishProxy(Vector3 start, bool proxyWasBehind, float deltaSeconds)
+    {
+        _expectedCarry = _proxyLead;
+        _carryKnown = true;
+        if (_contactProxy is { } proxy && (_position != start || proxyWasBehind || _proxyLead != Vector3.Zero))
+            _world.MoveCharacterProxy(proxy, _position - _proxyLead + _centerHeight * Vector3.UnitY, _proxyLead / deltaSeconds);
+    }
+
+    /// <summary>Brings the proxy to the character after a world step, whatever its duration was, and stops it.</summary>
+    internal void CompleteWorldStep()
+    {
+        _carryKnown = false;
+        if (_proxyLead == Vector3.Zero || _contactProxy is not { } proxy)
+            return;
+        _proxyLead = Vector3.Zero;
+        _world.MoveCharacterProxy(proxy, _position + _centerHeight * Vector3.UnitY);
     }
 
     public void Dispose()
@@ -478,8 +514,7 @@ public sealed class CharacterController : IDisposable
 
         var orientation = Integrate(pose.Orientation, velocity.Angular, deltaSeconds);
         var target = pose.Position + velocity.Linear * deltaSeconds + Vector3.Transform(_supportAnchor, orientation);
-        var reach = _settings.GroundSnapDistance + MathF.Max(0, -_world.Gravity.Y) * deltaSeconds * deltaSeconds;
-        if (target.Y - _position.Y < -reach)
+        if (IsOutOfReach(target, deltaSeconds))
         {
             // The platform drops away faster than the character can stay attached.
             ClearSupport();
@@ -495,6 +530,39 @@ public sealed class CharacterController : IDisposable
         SupportVelocity = contactVelocity;
         _supportOrientation = orientation;
         return 0;
+    }
+
+    private bool IsOutOfReach(Vector3 target, float deltaSeconds) =>
+        target.Y - _position.Y < -(_settings.GroundSnapDistance + MathF.Max(0, -_world.Gravity.Y) * deltaSeconds * deltaSeconds);
+
+    /// <summary>
+    /// The motion that a support gives this character in the coming world step. Before the character's own step it is
+    /// swept in advance, so that a neighbour does not follow it into an obstacle.
+    /// </summary>
+    private Vector3 ExpectCarry(float deltaSeconds)
+    {
+        if (_carryKnown)
+            return _expectedCarry;
+        // Neighbours can ask about each other. The one already being carried answers with the motion it attempts.
+        if (_carrying)
+            return _carryMove;
+        // A character away from its place on the support was not stepped with it, and will not be carried now.
+        if (!_world.TryGetKinematicMotion(_support, out var pose, out var velocity) ||
+            Vector3.Distance(pose.Position + Vector3.Transform(_supportAnchor, pose.Orientation), _position) > _settings.ContactSkin)
+            return Vector3.Zero;
+
+        var target = pose.Position + velocity.Linear * deltaSeconds +
+            Vector3.Transform(_supportAnchor, Integrate(pose.Orientation, velocity.Angular, deltaSeconds));
+        if (IsOutOfReach(target, deltaSeconds))
+            return Vector3.Zero;
+        var start = _position;
+        _liftBudget = Height;
+        Carry(_support, target - start, horizontal: false, deltaSeconds);
+        _expectedCarry = _position - start;
+        _carryKnown = true;
+        _position = start;
+        _proxyLead = Vector3.Zero;
+        return _expectedCarry;
     }
 
     private float SupportTolerance => _settings.ContactSkin * 0.1f;
@@ -518,6 +586,7 @@ public sealed class CharacterController : IDisposable
         _carryStart = _position;
         _carryMove = move;
         _carrySeconds = deltaSeconds;
+        _carrying = true;
         // Without a support, keep ignoring a platform below that dropped out of the way of the fall.
         if (support.IsValid)
         {
@@ -541,6 +610,8 @@ public sealed class CharacterController : IDisposable
         }
 
         _ignored.Clear();
+        _carrying = false;
+        _proxyLead = _position - _carryStart;
         return blocked;
     }
 
@@ -549,7 +620,7 @@ public sealed class CharacterController : IDisposable
         for (var i = firstPassed; i < _ignored.Count; i++)
             if (_ignored[i].Mobility == CollidableMobility.Kinematic &&
                 _world.SweepCapsuleAgainstMoving(_queryShape, _carryStart + _centerHeight * Vector3.UnitY, moved, _ignored[i],
-                    deltaSeconds, out var startsOverlapping) && !startsOverlapping)
+                    ExpectedVelocity(_ignored[i], deltaSeconds), deltaSeconds, out var startsOverlapping) && !startsOverlapping)
                 return true;
         return false;
     }
@@ -557,13 +628,19 @@ public sealed class CharacterController : IDisposable
     /// <summary>Whether a kinematic body that blocks the carried motion at its current pose stays clear of it while both move.</summary>
     private bool ClearsTheWay(in CapsuleSweepHit hit)
     {
-        if (hit.Collidable.Mobility != CollidableMobility.Kinematic || hit.IsCharacter || _ignored.Count == MaxIgnoredOverlaps)
+        if (hit.Collidable.Mobility != CollidableMobility.Kinematic || _ignored.Count == MaxIgnoredOverlaps)
             return false;
         // Keep half of the skin, because sweeps miss contacts of a capsule that almost touches.
         var padded = new Capsule(_queryShape.Radius + _settings.ContactSkin * 0.5f, _queryShape.Length);
         return !_world.SweepCapsuleAgainstMoving(padded, _carryStart + _centerHeight * Vector3.UnitY, _carryMove, hit.Collidable,
-            _carrySeconds, out _);
+            ExpectedVelocity(hit.Collidable, _carrySeconds), _carrySeconds, out _);
     }
+
+    /// <summary>The velocity of a kinematic body during the coming world step.</summary>
+    private BodyVelocity ExpectedVelocity(CollidableReference body, float deltaSeconds) =>
+        _world.GetCharacterProxy(body) is { } other
+            ? new BodyVelocity(other.ExpectCarry(deltaSeconds) / deltaSeconds)
+            : _world.GetBodyVelocity(body);
 
     private static CollidableReference ToCollidable(PhysicsBodyId kinematic) =>
         new(CollidableMobility.Kinematic, new BodyHandle(kinematic.Handle));

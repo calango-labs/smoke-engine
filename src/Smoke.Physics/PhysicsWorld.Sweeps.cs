@@ -160,14 +160,13 @@ public sealed partial class PhysicsWorld
     }
 
     /// <summary>
-    /// Sweeps an upright capsule against one kinematic body while both move, the body with its velocity. The end poses
+    /// Sweeps an upright capsule against one kinematic body while both move, the body with <paramref name="velocity"/>. The end poses
     /// are exact. Between them the capsule follows a straight line in the body's frame.
     /// </summary>
     internal bool SweepCapsuleAgainstMoving(in Capsule capsule, Vector3 center, Vector3 displacement, CollidableReference body,
-        float deltaSeconds, out bool startsOverlapping)
+        BodyVelocity velocity, float deltaSeconds, out bool startsOverlapping)
     {
         var reference = _simulation.Bodies.GetBodyReference(body.BodyHandle);
-        var velocity = reference.Velocity;
         var turn = -velocity.Angular * deltaSeconds;
         var fromBody = center + displacement - reference.Pose.Position - velocity.Linear * deltaSeconds;
         var angle = turn.Length();
@@ -398,7 +397,9 @@ public sealed partial class PhysicsWorld
         return (bounds.Min, bounds.Max);
     }
 
-    private CharacterController? GetCharacterProxy(CollidableReference collidable) =>
+    internal BodyVelocity GetBodyVelocity(CollidableReference body) => _simulation.Bodies.GetBodyReference(body.BodyHandle).Velocity;
+
+    internal CharacterController? GetCharacterProxy(CollidableReference collidable) =>
         collidable.Mobility == CollidableMobility.Kinematic && _characterContacts is not null &&
         _characterContacts.TryGetValue(collidable.BodyHandle, out var contact) ? contact.Controller : null;
 
