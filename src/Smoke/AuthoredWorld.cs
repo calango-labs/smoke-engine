@@ -38,14 +38,14 @@ public sealed class AuthoredWorld
 
     /// <summary>Reads the world index, every region and every shared asset on a worker thread.</summary>
     /// <param name="indexPath">Path of the cooked <c>world.smworld.json</c>.</param>
-    /// <param name="ct">Checked between files.</param>
+    /// <param name="cancellationToken">Checked between files.</param>
     /// <exception cref="FileNotFoundException">A cooked file is missing.</exception>
     /// <exception cref="InvalidDataException">A cooked file or object is invalid.</exception>
-    public static Task<AuthoredWorld> LoadAsync(string indexPath, CancellationToken ct = default)
+    public static Task<AuthoredWorld> LoadAsync(string indexPath, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(indexPath);
         var fullPath = Path.GetFullPath(indexPath);
-        return Task.Run(() => Load(fullPath, ct), ct);
+        return Task.Run(() => Load(fullPath, cancellationToken), cancellationToken);
     }
 
     /// <summary>Returns the object with this semantic ID, from any region.</summary>
