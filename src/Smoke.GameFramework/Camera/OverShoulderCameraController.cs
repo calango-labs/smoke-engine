@@ -26,7 +26,9 @@ public class OverShoulderCameraController : ThirdPersonCameraBase
     private float _leftReach;
     private float _boomReach;
     private float _lateral;
+    // False until the first update after creation or Reset, which skips easing.
     private bool _primed;
+    private bool _hasPose;
 
     /// <summary>Creates a camera 3.2 units behind the right shoulder, looking slightly down.</summary>
     public OverShoulderCameraController() => Pitch = -0.1f;
@@ -104,13 +106,13 @@ public class OverShoulderCameraController : ThirdPersonCameraBase
     /// <summary>Layers that block the camera.</summary>
     public CollisionLayer CollisionMask { get; set; } = CollisionLayer.WorldStatic | CollisionLayer.WorldDynamic;
 
-    /// <summary>The pose computed by the last <see cref="Update"/>. Before the first one, the unobstructed pose at the world origin.</summary>
-    public CameraPose Pose => _primed ? _pose : ComputePose(Vector3.Zero);
+    /// <summary>The pose computed by the last <see cref="Update"/>, also after <see cref="Reset"/>. Before the first update, the unobstructed pose at the world origin.</summary>
+    public CameraPose Pose => _hasPose ? _pose : ComputePose(Vector3.Zero);
 
     /// <summary>Moves the view to the other shoulder.</summary>
     public void SwapShoulder() => _shoulder.Toggle();
 
-    /// <summary>Returns to exploring on the right shoulder. The next update starts from there without easing, as after a teleport.</summary>
+    /// <summary>Returns to exploring on the right shoulder. <see cref="Pose"/> keeps the last view until the next update, which starts without easing, as after a teleport.</summary>
     public void Reset()
     {
         _shoulder.Reset();
@@ -147,6 +149,7 @@ public class OverShoulderCameraController : ThirdPersonCameraBase
 
         _primed = true;
         _pose = ComputePose(anchorPosition);
+        _hasPose = true;
     }
 
     /// <summary>The camera for <see cref="Pose"/>, with near and far planes at 0.1 and 500 units.</summary>

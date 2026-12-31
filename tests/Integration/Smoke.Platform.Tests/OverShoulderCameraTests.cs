@@ -266,12 +266,15 @@ public sealed class OverShoulderCameraTests
         world.AddStaticBox(new(20f, 20f, 0.4f), new(0f, 0f, 2f));
         camera.Aiming = true;
         camera.SwapShoulder();
-        Run(camera, 60, world);
+        for (var i = 0; i < 60; i++)
+            camera.Update(Step, new(50f, 0f, 0f), world);
+        var last = camera.GetCamera();
 
         camera.Reset();
+        // A frame drawn before the next update keeps the last view instead of jumping to the world origin.
+        Assert.Equal(last, camera.GetCamera());
         Assert.False(camera.Aiming);
         Assert.False(camera.IsLeftShoulder);
-        Assert.Equal(unprimed, camera.GetCamera());
         Run(camera, 1);
         Assert.Equal(unprimed, camera.GetCamera());
     }
