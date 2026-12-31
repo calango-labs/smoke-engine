@@ -28,6 +28,18 @@ public readonly record struct VehicleSettings
     /// <summary>Two-wheel layout only: torque per rad/s of roll rate opposing the roll, in N·m·s.</summary>
     public float UprightDamping { get; init; }
 
+    /// <summary>Critically damped steering response time; null is 0.12 s, 0 is instant.</summary>
+    public float? SteeringSmoothTimeSeconds { get; init; }
+
+    /// <summary>Smallest share of the steering angle left at speed, in (0, 1]; null is 0.38, 1 disables the reduction.</summary>
+    public float? MinSpeedSteerFactor { get; init; }
+
+    /// <summary>
+    /// The steering angle falls linearly with speed, reaching zero (before <see cref="MinSpeedSteerFactor"/>) at this
+    /// multiple of <see cref="MaxForwardSpeedMetersPerSecond"/>; null is 1.6.
+    /// </summary>
+    public float? SpeedSteerFadeRange { get; init; }
+
     /// <summary>Wheels that carry the chassis: 4, or 2 for <see cref="VehicleWheelLayout.TwoWheel"/>.</summary>
     public int ActiveWheelCount => WheelLayout == VehicleWheelLayout.TwoWheel ? 2 : 4;
 
@@ -128,6 +140,12 @@ public readonly record struct VehicleSettings
         ValidatePositiveFinite(TrackHalfWidth, nameof(TrackHalfWidth));
         if (!float.IsFinite(WheelAttachHeightOffset))
             throw new ArgumentOutOfRangeException(nameof(WheelAttachHeightOffset), "Wheel attach height offset must be finite.");
+        if (SteeringSmoothTimeSeconds is { } smoothTime)
+            ValidateNonNegativeFinite(smoothTime, nameof(SteeringSmoothTimeSeconds));
+        if (MinSpeedSteerFactor is { } minFactor && !(minFactor > 0f && minFactor <= 1f))
+            throw new ArgumentOutOfRangeException(nameof(MinSpeedSteerFactor), "MinSpeedSteerFactor must be in (0, 1].");
+        if (SpeedSteerFadeRange is { } fadeRange)
+            ValidatePositiveFinite(fadeRange, nameof(SpeedSteerFadeRange));
         if (!Enum.IsDefined(WheelLayout))
             throw new ArgumentOutOfRangeException(nameof(WheelLayout), $"Unknown wheel layout {WheelLayout}.");
         if (WheelLayout == VehicleWheelLayout.TwoWheel)
@@ -176,7 +194,8 @@ public readonly struct VehicleWheelState
         float spinAngleRadians,
         Vector3 hubWorldPosition,
         Vector3 contactPoint,
-        Vector3 contactNormal)
+        Vector3 contactNormal,
+        uint surfaceTag = 0)
     {
         IsGrounded = isGrounded;
         CompressionRatio = compressionRatio;
@@ -186,6 +205,7 @@ public readonly struct VehicleWheelState
         HubWorldPosition = hubWorldPosition;
         ContactPoint = contactPoint;
         ContactNormal = contactNormal;
+        SurfaceTag = surfaceTag;
     }
 
     public bool IsGrounded { get; }
@@ -196,6 +216,12 @@ public readonly struct VehicleWheelState
     public Vector3 HubWorldPosition { get; }
     public Vector3 ContactPoint { get; }
     public Vector3 ContactNormal { get; }
+
+    /// <summary>
+    /// The <see cref="PhysicsRayHit.SurfaceTag"/> under the wheel, zero when untagged or airborne. Map it to
+    /// <see cref="VehicleWheelCondition.GripScale"/> for the next step.
+    /// </summary>
+    public uint SurfaceTag { get; }
 }
 
 [InlineArray(VehicleController.WheelCount)]

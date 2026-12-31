@@ -20,7 +20,9 @@ public sealed record GlbWorldMappingProfile(
     string TargetPortalKey = "targetPortal",
     string RegionRefRole = "region_ref",
     string SpawnRole = "spawn",
-    string PortalRole = "portal");
+    string PortalRole = "portal",
+    string MeshColliderKey = "meshCollider",
+    string SurfaceTagKey = "surfaceTag");
 
 [JsonConverter(typeof(JsonStringEnumConverter<WorldValidationSeverity>))]
 public enum WorldValidationSeverity : byte

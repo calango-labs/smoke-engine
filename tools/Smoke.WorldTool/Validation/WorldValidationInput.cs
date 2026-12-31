@@ -30,7 +30,9 @@ internal sealed record ValidationEntity(
     string? Interaction,
     string? TargetRegion,
     string? TargetPortal,
-    ValidationMeshGeometry? MeshGeometry);
+    ValidationMeshGeometry? MeshGeometry,
+    bool HasMeshCollider = false,
+    uint SurfaceTag = 0);
 
 internal sealed record ValidationRegion(
     string RegionId,
@@ -451,9 +453,8 @@ internal static class WorldValidationLoader
             foreach (var e in cookedRegion.Entities)
             {
                 ValidationMeshGeometry? geom = null;
-                if (includeMeshTriangles && e.HasCollision && e.IsWalkable &&
-                    !string.IsNullOrWhiteSpace(e.AssetHash) &&
-                    NeedsTriangleGeometry(e.MeshName))
+                if ((e.HasMeshCollider || includeMeshTriangles && e.HasCollision && e.IsWalkable &&
+                    NeedsTriangleGeometry(e.MeshName)) && !string.IsNullOrWhiteSpace(e.AssetHash))
                 {
                     if (!modelCache.TryGetValue(e.AssetHash, out var model))
                     {
@@ -499,7 +500,9 @@ internal static class WorldValidationLoader
                     Interaction: e.Interaction,
                     TargetRegion: e.TargetRegion,
                     TargetPortal: e.TargetPortal,
-                    MeshGeometry: geom));
+                    MeshGeometry: geom,
+                    HasMeshCollider: e.HasMeshCollider,
+                    SurfaceTag: e.SurfaceTag));
             }
 
             regions.Add(new ValidationRegion(
@@ -623,6 +626,7 @@ internal static class WorldValidationLoader
                 string? meshName = null;
                 CookedColliderBox? collider = null;
                 ValidationMeshGeometry? geom = null;
+                var hasMeshCollider = false;
 
                 if (node.MeshIndex is int meshIdx && (uint)meshIdx < (uint)meshes.Length)
                 {
@@ -633,7 +637,13 @@ internal static class WorldValidationLoader
                     regionMin = Vector3.Min(regionMin, entityMin);
                     regionMax = Vector3.Max(regionMax, entityMax);
 
-                    if (hasCollision)
+                    if (hasCollision && node.TryGetExtraBoolean(mapping.MeshColliderKey, out var meshFlag) && meshFlag)
+                    {
+                        // Invalid tags and degenerate meshes are reported by the pipeline's structural pass.
+                        hasMeshCollider = true;
+                        geom = TransformMeshToWorld(mesh.Vertices.Span, mesh.Indices.Span, in world);
+                    }
+                    else if (hasCollision)
                     {
                         var localCenter = (lMin + lMax) * 0.5f;
                         var localSize = lMax - lMin;
@@ -675,7 +685,8 @@ internal static class WorldValidationLoader
                     Interaction: string.IsNullOrWhiteSpace(interaction) ? null : interaction,
                     TargetRegion: string.IsNullOrWhiteSpace(targetRegion) ? null : targetRegion,
                     TargetPortal: string.IsNullOrWhiteSpace(targetPortal) ? null : targetPortal,
-                    MeshGeometry: geom));
+                    MeshGeometry: geom,
+                    HasMeshCollider: hasMeshCollider));
             }
 
             if (!IsFinite(regionMin))
@@ -769,9 +780,14 @@ internal static class WorldValidationLoader
         for (var i = 0; i < verts.Length; i++)
             worldVerts[i] = Vector3.Transform(new Vector3(verts[i].X, verts[i].Y, verts[i].Z), world);
 
+        // A mirrored transform turns faces inside out, so the winding flips with it.
+        var mirrored = world.GetDeterminant() < 0f;
         var intIndices = new int[indices.Length];
         for (var i = 0; i < indices.Length; i++)
-            intIndices[i] = checked((int)indices[i]);
+        {
+            var corner = i % 3;
+            intIndices[i] = checked((int)indices[mirrored && corner != 0 ? i - corner + 3 - corner : i]);
+        }
 
         return new ValidationMeshGeometry(worldVerts, intIndices);
     }

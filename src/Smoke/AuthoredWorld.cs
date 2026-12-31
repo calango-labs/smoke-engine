@@ -1,5 +1,6 @@
 using Smoke.Assets;
 using Smoke.Assets.World;
+using Smoke.Graphics.Abstractions;
 using Smoke.Hosting;
 using Smoke.Physics;
 using System.Diagnostics.CodeAnalysis;
@@ -82,7 +83,9 @@ public sealed class AuthoredWorld
     /// </para>
     /// </remarks>
     /// <param name="scene">An unsealed scene.</param>
-    /// <param name="physics">Receives one static box per selected collider. The caller owns and disposes it.</param>
+    /// <param name="physics">
+    /// Receives one static box or triangle mesh per selected collider, with its surface tag. The caller owns and disposes it.
+    /// </param>
     /// <param name="hasStaticCollider">Selects the colliders to add. Null selects all. Unused without physics.</param>
     /// <exception cref="InvalidOperationException">Already populated, sealed scene or a rejected collider.</exception>
     public void Populate(GameScene scene, PhysicsWorld? physics = null, Predicate<CookedRegionEntity>? hasStaticCollider = null)
@@ -100,7 +103,7 @@ public sealed class AuthoredWorld
                 solids = [];
                 foreach (var item in _objects)
                 {
-                    if (item.Data.Collider is not null && (hasStaticCollider is null || hasStaticCollider(item.Data)))
+                    if ((item.Data.Collider is not null || item.Data.HasMeshCollider) && (hasStaticCollider is null || hasStaticCollider(item.Data)))
                         solids.Add(item.Data);
                 }
             }
@@ -110,7 +113,7 @@ public sealed class AuthoredWorld
                 throw new InvalidOperationException("Populate the scene during Load, before it is sealed.");
 
             if (solids is not null)
-                AddColliders(physics!, solids);
+                AddColliders(physics!, solids, _visuals);
 
             _populated = true;
             AddVisuals(scene);
@@ -121,7 +124,8 @@ public sealed class AuthoredWorld
         }
     }
 
-    private static void AddColliders(PhysicsWorld physics, List<CookedRegionEntity> solids)
+    private static void AddColliders(PhysicsWorld physics, List<CookedRegionEntity> solids,
+        Dictionary<string, MeshVisual> visuals)
     {
         // Throws ObjectDisposedException for a disposed world, even with nothing to add.
         physics.RemoveStatics([]);
@@ -132,8 +136,18 @@ public sealed class AuthoredWorld
         {
             for (; count < added.Length; count++)
             {
-                var box = solids[count].Collider!;
-                added[count] = physics.AddStaticBox(box.Size, box.Center, box.Orientation.Value);
+                var data = solids[count];
+                if (data.HasMeshCollider)
+                {
+                    added[count] = AddMeshCollider(physics, data, visuals[data.AssetHash!].Mesh);
+                }
+                else
+                {
+                    var box = data.Collider!;
+                    added[count] = physics.AddStaticBox(box.Size, box.Center, box.Orientation.Value);
+                    if (data.SurfaceTag != 0)
+                        physics.SetStaticSurfaceTag(added[count], data.SurfaceTag);
+                }
             }
         }
         catch (Exception ex)
@@ -142,6 +156,18 @@ public sealed class AuthoredWorld
             throw new InvalidOperationException(
                 $"Could not add the collider of {Describe(solids[count])}; no colliders were kept.", ex);
         }
+    }
+
+    // Validate rejects reflected scales, so scaling the vertices keeps the winding.
+    private static PhysicsStaticId AddMeshCollider(PhysicsWorld physics, CookedRegionEntity data, MeshData mesh)
+    {
+        var source = mesh.Vertices.Span;
+        Vector3 scale = data.WorldScale;
+        var vertices = new Vector3[source.Length];
+        for (var i = 0; i < vertices.Length; i++)
+            vertices[i] = new Vector3(source[i].X, source[i].Y, source[i].Z) * scale;
+        return physics.AddStaticMesh(vertices, mesh.Indices.Span, data.WorldPosition, data.WorldRotation.Value,
+            surfaceTag: data.SurfaceTag);
     }
 
     private void AddVisuals(GameScene scene)
@@ -230,6 +256,9 @@ public sealed class AuthoredWorld
                 !IsUnit(box.Orientation.Value))
                 throw Invalid("has an invalid collider box");
         }
+
+        if (data.HasMeshCollider && (data.AssetHash is null || data.Collider is not null))
+            throw Invalid("has a mesh collider without a mesh, or both a mesh and a box collider");
 
         var visible = true;
         foreach (var extra in data.Extras ?? [])
