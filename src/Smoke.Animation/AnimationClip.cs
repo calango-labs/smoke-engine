@@ -197,11 +197,17 @@ public sealed class AnimationClip
     public int JointCount { get; }
     public float Duration { get; }
     public ClipMotionMetadata? Metadata { get; }
+    /// <summary>The <see cref="Skeleton.Layout"/> that the clip was made for, or null when its source did not name the joints.</summary>
+    public ulong? SkeletonLayout { get; init; }
     public ReadOnlySpan<AnimationTrack> Tracks => _tracks;
 
     /// <summary>Returns a clip sharing the validated track arrays with updated <see cref="Metadata"/>.</summary>
     public AnimationClip WithMetadata(ClipMotionMetadata? metadata) =>
-        ReferenceEquals(Metadata, metadata) ? this : new(Name, JointCount, Duration, _tracks, metadata);
+        ReferenceEquals(Metadata, metadata) ? this : new(Name, JointCount, Duration, _tracks, metadata) { SkeletonLayout = SkeletonLayout };
+
+    /// <summary>Returns a clip that shares the tracks and belongs to another layout with the same joint indices.</summary>
+    internal AnimationClip WithLayout(ulong layout) =>
+        SkeletonLayout == layout ? this : new(Name, JointCount, Duration, _tracks, Metadata) { SkeletonLayout = layout };
 
     /// <summary>Maps any finite time to the looping clip interval [0, Duration).</summary>
     public float WrapTime(float time)

@@ -24,12 +24,15 @@ public sealed class EntityPool
     /// Adds <paramref name="capacity"/> hidden copies of <paramref name="prototype"/> to <paramref name="scene"/>.
     /// The prototype's orientation and scale are captured now; parts attached to it later are not copied.
     /// </summary>
+    /// <exception cref="ArgumentException">The prototype belongs to another scene or is skinned.</exception>
     /// <exception cref="InvalidOperationException">The scene is already sealed.</exception>
     public EntityPool(GameScene scene, Entity prototype, int capacity)
     {
         ArgumentNullException.ThrowIfNull(scene);
         if (!scene.Contains(prototype))
             throw new ArgumentException("Expected an entity in this scene.", nameof(prototype));
+        if (scene.IsSkinned(prototype))
+            throw new ArgumentException("A pool cannot copy a skinned entity, because each copy needs its own pose.", nameof(prototype));
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
         scene.EnsureLoading();
 

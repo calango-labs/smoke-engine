@@ -243,6 +243,24 @@ internal sealed class RecordingViewportRenderer : IViewportRenderer
     public sealed record BatchRecord(MeshBatchHandle Handle, MeshData Mesh, List<ViewportMeshInstance> Instances);
     public readonly record struct InstanceUpdate(MeshBatchHandle Handle, int Index, ViewportMeshInstance Instance);
 
+    /// <summary>One skinned batch with the palettes last submitted to it.</summary>
+    public sealed record SkinnedRecord(SkinnedBatchHandle Handle, SkinnedMeshData Mesh, ViewportMeshInstance[] Instances,
+        Vector3 BoundsMin, Vector3 BoundsMax, Matrix4x4[] Palettes)
+    {
+        public int PaletteSubmissions { get; set; }
+        public Span<Matrix4x4> Palette(int instance) => Palettes.AsSpan(instance * Mesh.JointCount, Mesh.JointCount);
+    }
+    public readonly record struct SkinnedUpdate(SkinnedBatchHandle Handle, int Index, ViewportMeshInstance Instance);
+
+    public List<SkinnedRecord> SkinnedBatches { get; } = [];
+    public List<SkinnedUpdate> SkinnedUpdates { get; } = [];
+    /// <summary>Handle values passed to the remove calls, in order.</summary>
+    public List<int> Removed { get; } = [];
+    /// <summary>The upload, counted from zero over both batch kinds, that throws.</summary>
+    public int FailingUpload { get; set; } = -1;
+    public bool FailPalettes { get; set; }
+    private int _uploads;
+
     public (Vector3 Min, Vector3 Max)? Preview { get; private set; }
     public List<BatchRecord> Batches { get; } = [];
     public List<InstanceUpdate> Updates { get; } = [];
@@ -275,18 +293,53 @@ internal sealed class RecordingViewportRenderer : IViewportRenderer
     public MeshBatchHandle AddMeshBatch(MeshData mesh, ReadOnlySpan<ViewportMeshInstance> poses,
         ReadOnlyMemory<RgbaTextureImage> images = default, ReadOnlyMemory<MeshTexture> textures = default)
     {
+        CountUpload();
         var handle = new MeshBatchHandle(Batches.Count + 1);
         Batches.Add(new BatchRecord(handle, mesh, [.. poses]));
         return handle;
     }
     public void SetMeshBatchInstance(MeshBatchHandle batch, int index, ViewportMeshInstance instance) =>
         Updates.Add(new InstanceUpdate(batch, index, instance));
-    public bool RemoveMeshBatch(MeshBatchHandle batch) => false;
+    public bool RemoveMeshBatch(MeshBatchHandle batch)
+    {
+        Removed.Add(batch.Value);
+        return true;
+    }
+    private void CountUpload()
+    {
+        if (_uploads++ == FailingUpload)
+            throw new InvalidOperationException("Upload failed.");
+    }
     public SkinnedBatchHandle AddSkinnedMeshBatch(SkinnedMeshData mesh, ReadOnlySpan<ViewportMeshInstance> poses, Vector3 boundsMin, Vector3 boundsMax,
-        ReadOnlyMemory<RgbaTextureImage> images = default, ReadOnlyMemory<MeshTexture> textures = default) => default;
-    public void SetSkinnedMeshPalettes(SkinnedBatchHandle batch, ReadOnlySpan<Matrix4x4> palettes) { }
-    public void SetSkinnedMeshInstance(SkinnedBatchHandle batch, int index, ViewportMeshInstance instance) { }
-    public bool RemoveSkinnedMeshBatch(SkinnedBatchHandle batch) => false;
+        ReadOnlyMemory<RgbaTextureImage> images = default, ReadOnlyMemory<MeshTexture> textures = default)
+    {
+        CountUpload();
+        // Offset from the static handles so that Removed tells them apart.
+        var handle = new SkinnedBatchHandle(101 + SkinnedBatches.Count);
+        SkinnedBatches.Add(new(handle, mesh, poses.ToArray(), boundsMin, boundsMax, new Matrix4x4[poses.Length * mesh.JointCount]));
+        return handle;
+    }
+    public void SetSkinnedMeshPalettes(SkinnedBatchHandle batch, ReadOnlySpan<Matrix4x4> palettes)
+    {
+        if (FailPalettes)
+            throw new InvalidOperationException("Palette submission failed.");
+        var record = SkinnedBatches[batch.Value - 101];
+        // Assertions allocate, and the zero-allocation tests draw through this method.
+        if (record.Palettes.Length != palettes.Length)
+            throw new ArgumentException("Expected every palette of the batch.", nameof(palettes));
+        palettes.CopyTo(record.Palettes);
+        record.PaletteSubmissions++;
+    }
+    public void SetSkinnedMeshInstance(SkinnedBatchHandle batch, int index, ViewportMeshInstance instance)
+    {
+        SkinnedBatches[batch.Value - 101].Instances[index] = instance;
+        SkinnedUpdates.Add(new(batch, index, instance));
+    }
+    public bool RemoveSkinnedMeshBatch(SkinnedBatchHandle batch)
+    {
+        Removed.Add(batch.Value);
+        return true;
+    }
     public void SetUIFontAtlases(MsdfFontAtlasSet atlases) { }
     public void SetUIDrawList(UIDrawList? drawList) { }
     public void RenderFrame(uint width, uint height) => PresentedFrameCount++;

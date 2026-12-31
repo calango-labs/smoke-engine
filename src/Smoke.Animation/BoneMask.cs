@@ -20,6 +20,10 @@ public sealed class BoneMask
     }
 
     public int JointCount => _weights.Length;
+
+    /// <summary>The <see cref="Skeleton.Layout"/> that the mask was made for, or null when it was made from plain weights.</summary>
+    public ulong? SkeletonLayout { get; init; }
+
     public ReadOnlySpan<float> Weights => _weights;
 
     /// <summary>Builds a mask assigning <paramref name="subtreeWeight"/> to <paramref name="rootJoint"/> and all its descendants.</summary>
@@ -46,7 +50,7 @@ public sealed class BoneMask
                 weights[joint] = subtreeWeight;
             }
         }
-        return new BoneMask(weights);
+        return new BoneMask(weights) { SkeletonLayout = skeleton.Layout };
     }
 
     /// <summary>
@@ -73,7 +77,7 @@ public sealed class BoneMask
                 weights[joint] = fingerWeight;
             }
         }
-        return new BoneMask(weights);
+        return new BoneMask(weights) { SkeletonLayout = skeleton.Layout };
     }
 
     /// <summary>Combines two masks of the same skeleton by taking the per-joint maximum weight.</summary>
@@ -83,10 +87,12 @@ public sealed class BoneMask
         ArgumentNullException.ThrowIfNull(b);
         if (a.JointCount != b.JointCount)
             throw new ArgumentException("Both masks must have the same joint count.");
+        if (a.SkeletonLayout is { } layout && b.SkeletonLayout is { } other && layout != other)
+            throw new ArgumentException("Both masks must belong to the same skeleton.");
 
         var weights = new float[a.JointCount];
         for (var i = 0; i < weights.Length; i++)
             weights[i] = MathF.Max(a._weights[i], b._weights[i]);
-        return new BoneMask(weights);
+        return new BoneMask(weights) { SkeletonLayout = a.SkeletonLayout ?? b.SkeletonLayout };
     }
 }

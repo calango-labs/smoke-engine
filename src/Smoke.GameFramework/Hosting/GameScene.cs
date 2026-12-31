@@ -60,12 +60,32 @@ public readonly struct Entity : IEquatable<Entity>
         set => Owner.SetVisible(Index, value);
     }
 
+    /// <summary>
+    /// Starts a new motion history on the next draw, so motion blur and temporal filtering do not connect the old place to the new one.
+    /// Call it after a teleport or respawn. It covers the entity and its attached parts.
+    /// The first call after sealing may allocate once.
+    /// </summary>
+    public void ResetMotion() => Owner.ResetMotion(Index);
+
     public bool Equals(Entity other) => ReferenceEquals(Owner, other.Owner) && Index == other.Index;
     public override bool Equals(object? obj) => obj is Entity other && Equals(other);
     public override int GetHashCode() => HashCode.Combine(RuntimeHelpers.GetHashCode(Owner), Index);
     public static bool operator ==(Entity left, Entity right) => left.Equals(right);
     public static bool operator !=(Entity left, Entity right) => !left.Equals(right);
 }
+
+/// <summary>A skinned mesh, its model-space bounds and optional textures for <see cref="GameScene.AddSkinned"/>.</summary>
+/// <param name="Mesh">The geometry and joint weights. Entities added with the same mesh and textures are drawn as instances.</param>
+/// <param name="BoundsMin">The smallest corner that any pose reaches.</param>
+/// <param name="BoundsMax">The largest corner that any pose reaches. The renderer culls with these bounds, so a pose outside them can vanish at the screen edge.</param>
+/// <param name="Images">The images referenced by <paramref name="Textures"/>.</param>
+/// <param name="Textures">The textures referenced by the mesh materials.</param>
+public readonly record struct SkinnedVisual(
+    SkinnedMeshData Mesh,
+    Vector3 BoundsMin,
+    Vector3 BoundsMax,
+    ReadOnlyMemory<RgbaTextureImage> Images = default,
+    ReadOnlyMemory<MeshTexture> Textures = default);
 
 /// <summary>Read-only geometry and entity-relative placement of one visual part belonging to an <see cref="Entity"/>.</summary>
 public readonly record struct EntityPart(
@@ -85,7 +105,7 @@ public sealed class GameScene
         public bool Cut;
     }
 
-    private sealed class BatchGroup(
+    private class BatchGroup(
         MeshData mesh,
         ReadOnlyMemory<RgbaTextureImage> images,
         ReadOnlyMemory<MeshTexture> textures,
@@ -95,10 +115,91 @@ public sealed class GameScene
         public MeshData Mesh { get; } = mesh;
         public ReadOnlyMemory<RgbaTextureImage> Images { get; } = images;
         public ReadOnlyMemory<MeshTexture> Textures { get; } = textures;
-        public Vector3 BoundsMin { get; } = boundsMin;
-        public Vector3 BoundsMax { get; } = boundsMax;
+        public Vector3 BoundsMin { get; protected set; } = boundsMin;
+        public Vector3 BoundsMax { get; protected set; } = boundsMax;
         public List<ViewportMeshInstance> Instances { get; } = [];
         public MeshBatchHandle Handle { get; set; }
+
+        public virtual void Upload(IViewportRenderer renderer) =>
+            Handle = renderer.AddMeshBatch(Mesh, CollectionsMarshal.AsSpan(Instances), Images, Textures);
+
+        public virtual void SetInstance(IViewportRenderer renderer, int index, in ViewportMeshInstance instance) =>
+            renderer.SetMeshBatchInstance(Handle, index, instance);
+
+        /// <summary>Forgets the handle, then removes the batch. Returns whether the renderer had it.</summary>
+        public virtual bool Remove(IViewportRenderer renderer)
+        {
+            var handle = Handle;
+            Handle = default;
+            return handle.IsValid && renderer.RemoveMeshBatch(handle);
+        }
+    }
+
+    /// <summary>Only <see cref="AddSkinned"/> constructs this type, so trimming drops it from games without characters.</summary>
+    private sealed class SkinnedBatchGroup(in SkinnedVisual visual)
+        : BatchGroup(visual.Mesh.Mesh, visual.Images, visual.Textures, visual.BoundsMin, visual.BoundsMax)
+    {
+        private readonly SkinnedMeshData _mesh = visual.Mesh;
+        private readonly List<Matrix4x4> _palettes = [];
+        private SkinnedBatchHandle _handle;
+        private bool _palettesChanged;
+
+        /// <summary>Whether both draw the same mesh and textures. Bounds may differ, for example between models with other clips.</summary>
+        public bool Matches(in SkinnedVisual visual) =>
+            ReferenceEquals(_mesh, visual.Mesh) && Images.Equals(visual.Images) && Textures.Equals(visual.Textures);
+
+        public void IncludeBounds(in SkinnedVisual visual)
+        {
+            BoundsMin = Vector3.Min(BoundsMin, visual.BoundsMin);
+            BoundsMax = Vector3.Max(BoundsMax, visual.BoundsMax);
+        }
+
+        /// <summary>Reserves the palette of the next instance in its bind pose.</summary>
+        public void AddPalette()
+        {
+            for (int i = 0; i < _mesh.JointCount; i++)
+                _palettes.Add(Matrix4x4.Identity);
+        }
+
+        public Span<Matrix4x4> EditPalette(int index)
+        {
+            _palettesChanged = true;
+            return CollectionsMarshal.AsSpan(_palettes).Slice(index * _mesh.JointCount, _mesh.JointCount);
+        }
+
+        public override void Upload(IViewportRenderer renderer)
+        {
+            _handle = renderer.AddSkinnedMeshBatch(_mesh, CollectionsMarshal.AsSpan(Instances), BoundsMin, BoundsMax, Images, Textures);
+            _palettesChanged = true;
+            try
+            {
+                SubmitPalettes(renderer);
+            }
+            catch
+            {
+                try { Remove(renderer); }
+                catch { /* Report the upload failure instead. */ }
+                throw;
+            }
+        }
+
+        public void SubmitPalettes(IViewportRenderer renderer)
+        {
+            if (!_palettesChanged || !_handle.IsValid)
+                return;
+            renderer.SetSkinnedMeshPalettes(_handle, CollectionsMarshal.AsSpan(_palettes));
+            _palettesChanged = false;
+        }
+
+        public override void SetInstance(IViewportRenderer renderer, int index, in ViewportMeshInstance instance) =>
+            renderer.SetSkinnedMeshInstance(_handle, index, instance);
+
+        public override bool Remove(IViewportRenderer renderer)
+        {
+            var handle = _handle;
+            _handle = default;
+            return handle.IsValid && renderer.RemoveSkinnedMeshBatch(handle);
+        }
     }
 
     private readonly List<Vector3> _loadPositions = [];
@@ -114,6 +215,7 @@ public sealed class GameScene
     // Both stay null until a scene uses transforms. Part scales keep each visual's own scale, indexed like _parts.
     private List<EntityTransform>? _transforms;
     private List<Vector3>? _partScales;
+    private List<SkinnedBatchGroup>? _skinnedBatches;
 
     /// <summary>The number of entities added, including hidden ones. Attached parts do not count.</summary>
     public int EntityCount => _visible.Count;
@@ -183,13 +285,95 @@ public sealed class GameScene
         ArgumentOutOfRangeException.ThrowIfNotFinite(position);
         var tint = ValidateColor(color);
 
+        int index = AddRoot(position);
+        AddPart(index, GetOrCreateBatch(in visual), position, Vector3.Zero, visual.Scale, tint);
+        return new Entity(this, index);
+    }
+
+    private int AddRoot(Vector3 position)
+    {
         int index = _loadPositions.Count;
         _loadPositions.Add(position);
         _visible.Add(true);
         _firstPart.Add(-1);
         _transforms?.Add(new EntityTransform(Quaternion.Identity, Vector3.One));
-        AddPart(index, visual, position, Vector3.Zero, tint);
+        return index;
+    }
+
+    /// <summary>
+    /// Adds a visible entity drawn with GPU skinning, in its bind pose until something animates it. Call it only while loading.
+    /// Entities added with the same mesh and textures share one batch, culled with the bounds of all of them, and each keep their own pose.
+    /// </summary>
+    /// <remarks>
+    /// The renderer can represent the motion of a skinned instance up to about 5.5% of its view depth per frame. A faster one is drawn
+    /// without motion blur in that frame.
+    /// </remarks>
+    /// <param name="visual">The mesh, bounds and textures.</param>
+    /// <param name="position">The world-space position.</param>
+    /// <param name="color">A tint with components from 0 to 1. White when omitted.</param>
+    /// <returns>A handle for moving, rotating, scaling and hiding the entity.</returns>
+    /// <exception cref="InvalidOperationException">The scene is sealed.</exception>
+    public Entity AddSkinned(in SkinnedVisual visual, Vector3 position = default, Vector3? color = null)
+    {
+        EnsureLoading();
+        ArgumentNullException.ThrowIfNull(visual.Mesh, nameof(visual));
+        ArgumentOutOfRangeException.ThrowIfNotFinite(visual.BoundsMin);
+        ArgumentOutOfRangeException.ThrowIfNotFinite(visual.BoundsMax);
+        if (Vector3.Min(visual.BoundsMin, visual.BoundsMax) != visual.BoundsMin)
+            throw new ArgumentException("BoundsMin must not exceed BoundsMax.", nameof(visual));
+        ArgumentOutOfRangeException.ThrowIfNotFinite(position);
+        var tint = ValidateColor(color);
+
+        // Keeps the plain draw loop free of skins.
+        ReserveTransforms();
+        int batchIndex = GetOrCreateSkinnedBatch(in visual);
+        ((SkinnedBatchGroup)_batches[batchIndex]).AddPalette();
+        int index = AddRoot(position);
+        AddPart(index, batchIndex, position, Vector3.Zero, Vector3.One, tint);
         return new Entity(this, index);
+    }
+
+    private int GetOrCreateSkinnedBatch(in SkinnedVisual visual)
+    {
+        for (int i = 0; i < _batches.Count; i++)
+        {
+            if (_batches[i] is SkinnedBatchGroup existing && existing.Matches(in visual))
+            {
+                existing.IncludeBounds(in visual);
+                return i;
+            }
+        }
+        var batch = new SkinnedBatchGroup(in visual);
+        _batches.Add(batch);
+        (_skinnedBatches ??= []).Add(batch);
+        return _batches.Count - 1;
+    }
+
+    /// <summary>Whether the entity was created by <see cref="AddSkinned"/>.</summary>
+    internal bool IsSkinned(Entity entity) => _skinnedBatches is not null && FindSkin(entity.Index, out _) is not null;
+
+    /// <summary>
+    /// The joint palette of a skinned entity, one matrix per joint, submitted on the next draw. Write it before the next
+    /// <see cref="AddSkinned"/> call, which may move the storage. Once the scene is sealed the storage no longer moves.
+    /// </summary>
+    /// <exception cref="ArgumentException">The entity was not created by <see cref="AddSkinned"/> in this scene.</exception>
+    public Span<Matrix4x4> EditPalette(Entity entity) =>
+        Contains(entity) && FindSkin(entity.Index, out int instanceIndex) is { } batch
+            ? batch.EditPalette(instanceIndex)
+            : throw new ArgumentException("Expected an entity that this scene created with AddSkinned.", nameof(entity));
+
+    private SkinnedBatchGroup? FindSkin(int root, out int instanceIndex)
+    {
+        for (int i = _firstPart[root]; i >= 0; i = _parts[i].Next)
+        {
+            if (_batches[_parts[i].BatchIndex] is SkinnedBatchGroup batch)
+            {
+                instanceIndex = _parts[i].InstanceIndex;
+                return batch;
+            }
+        }
+        instanceIndex = -1;
+        return null;
     }
 
     /// <summary>Attaches additional geometry that shares the root entity's transform and visibility.</summary>
@@ -202,7 +386,7 @@ public sealed class GameScene
         ArgumentOutOfRangeException.ThrowIfNotFinite(offset);
         var tint = ValidateColor(color);
 
-        AddPart(root.Index, visual, GetPosition(root.Index) + offset, offset, tint);
+        AddPart(root.Index, GetOrCreateBatch(in visual), GetPosition(root.Index) + offset, offset, visual.Scale, tint);
     }
 
     /// <summary>
@@ -244,14 +428,13 @@ public sealed class GameScene
         }
     }
 
-    private void AddPart(int root, in MeshVisual visual, Vector3 worldPosition, Vector3 offset, Vector3 tint)
+    private void AddPart(int root, int batchIndex, Vector3 worldPosition, Vector3 offset, Vector3 scale, Vector3 tint)
     {
-        int batchIndex = GetOrCreateBatch(in visual);
         var batch = _batches[batchIndex];
         int instanceIndex = batch.Instances.Count;
-        batch.Instances.Add(new ViewportMeshInstance(worldPosition, Quaternion.Identity, visual.Scale) { Tint = tint });
+        batch.Instances.Add(new ViewportMeshInstance(worldPosition, Quaternion.Identity, scale) { Tint = tint });
         _parts.Add(new Part(root, offset, batchIndex, instanceIndex, _firstPart[root]));
-        _partScales?.Add(visual.Scale);
+        _partScales?.Add(scale);
         _firstPart[root] = _parts.Count - 1;
     }
 
@@ -266,7 +449,7 @@ public sealed class GameScene
             for (int i = 0; i < _batches.Count; i++)
             {
                 var batch = _batches[i];
-                if (ReferenceEquals(batch.Mesh, visual.Mesh) && batch.Images.Equals(visual.Images) && batch.Textures.Equals(visual.Textures))
+                if (batch is not SkinnedBatchGroup && ReferenceEquals(batch.Mesh, visual.Mesh) && batch.Images.Equals(visual.Images) && batch.Textures.Equals(visual.Textures))
                     return i;
             }
         }
@@ -431,6 +614,12 @@ public sealed class GameScene
         MarkDirty(index);
     }
 
+    internal void ResetMotion(int index)
+    {
+        CollectionsMarshal.AsSpan(EnsureTransforms())[index].Cut = true;
+        MarkDirty(index);
+    }
+
     private static Quaternion NormalizeOrientation(Quaternion value)
     {
         // Double precision keeps large finite components from overflowing the norm.
@@ -559,12 +748,7 @@ public sealed class GameScene
         {
             for (int i = 0; i < _batches.Count; i++)
             {
-                var batch = _batches[i];
-                batch.Handle = renderer.AddMeshBatch(
-                    batch.Mesh,
-                    CollectionsMarshal.AsSpan(batch.Instances),
-                    batch.Images,
-                    batch.Textures);
+                _batches[i].Upload(renderer);
                 registered++;
             }
         }
@@ -572,13 +756,8 @@ public sealed class GameScene
         {
             for (int i = registered - 1; i >= 0; i--)
             {
-                var handle = _batches[i].Handle;
-                _batches[i].Handle = default;
-                if (handle.IsValid)
-                {
-                    try { renderer.RemoveMeshBatch(handle); }
-                    catch { /* Best-effort rollback on partial upload failure. */ }
-                }
+                try { _batches[i].Remove(renderer); }
+                catch { /* Best-effort rollback on partial upload failure. */ }
             }
             _attachedRenderer = null;
             IsAttachedToRenderer = false;
@@ -615,19 +794,14 @@ public sealed class GameScene
         {
             for (int i = 0; i < _batches.Count; i++)
             {
-                var handle = _batches[i].Handle;
-                _batches[i].Handle = default;
-                if (handle.IsValid)
+                try
                 {
-                    try
-                    {
-                        if (renderer.RemoveMeshBatch(handle))
-                            removed++;
-                    }
-                    catch (Exception ex)
-                    {
-                        (errors ??= []).Add(ex);
-                    }
+                    if (_batches[i].Remove(renderer))
+                        removed++;
+                }
+                catch (Exception ex)
+                {
+                    (errors ??= []).Add(ex);
                 }
             }
         }
@@ -710,7 +884,7 @@ public sealed class GameScene
         _dirty.Clear();
     }
 
-    // Kept apart from Draw so scenes that never rotate or scale keep the short loop.
+    // Kept apart from Draw so scenes that never rotate, scale or skin keep the short loop.
     private void DrawTransformed(IViewportRenderer renderer)
     {
         for (int d = 0; d < _dirty.Count; d++)
@@ -726,12 +900,17 @@ public sealed class GameScene
                 batch.Instances[part.InstanceIndex] = instance;
                 // Hiding the old pose first tells the renderer that the new one is not a continuation of its motion.
                 if (cut && previous.Visible && instance.Visible)
-                    renderer.SetMeshBatchInstance(batch.Handle, part.InstanceIndex, instance with { Visible = false });
-                renderer.SetMeshBatchInstance(batch.Handle, part.InstanceIndex, instance);
+                    batch.SetInstance(renderer, part.InstanceIndex, instance with { Visible = false });
+                batch.SetInstance(renderer, part.InstanceIndex, in instance);
             }
             cut = false;
             _queued![root] = false;
         }
         _dirty.Clear();
+        if (_skinnedBatches is { } skinned)
+        {
+            for (int i = 0; i < skinned.Count; i++)
+                skinned[i].SubmitPalettes(renderer);
+        }
     }
 }
