@@ -70,6 +70,49 @@ public sealed class EntityPoolTests
     }
 
     [Fact]
+    public void ACopySpawnedDuringLoadKeepsItsFirstMovementContinuous()
+    {
+        var scene = new GameScene();
+        var renderer = new RecordingViewportRenderer();
+        var pool = new EntityPool(scene, scene.Add(Primitives.Cube()), 1);
+        Assert.True(pool.TrySpawn(Vector3.Zero, out var handle));
+        scene.Initialize(renderer);
+
+        Assert.True(pool.TryGet(handle, out var entity));
+        entity.Position = Vector3.UnitX;
+        scene.Draw(renderer);
+
+        Assert.True(Assert.Single(renderer.Updates).Instance.Visible);
+    }
+
+    [Fact]
+    public void ReusingASlotBetweenDrawsHidesTheOldPoseBeforeShowingTheNewOne()
+    {
+        var scene = new GameScene();
+        var renderer = new RecordingViewportRenderer();
+        var pool = new EntityPool(scene, scene.Add(Primitives.Cube()), 1);
+        scene.Initialize(renderer);
+        Assert.True(pool.TrySpawn(Vector3.Zero, out var first));
+        scene.Draw(renderer);
+        Assert.Single(renderer.Updates);
+        renderer.Updates.Clear();
+
+        Assert.True(pool.Despawn(first));
+        Assert.True(pool.TrySpawn(Vector3.UnitX, out var second));
+        scene.Draw(renderer);
+
+        // The renderer derives motion from consecutive poses; the hidden one breaks the link to the old copy.
+        Assert.Equal([false, true], renderer.Updates.Select(static u => u.Instance.Visible));
+        renderer.Updates.Clear();
+
+        // Ordinary movement of a live copy stays a single, continuous update.
+        Assert.True(pool.TryGet(second, out var entity));
+        entity.Position = new(2, 0, 0);
+        scene.Draw(renderer);
+        Assert.True(Assert.Single(renderer.Updates).Instance.Visible);
+    }
+
+    [Fact]
     public void SpawnRestoresThePrototypeTransformAndShowsACopyOfAHiddenPrototype()
     {
         var scene = new GameScene();

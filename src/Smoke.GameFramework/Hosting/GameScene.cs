@@ -75,7 +75,11 @@ public sealed class GameScene
 {
     private readonly record struct Part(int Root, Vector3 Offset, int BatchIndex, int InstanceIndex, int Next);
 
-    private record struct EntityTransform(Quaternion Orientation, Vector3 Scale);
+    private record struct EntityTransform(Quaternion Orientation, Vector3 Scale)
+    {
+        /// <summary>The next draw starts a new motion history instead of continuing from the last submitted pose.</summary>
+        public bool Cut { get; set; }
+    }
 
     private sealed class BatchGroup(
         MeshData mesh,
@@ -402,13 +406,14 @@ public sealed class GameScene
         EnsurePartScales();
     }
 
-    /// <summary>Writes back a transform read from this scene, bit for bit. Requires <see cref="ReserveTransforms"/>.</summary>
+    /// <summary>
+    /// Writes back a transform read from this scene, bit for bit, for an entity that now represents another object.
+    /// Its motion history restarts. Requires <see cref="ReserveTransforms"/>.
+    /// </summary>
     internal void RestoreTransform(int index, Quaternion orientation, Vector3 scale)
     {
         ref var slot = ref CollectionsMarshal.AsSpan(_transforms!)[index];
-        var restored = new EntityTransform(orientation, scale);
-        if (slot == restored) return;
-        slot = restored;
+        slot = new EntityTransform(orientation, scale) { Cut = true };
         MarkDirty(index);
     }
 
@@ -564,6 +569,9 @@ public sealed class GameScene
 
         _dirty.Clear();
         Array.Clear(_queued!);
+        // The renderer has no earlier pose for these instances, so nothing is left to cut.
+        foreach (ref var transform in CollectionsMarshal.AsSpan(_transforms))
+            transform.Cut = false;
         _attachedRenderer = renderer;
         IsAttachedToRenderer = true;
     }
@@ -666,14 +674,21 @@ public sealed class GameScene
         for (int d = 0; d < _dirty.Count; d++)
         {
             int root = _dirty[d];
+            bool cut = _transforms is { } transforms && transforms[root].Cut;
             for (int i = _firstPart[root]; i >= 0; i = _parts[i].Next)
             {
                 var part = _parts[i];
                 var batch = _batches[part.BatchIndex];
+                bool wasVisible = batch.Instances[part.InstanceIndex].Visible;
                 var instance = Resolve(i, in part, batch.Instances[part.InstanceIndex]);
                 batch.Instances[part.InstanceIndex] = instance;
+                // Hiding the old pose first tells the renderer that the new one is not a continuation of its motion.
+                if (cut && wasVisible && instance.Visible)
+                    renderer.SetMeshBatchInstance(batch.Handle, part.InstanceIndex, instance with { Visible = false });
                 renderer.SetMeshBatchInstance(batch.Handle, part.InstanceIndex, instance);
             }
+            if (cut)
+                CollectionsMarshal.AsSpan(_transforms!)[root].Cut = false;
             _queued![root] = false;
         }
         _dirty.Clear();
