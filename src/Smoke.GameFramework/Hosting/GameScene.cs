@@ -78,7 +78,7 @@ public sealed class GameScene
     private record struct EntityTransform(Quaternion Orientation, Vector3 Scale)
     {
         /// <summary>The next draw starts a new motion history instead of continuing from the last submitted pose.</summary>
-        public bool Cut { get; set; }
+        public bool Cut;
     }
 
     private sealed class BatchGroup(
@@ -517,7 +517,9 @@ public sealed class GameScene
         {
             var part = _parts[i];
             var batch = _batches[part.BatchIndex];
-            var instance = Resolve(i, in part, batch.Instances[part.InstanceIndex]);
+            var instance = _transforms is null
+                ? Resolve(in part, batch.Instances[part.InstanceIndex])
+                : ResolveTransformed(i, in part, batch.Instances[part.InstanceIndex]);
             batch.Instances[part.InstanceIndex] = instance;
             if (configurePreview)
             {
@@ -649,10 +651,8 @@ public sealed class GameScene
         max = Vector3.Max(max, center + extents);
     }
 
-    private ViewportMeshInstance Resolve(int partIndex, in Part part, ViewportMeshInstance current) =>
-        _transforms is null
-            ? current with { Position = GetPosition(part.Root) + part.Offset, Visible = _visible[part.Root] }
-            : ResolveTransformed(partIndex, in part, current);
+    private ViewportMeshInstance Resolve(in Part part, ViewportMeshInstance current) =>
+        current with { Position = GetPosition(part.Root) + part.Offset, Visible = _visible[part.Root] };
 
     private ViewportMeshInstance ResolveTransformed(int partIndex, in Part part, ViewportMeshInstance current)
     {
@@ -671,24 +671,48 @@ public sealed class GameScene
 
     public void Draw(IViewportRenderer renderer)
     {
+        if (_transforms is not null)
+        {
+            DrawTransformed(renderer);
+            return;
+        }
+
         for (int d = 0; d < _dirty.Count; d++)
         {
             int root = _dirty[d];
-            bool cut = _transforms is { } transforms && transforms[root].Cut;
             for (int i = _firstPart[root]; i >= 0; i = _parts[i].Next)
             {
                 var part = _parts[i];
                 var batch = _batches[part.BatchIndex];
-                bool wasVisible = batch.Instances[part.InstanceIndex].Visible;
-                var instance = Resolve(i, in part, batch.Instances[part.InstanceIndex]);
+                var instance = Resolve(in part, batch.Instances[part.InstanceIndex]);
+                batch.Instances[part.InstanceIndex] = instance;
+                renderer.SetMeshBatchInstance(batch.Handle, part.InstanceIndex, instance);
+            }
+            _queued![root] = false;
+        }
+        _dirty.Clear();
+    }
+
+    // Kept apart from Draw so scenes that never rotate or scale keep the short loop.
+    private void DrawTransformed(IViewportRenderer renderer)
+    {
+        for (int d = 0; d < _dirty.Count; d++)
+        {
+            int root = _dirty[d];
+            ref bool cut = ref CollectionsMarshal.AsSpan(_transforms!)[root].Cut;
+            for (int i = _firstPart[root]; i >= 0; i = _parts[i].Next)
+            {
+                var part = _parts[i];
+                var batch = _batches[part.BatchIndex];
+                var previous = batch.Instances[part.InstanceIndex];
+                var instance = ResolveTransformed(i, in part, previous);
                 batch.Instances[part.InstanceIndex] = instance;
                 // Hiding the old pose first tells the renderer that the new one is not a continuation of its motion.
-                if (cut && wasVisible && instance.Visible)
+                if (cut && previous.Visible && instance.Visible)
                     renderer.SetMeshBatchInstance(batch.Handle, part.InstanceIndex, instance with { Visible = false });
                 renderer.SetMeshBatchInstance(batch.Handle, part.InstanceIndex, instance);
             }
-            if (cut)
-                CollectionsMarshal.AsSpan(_transforms!)[root].Cut = false;
+            cut = false;
             _queued![root] = false;
         }
         _dirty.Clear();
