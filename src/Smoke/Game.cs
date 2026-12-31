@@ -1,6 +1,7 @@
 using Smoke.Camera;
 using Smoke.Graphics.Abstractions;
 using Smoke.Hosting;
+using Smoke.Mathematics;
 using Smoke.Runtime;
 using Smoke.Platform;
 using System.Numerics;
@@ -27,7 +28,7 @@ public abstract class Game : GameSubsystem
     /// <summary>The scene drawn automatically each frame. Add entities during <see cref="Load"/>. It is sealed when loading ends.</summary>
     protected GameScene Scene { get; } = new();
     internal bool IsSceneSealed => Scene.IsSealed;
-    /// <summary>The default camera, submitted each frame before <see cref="Draw"/>. Call <see cref="ISceneRenderQueue.SetCamera"/> in Draw to replace it.</summary>
+    /// <summary>The default camera, submitted through <see cref="GetViewCamera"/> each frame before <see cref="Draw"/>.</summary>
     protected FollowCameraController Camera { get; } = new();
     /// <summary>Movement held on the keyboard, with a length of at most 1.
     /// X is D minus A, Y is E minus Q, and Z is S minus W, so W points to -Z.</summary>
@@ -107,8 +108,13 @@ public abstract class Game : GameSubsystem
     /// after <see cref="Load"/> and the initial graphics quality, and before the scene is uploaded.</summary>
     protected virtual void ConfigureRenderer(IViewportRenderer renderer) { }
     /// <summary>Override to submit per-frame rendering such as overlays or a custom camera. Runs once per rendered frame on the renderer thread,
-    /// after the frame's updates and after <see cref="Scene"/> and <see cref="Camera"/> are submitted. Change game state in <see cref="Update"/>.</summary>
+    /// after the frame's updates and after <see cref="Scene"/> and <see cref="GetViewCamera"/> are submitted. Change game state in <see cref="Update"/>.</summary>
     protected virtual void Draw(IViewportRenderer renderer) { }
+
+    /// <summary>The camera submitted each frame, also for tools and tests to read. Override to use another camera than <see cref="Camera"/>.</summary>
+    /// <remarks>Read it without advancing camera state: update the camera in <see cref="Update"/>. A camera set in
+    /// <see cref="Draw"/> with <see cref="ISceneRenderQueue.SetCamera"/> replaces the submitted one and is not reported here.</remarks>
+    public virtual Camera3D GetViewCamera() => Camera.GetCamera();
 
     protected sealed override void OnInitialize()
     {
@@ -211,7 +217,7 @@ public abstract class Game : GameSubsystem
         if (TryTakeGraphicsQuality(out var pending))
             GraphicsQuality = GraphicsProfile.Apply(renderer, pending);
         Scene.Draw(renderer);
-        renderer.SetCamera(Camera.GetCamera());
+        renderer.SetCamera(GetViewCamera());
         Draw(renderer);
     }
 }
