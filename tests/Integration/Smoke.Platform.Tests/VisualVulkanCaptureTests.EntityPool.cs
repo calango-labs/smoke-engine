@@ -190,8 +190,9 @@ public sealed partial class VisualVulkanCaptureTests
         if (glide)
             Assert.True(trail >= 100, $"{name}: expected a visible streak, got {trail} evidence={root}");
         else
-            // The narrow body beside a backdrop bar differs by up to 11 pixels between two identical controls, depending on the TAA phase.
-            Assert.True(trail <= (character ? 40 : 4), $"{name}: respawn trail of {trail} pixels [{string.Join(", ", perFrame)}] evidence={root}");
+            // Measured in six runs: identical controls differ by up to 11 pixels, because the TAA phase varies and the narrow body stands
+            // beside a backdrop bar. Without the motion reset the trail has 419 pixels at 1 m and 1,290 at 0.35 m.
+            Assert.True(trail <= (character ? 16 : 4), $"{name}: respawn trail of {trail} pixels [{string.Join(", ", perFrame)}] evidence={root}");
         if (string.IsNullOrWhiteSpace(requested))
             Directory.Delete(root, true);
 
