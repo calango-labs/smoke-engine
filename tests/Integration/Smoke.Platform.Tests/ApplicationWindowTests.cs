@@ -312,7 +312,8 @@ public sealed class ApplicationWindowTests
         public void SetMeshInstances(ReadOnlySpan<ViewportMeshInstance> instances, Vector3 boundsMin, Vector3 boundsMax) { }
         public void SetMeshInstance(int index, ViewportMeshInstance instance) { }
         public void SetFollowCamera(Vector3 target, float yaw, float pitch, float distance) { }
-        public void SetCamera(in Camera3D camera) { }
+        public Camera3D SubmittedCamera { get; private set; }
+        public void SetCamera(in Camera3D camera) => SubmittedCamera = camera;
         public void ClearCustomCamera() { }
         public MeshBatchHandle AddMeshBatch(MeshData mesh, ReadOnlySpan<ViewportMeshInstance> poses,
             ReadOnlyMemory<RgbaTextureImage> images = default, ReadOnlyMemory<MeshTexture> textures = default) => default;

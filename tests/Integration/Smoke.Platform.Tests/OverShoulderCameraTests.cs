@@ -276,4 +276,42 @@ public sealed class OverShoulderCameraTests
         Assert.Equal(unprimed, camera.GetCamera());
     }
 
+    private sealed class DefaultView : Game
+    {
+        public FollowCameraController View => Camera;
+        protected override void Update(float deltaTime) { }
+    }
+
+    private sealed class ShooterView : Game
+    {
+        public OverShoulderCameraController Aim { get; } = new() { Aiming = true };
+        public override Camera3D GetViewCamera() => Aim.GetCamera();
+        protected override void Update(float deltaTime) => Aim.Update(deltaTime, Vector3.Zero);
+    }
+
+    [Fact]
+    public void GameSubmitsTheUnchangedDefaultCameraOrTheOverride()
+    {
+        var renderer = new ApplicationWindowTests.NullViewportRenderer();
+        var defaults = new DefaultView();
+        using (var window = new GameWindow(defaults))
+        {
+            window.Initialize(renderer);
+            window.Update(renderer, drawable: true);
+            Assert.Equal((0f, -0.35f, 7f), (defaults.View.Yaw, defaults.View.Pitch, defaults.View.Distance));
+            Assert.Equal(defaults.View.GetCamera(), renderer.SubmittedCamera);
+            Assert.Equal(defaults.View.GetCamera(), defaults.GetViewCamera());
+            Assert.InRange(Vector3.Distance(renderer.SubmittedCamera.Eye,
+                new(0f, 7f * MathF.Sin(0.35f), 7f * MathF.Cos(0.35f))), 0f, 1e-5f);
+        }
+
+        var shooter = new ShooterView();
+        using var shooterWindow = new GameWindow(shooter);
+        shooterWindow.Initialize(renderer);
+        for (var i = 0; i < 60; i++)
+            shooterWindow.Step(1d / 60, Vector3.Zero);
+        shooterWindow.Update(renderer, drawable: true);
+        Assert.Equal(shooter.Aim.GetCamera(), renderer.SubmittedCamera);
+        Assert.Equal(MathF.PI * 2f / 9f, renderer.SubmittedCamera.VerticalFovRadians, 1e-5f);
+    }
 }
