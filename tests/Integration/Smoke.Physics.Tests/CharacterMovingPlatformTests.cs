@@ -50,6 +50,38 @@ public sealed class CharacterMovingPlatformTests
     }
 
     [Theory]
+    [InlineData(12, 0, 0)]
+    [InlineData(-4, 2, 0)]
+    [InlineData(0, -3, 0)]
+    [InlineData(4, 0, 2)]
+    public void CabinWithWallsCarriesWithoutSlip(float speedX, float speedY, float walk)
+    {
+        using var world = CreateWorld(floor: false);
+        (Vector3 Size, Vector3 Center)[] parts =
+            [(new(3, 0.2f, 3), new(0, -0.1f, 0)), (new(0.2f, 3, 3), new(-1.6f, 1.5f, 0)), (new(0.2f, 3, 3), new(1.6f, 1.5f, 0))];
+        var bodies = Array.ConvertAll(parts, part => world.AddKinematicBox(part.Size, part.Center, Quaternion.Identity));
+        using var character = new CharacterController(world, s_settings, Vector3.Zero);
+        var offset = Vector3.Zero;
+        var place = 0f;
+        for (var step = 0; step < 300; step++)
+        {
+            // Speeds up, then reverses at once, with the walking character pressed against a wall.
+            offset += new Vector3(speedX, speedY, 0) * (MathF.Min(1, step / 30f) * (step < 150 ? 1 : -1) * StepSeconds);
+            for (var i = 0; i < bodies.Length; i++)
+                world.DriveKinematicBody(bodies[i], parts[i].Center + offset, Quaternion.Identity, StepSeconds);
+            var state = character.Step(new(new(walk, 0)), StepSeconds);
+            world.Step(StepSeconds);
+            Assert.True(state.IsGrounded, $"step {step}: {state}");
+            var local = state.Position - offset;
+            Assert.InRange(local.Y, -1e-3f, 1e-3f);
+            Assert.InRange(local.X, place - 1e-3f, 1.5f - s_settings.Radius + 1e-3f);
+            if (walk == 0)
+                Assert.InRange(local.X, -1e-3f, 1e-3f);
+            place = local.X;
+        }
+    }
+
+    [Theory]
     [InlineData(0.05f)]
     [InlineData(3)]
     [InlineData(17)]
