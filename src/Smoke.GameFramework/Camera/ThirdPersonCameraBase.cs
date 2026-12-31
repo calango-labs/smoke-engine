@@ -13,7 +13,7 @@ public readonly record struct CameraPose(
 /// Extensible third-person orbit/spring-arm camera base class.
 /// Games subclass and override only the framing or collision rules that differ
 /// (<see cref="ComputePivot"/>, <see cref="ComputeLocalOffset"/>, <see cref="ComputeDesiredDistance"/>,
-/// <see cref="ResolveCollisionDistance"/>, <see cref="ComputeVerticalFovRadians"/>).
+/// <see cref="ResolveCollisionDistance"/>, <see cref="ComputeVerticalFovRadians"/>, <see cref="ComputeLookSensitivityScale"/>).
 /// </summary>
 public class ThirdPersonCameraBase
 {
@@ -50,7 +50,7 @@ public class ThirdPersonCameraBase
         if (!float.IsFinite(deltaX) || !float.IsFinite(deltaY))
             return;
 
-        var yawStep = LookRadiansPerPixel * MouseSensitivity;
+        var yawStep = LookRadiansPerPixel * MouseSensitivity * ComputeLookSensitivityScale();
         var pitchStep = yawStep * (InvertMouseY ? -1f : 1f);
         Yaw -= deltaX * yawStep;
         Pitch = Math.Clamp(Pitch + deltaY * pitchStep, MinPitch, MaxPitch);
@@ -107,6 +107,9 @@ public class ThirdPersonCameraBase
         var position = pivot - forward * resolvedDistance;
         return new CameraPose(position, pivot, forward, ComputeVerticalFovRadians());
     }
+
+    /// <summary>Override to scale look input, for example while aiming. The default is 1.</summary>
+    protected virtual float ComputeLookSensitivityScale() => 1f;
 
     /// <summary>Override to choose the point the camera orbits. The default is 1.55 units above the anchor.</summary>
     protected virtual Vector3 ComputePivot(Vector3 anchorPosition) => anchorPosition + new Vector3(0f, 1.55f, 0f);
