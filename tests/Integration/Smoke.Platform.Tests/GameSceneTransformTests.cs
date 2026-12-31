@@ -324,7 +324,9 @@ internal sealed class RecordingViewportRenderer : IViewportRenderer
         if (FailPalettes)
             throw new InvalidOperationException("Palette submission failed.");
         var record = SkinnedBatches[batch.Value - 101];
-        Assert.Equal(record.Palettes.Length, palettes.Length);
+        // Assertions allocate, and the zero-allocation tests draw through this method.
+        if (record.Palettes.Length != palettes.Length)
+            throw new ArgumentException("Expected every palette of the batch.", nameof(palettes));
         palettes.CopyTo(record.Palettes);
         record.PaletteSubmissions++;
     }
