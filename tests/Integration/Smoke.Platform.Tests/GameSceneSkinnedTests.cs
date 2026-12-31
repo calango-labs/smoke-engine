@@ -39,6 +39,21 @@ public sealed class GameSceneSkinnedTests
     }
 
     [Fact]
+    public void ARigidVisualWithTheSameTexturedMeshKeepsItsOwnBatch()
+    {
+        var images = new RgbaTextureImage[] { new(1, 1, new byte[] { 255, 255, 255, 255 }) };
+        var textures = new MeshTexture[] { new(0, default) };
+        var scene = new GameScene();
+        var renderer = new RecordingViewportRenderer();
+        scene.AddSkinned(Visual with { Images = images, Textures = textures });
+        scene.Add(new MeshVisual(Column.Mesh.Mesh, images: images, textures: textures));
+        scene.Initialize(renderer);
+
+        Assert.Single(Assert.Single(renderer.SkinnedBatches).Instances);
+        Assert.Single(renderer.Batches);
+    }
+
+    [Fact]
     public void MovingASkinnedEntityUpdatesItsInstanceAndAttachedPartsOnly()
     {
         var scene = new GameScene();

@@ -437,7 +437,7 @@ public sealed class GameScene
             for (int i = 0; i < _batches.Count; i++)
             {
                 var batch = _batches[i];
-                if (ReferenceEquals(batch.Mesh, visual.Mesh) && batch.Images.Equals(visual.Images) && batch.Textures.Equals(visual.Textures))
+                if (batch is not SkinnedBatchGroup && ReferenceEquals(batch.Mesh, visual.Mesh) && batch.Images.Equals(visual.Images) && batch.Textures.Equals(visual.Textures))
                     return i;
             }
         }
