@@ -22,6 +22,7 @@ internal static unsafe class VulkanSkinnedPipelines
         Format depthFormat,
         SampleCountFlags msaaSamples,
         ShaderModule fragmentShader,
+        ShaderModule simpleFragmentShader,
         ShaderModule prelimFragmentShader,
         ShaderModule depthMaskFragmentShader,
         PushConstantRange pushRange,
@@ -31,6 +32,8 @@ internal static unsafe class VulkanSkinnedPipelines
         out Pipeline skinnedPipeline,
         out Pipeline skinnedBlendPipeline,
         out Pipeline skinnedDepthEqualPipeline,
+        out Pipeline skinnedSimpleOpaquePipeline,
+        out Pipeline skinnedSimpleDepthEqualPipeline,
         out Pipeline skinnedDepthOnlyPipeline,
         out Pipeline skinnedDepthMaskPipeline,
         ref Pipeline skinnedShadowPipeline,
@@ -69,6 +72,16 @@ internal static unsafe class VulkanSkinnedPipelines
                 Slot = AsyncPipelineSlot.SkinnedDepthEqual,
                 ColorMode = PipelineColorMode.DepthEqual
             };
+            var skinnedSimpleOpaque = skinnedOpaque with
+            {
+                Slot = AsyncPipelineSlot.SkinnedSimpleOpaque,
+                SimpleFragment = true
+            };
+            var skinnedSimpleDepthEqual = skinnedDepthEqual with
+            {
+                Slot = AsyncPipelineSlot.SkinnedSimpleDepthEqual,
+                SimpleFragment = true
+            };
             var skinnedDepthOnly = skinnedOpaque with
             {
                 Slot = AsyncPipelineSlot.SkinnedDepthOnly,
@@ -103,6 +116,10 @@ internal static unsafe class VulkanSkinnedPipelines
             VulkanAsyncPipelineCompiler.CreateOrDispatch(vk, device, pipelineCache, asyncCompiler, generation,
                 in skinnedDepthEqual, skinnedShader, fragmentShader, "vkCreateGraphicsPipelines(skinned depth equal)", out skinnedDepthEqualPipeline);
             VulkanAsyncPipelineCompiler.CreateOrDispatch(vk, device, pipelineCache, asyncCompiler, generation,
+                in skinnedSimpleOpaque, skinnedShader, simpleFragmentShader, "vkCreateGraphicsPipelines(skinned simple)", out skinnedSimpleOpaquePipeline);
+            VulkanAsyncPipelineCompiler.CreateOrDispatch(vk, device, pipelineCache, asyncCompiler, generation,
+                in skinnedSimpleDepthEqual, skinnedShader, simpleFragmentShader, "vkCreateGraphicsPipelines(skinned simple depth equal)", out skinnedSimpleDepthEqualPipeline);
+            VulkanAsyncPipelineCompiler.CreateOrDispatch(vk, device, pipelineCache, asyncCompiler, generation,
                 in skinnedDepthOnly, skinnedShader, default, "vkCreateGraphicsPipelines(skinned depth pre-pass)", out skinnedDepthOnlyPipeline);
             VulkanAsyncPipelineCompiler.CreateOrDispatch(vk, device, pipelineCache, asyncCompiler, generation,
                 in skinnedDepthMask, skinnedShader, depthMaskFragmentShader, "vkCreateGraphicsPipelines(skinned depth pre-pass mask)", out skinnedDepthMaskPipeline);
@@ -136,6 +153,8 @@ internal static unsafe class VulkanSkinnedPipelines
         ref Pipeline skinnedPipeline,
         ref Pipeline skinnedBlendPipeline,
         ref Pipeline skinnedDepthEqualPipeline,
+        ref Pipeline skinnedSimpleOpaquePipeline,
+        ref Pipeline skinnedSimpleDepthEqualPipeline,
         ref Pipeline skinnedDepthOnlyPipeline,
         ref Pipeline skinnedDepthMaskPipeline,
         ref Pipeline skinnedShadowPipeline,
@@ -146,6 +165,8 @@ internal static unsafe class VulkanSkinnedPipelines
         VulkanShadowPipelines.Destroy(vk, device, ref skinnedPipeline);
         VulkanShadowPipelines.Destroy(vk, device, ref skinnedBlendPipeline);
         VulkanShadowPipelines.Destroy(vk, device, ref skinnedDepthEqualPipeline);
+        VulkanShadowPipelines.Destroy(vk, device, ref skinnedSimpleOpaquePipeline);
+        VulkanShadowPipelines.Destroy(vk, device, ref skinnedSimpleDepthEqualPipeline);
         VulkanShadowPipelines.Destroy(vk, device, ref skinnedDepthOnlyPipeline);
         VulkanShadowPipelines.Destroy(vk, device, ref skinnedDepthMaskPipeline);
         VulkanShadowPipelines.Destroy(vk, device, ref skinnedShadowPipeline);
