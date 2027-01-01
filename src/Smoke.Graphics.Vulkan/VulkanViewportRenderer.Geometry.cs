@@ -73,8 +73,21 @@ public sealed unsafe partial class VulkanViewportRenderer
         }
         else
         {
-            _deferredDisposals.Enqueue(geometry, _submittedFrameCounter + MaxFramesInFlight);
+            RetireAfterFramesInFlight(geometry);
         }
+    }
+
+    /// <summary>Disposes a GPU resource once the frames submitted so far have completed. Nothing waits for them.</summary>
+    private void RetireAfterFramesInFlight(IDisposable resource) =>
+        _deferredDisposals.Enqueue(resource, _submittedFrameCounter + MaxFramesInFlight);
+
+    /// <summary>Releases a replaced pass at once when the GPU is idle, such as while nothing is drawn, and otherwise defers it.</summary>
+    private void RetirePass(IDisposable pass)
+    {
+        if (_device.Handle == 0 || AreAllInFlightFencesSignaled())
+            pass.Dispose();
+        else
+            RetireAfterFramesInFlight(pass);
     }
 
     private void CreateSceneGeometry()

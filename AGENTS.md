@@ -27,7 +27,7 @@ Before adding an API, trace one existing caller to its implementation and tests.
 - Ask what a second game with different rules would reuse. Leave balancing, art direction, content taxonomies and production workflows to the game.
 - Expose a mechanism when callers need one. For example, HumanoidRigProfile lets callers map authored joint names. Keep a particular character's naming conventions in the caller.
 - Prefer removing unnecessary abstractions over adding configuration. Start with an internal implementation until a caller needs a public contract.
-- Breaking changes are welcome when they simplify the API or clarify a contract. Update callers, tests and affected README snippets together. Remove obsolete paths instead of keeping forwarding aliases.
+- Breaking changes are welcome when they simplify the API or clarify a contract. Update callers and tests together. Change the root README.md only when the maintainer directly asks for it, and report snippets that became outdated. Remove obsolete paths instead of keeping forwarding aliases.
 
 ## Preserve runtime contracts
 

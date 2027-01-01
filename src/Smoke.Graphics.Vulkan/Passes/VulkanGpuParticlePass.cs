@@ -10,7 +10,7 @@ namespace Smoke.Graphics.Vulkan;
 /// (<c>gpu_particles.comp</c>, <c>gpu_particles.vert</c>, <c>gpu_particles.frag</c>).
 /// Allocates zero GPU buffers, descriptors, or pipelines until <see cref="SetSystem"/> is called with a non-null description.
 /// </summary>
-internal sealed unsafe class VulkanGpuParticlePass(IVulkanPassHost host, int maxFramesInFlight)
+internal sealed unsafe class VulkanGpuParticlePass(IVulkanPassHost host, int maxFramesInFlight) : IDisposable
 {
     private const int ParticleBytes = 48; // 3 x vec4 (posAge, velLife, meta)
     private const int IndirectBytes = 20; // 5 x uint (vertexCount, instanceCount, firstVertex, firstInstance, spawnedCount)
@@ -59,7 +59,7 @@ internal sealed unsafe class VulkanGpuParticlePass(IVulkanPassHost host, int max
 
     public DescriptorSet GetGraphicsDescriptorSet(int frameSlot) => _graphicsSets[frameSlot];
 
-    /// <summary>Configures or clears the GPU particle system. Caller must have ensured GPU idle before replacing.</summary>
+    /// <summary>Configures the particle system of a pass that no submitted frame has drawn.</summary>
     public void SetSystem(GpuParticleSystemDescription? description)
     {
         DestroyResources();
@@ -285,6 +285,8 @@ internal sealed unsafe class VulkanGpuParticlePass(IVulkanPassHost host, int max
     }
 
     public void Destroy() => DestroyResources();
+
+    void IDisposable.Dispose() => Destroy();
 
     private void DestroyResources()
     {

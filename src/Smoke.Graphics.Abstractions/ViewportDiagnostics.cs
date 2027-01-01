@@ -67,6 +67,8 @@ public interface IViewportRendererDiagnostics
     ViewportGpuFrameTiming? LastCompletedGpuTiming { get; }
     DynamicRenderScaleStats DynamicRenderScaleStats => default;
     GraphicsHardwareAssessment? HardwareAssessment => null;
+    /// <summary>The opt-in settings that are on but have no effect right now.</summary>
+    IgnoredRenderSettings IgnoredSettings => IgnoredRenderSettings.None;
 
     ViewportGpuFrameTiming? CompleteGpuTiming();
     void EnableMemoryBudgetDiagnostics();

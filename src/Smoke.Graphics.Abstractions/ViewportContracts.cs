@@ -773,6 +773,7 @@ public interface IViewportRenderer : IRenderSettings, ISceneRenderQueue, IUIRend
     void SetExternalSceneLoading(bool active, float progress = 0f) { }
 
     /// <summary>Renders and presents one frame for a drawable size in pixels. The runtime calls this. Games submit their work in Game.Draw.</summary>
+    /// <exception cref="GraphicsDeviceLostException">The device is gone. The renderer can only be disposed.</exception>
     void RenderFrame(uint width, uint height);
 }
 
