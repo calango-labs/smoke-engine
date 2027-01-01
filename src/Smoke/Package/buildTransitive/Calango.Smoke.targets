@@ -1,0 +1,10 @@
+<Project>
+  <!-- Set a property to false in the game project to remove the feature from trimmed and Native AOT builds. -->
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="Smoke.VolumetricFog" Condition="'$(SmokeVolumetricFog)' != ''" Value="$(SmokeVolumetricFog)" Trim="true" />
+    <RuntimeHostConfigurationOption Include="Smoke.VolumetricClouds" Condition="'$(SmokeVolumetricClouds)' != ''" Value="$(SmokeVolumetricClouds)" Trim="true" />
+    <RuntimeHostConfigurationOption Include="Smoke.LakeWater" Condition="'$(SmokeLakeWater)' != ''" Value="$(SmokeLakeWater)" Trim="true" />
+    <RuntimeHostConfigurationOption Include="Smoke.Grass" Condition="'$(SmokeGrass)' != ''" Value="$(SmokeGrass)" Trim="true" />
+    <RuntimeHostConfigurationOption Include="Smoke.GpuParticles" Condition="'$(SmokeGpuParticles)' != ''" Value="$(SmokeGpuParticles)" Trim="true" />
+  </ItemGroup>
+</Project>

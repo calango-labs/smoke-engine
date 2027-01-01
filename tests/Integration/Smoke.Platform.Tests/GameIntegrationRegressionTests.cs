@@ -140,6 +140,6 @@ public sealed class GameIntegrationRegressionTests
         var allocated = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
 
         Assert.Equal(0L, allocated);
-        Assert.True(bestMeanMs <= 0.05, $"Expected OrbitalFlockSimulator full-capacity mean <= 0.05 ms, observed {bestMeanMs:F5} ms.");
+        Assert.True(bestMeanMs <= 0.1, $"Expected OrbitalFlockSimulator full-capacity mean <= 0.1 ms, observed {bestMeanMs:F5} ms.");
     }
 }

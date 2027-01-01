@@ -1,0 +1,76 @@
+name: Publish NuGet packages
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DOTNET_NOLOGO: 'true'
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+
+jobs:
+  package:
+    name: Test and pack
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Require a commit from main
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          if ($LASTEXITCODE) { throw 'Tag a commit that is already on main' }
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '11.0.x'
+      - run: dotnet build smoke.slnx -c Release
+      - run: dotnet test smoke.slnx -c Release --no-build -m:1 -- xUnit.ParallelizeTestCollections=false
+      - name: Pack and check trimming in a consumer game
+        run: ./tools/Smoke.Package.Check/verify-package.ps1
+      - name: Require the tag to match the package version
+        run: |
+          foreach ($id in 'Calango.Smoke', 'Calango.Smoke.Testing') {
+            $package = "work/package-check/feed/$id.$($env:GITHUB_REF_NAME.Substring(1)).nupkg"
+            if (-not (Test-Path -LiteralPath $package)) { throw "Tag $env:GITHUB_REF_NAME does not match the version in src/Directory.Build.props" }
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: work/package-check/feed/Calango.Smoke.*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish to nuget.org
+    needs: [package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: nuget
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+          path: package
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '11.0.x'
+      - name: Get a temporary NuGet key
+        id: login
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        with:
+          user: ${{ vars.NUGET_USER }}
+      - name: Push the packages and their symbols
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: dotnet nuget push "package/*.nupkg" --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY"

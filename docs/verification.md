@@ -8,7 +8,7 @@ Three independent workflows run on pull requests, merge groups, main branch push
 | [Native AOT and runtime budgets](../.github/workflows/native-aot.yml) | Trimming, allocations and physics |
 | [GitHub Actions validation](../.github/workflows/workflow-validation.yml) | Validate workflow definitions |
 
-The matrix summary requires every platform to pass. The main branch ruleset requires a pull request and prevents deletion and force pushes. Reviews and CI results are advisory. Classic branch protection limits updates to the maintainers listed in [CODEOWNERS](../.github/CODEOWNERS) and GitHub administrators. They can merge their own pull requests. Other writers need a maintainer to merge even after approval. Configure the main branch push allowlist manually before applying the ruleset and keep it synchronized with CODEOWNERS. The setup script does not manage this allowlist. The jobs use GitHub-hosted machines, read-only repository contents, pinned action revisions and no deployment credentials. Dependabot checks action pins and NuGet dependencies weekly.
+The matrix summary requires every platform to pass. The main branch ruleset requires a pull request and prevents deletion and force pushes. Reviews and CI results are advisory. Classic branch protection limits updates to the maintainers listed in [CODEOWNERS](../.github/CODEOWNERS) and GitHub administrators. They can merge their own pull requests. Other writers need a maintainer to merge even after approval. Configure the main branch push allowlist manually before applying the ruleset and keep it synchronized with CODEOWNERS. The setup script does not manage this allowlist. The jobs use GitHub-hosted machines, read-only repository contents, pinned action revisions and no deployment credentials. The separate publish workflow requests a temporary NuGet key only for version tags. Dependabot checks action pins and NuGet dependencies weekly.
 
 ## Module reviews
 
@@ -110,6 +110,31 @@ dotnet test smoke-samples.slnx -c Release
 ```
 
 On Windows with Vulkan 1.3+, run both examples using their READMEs and compare controls, reset, camera and feedback with the pinned revision. Record API or behavior differences and coordinate consumer changes separately. Clear the variable after testing. Engine tests and the synthetic flight captures above run independently.
+
+## NuGet packages
+
+`Calango.Smoke` contains the engine assemblies and lists external libraries as dependencies. `Calango.Smoke.Testing` contains only `Smoke.Testing` and requires the engine package of exactly the same version, because it uses engine internals. Reference it from test projects, not from the game. `Smoke.Assets.Authoring` and `Smoke.Inspection` are not packaged. Both packages take their version from [src/Directory.Build.props](../src/Directory.Build.props).
+
+```powershell
+dotnet pack src/Smoke -c Release -p:SmokePack=true -o work/package
+dotnet pack src/Smoke.Testing -c Release -p:SmokePack=true -o work/package
+./tools/Smoke.Package.Check/verify-package.ps1 -Run
+```
+
+The check needs Windows x64 and the Native AOT toolchain. It publishes games that reference only the engine package, then tests one of them from a project that references the testing package. It fails if a game that uses no physics, navigation, audio or animation retains that code, or if disabled renderer effects remain. A physics game confirms that the symbol patterns match. `-Run` also starts each game and needs a Vulkan GPU. Results are written to `work/package-check/report.json`.
+
+When adding an optional renderer effect, add its shaders and hooks to [ILLink.Substitutions.xml](../src/Smoke.Graphics.Vulkan/ILLink.Substitutions.xml) and its property to [Calango.Smoke.targets](../src/Smoke/Package/buildTransitive/Calango.Smoke.targets).
+
+### Publish a version
+
+The [publish workflow](../.github/workflows/publish.yml) runs when a `v*` tag is pushed. It requires a commit from main and a tag that matches the package version. It tests and checks both packages, then publishes those same files through NuGet Trusted Publishing, so the repository stores no API key.
+
+Configure these once:
+
+- On nuget.org, add a Trusted Publishing policy for owner `calango-labs`, repository `smoke-engine`, workflow `publish.yml` and environment `nuget`.
+- On GitHub, create the `nuget` environment with a required reviewer and set the `NUGET_USER` variable to the nuget.org user name that created the policy.
+
+Published versions cannot be replaced.
 
 ## Performance measurements
 

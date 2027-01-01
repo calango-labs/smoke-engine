@@ -1,0 +1,52 @@
+<Project>
+  <!-- Applies only to: dotnet pack src/Smoke -c Release -p:SmokePack=true -->
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <!-- Another owner holds the plain Smoke ID on nuget.org. NuGet imports the targets file only if its name matches this ID. -->
+    <PackageId>Calango.Smoke</PackageId>
+    <Description>Smoke is a modular, editor-free 3D game engine for C#. It renders with Vulkan and supports Native AOT.</Description>
+    <PackageTags>game-engine;3d;vulkan;gamedev;native-aot</PackageTags>
+    <!-- BepuPhysics 2.5 has only prerelease versions. Remove NU5104 when a stable version exists. -->
+    <NoWarn>$(NoWarn);NU5104</NoWarn>
+    <TargetsForTfmSpecificBuildOutput>$(TargetsForTfmSpecificBuildOutput);PackEngineAssemblies</TargetsForTfmSpecificBuildOutput>
+    <TargetsForTfmSpecificDebugSymbolsInPackage>$(TargetsForTfmSpecificDebugSymbolsInPackage);PackEngineSymbols</TargetsForTfmSpecificDebugSymbolsInPackage>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="" />
+    <None Include="$(MSBuildThisFileDirectory)buildTransitive/Calango.Smoke.targets" Pack="true" PackagePath="buildTransitive" />
+    <!-- Keep engine projects out of the dependency list because the package contains their assemblies. -->
+    <ProjectReference Update="@(ProjectReference)" PrivateAssets="all" />
+  </ItemGroup>
+  <!-- List external packages used by the bundled assemblies. PackEngineAssemblies rejects omissions. -->
+  <ItemGroup>
+    <PackageReference Include="BepuPhysics" />
+    <PackageReference Include="DotRecast.Core" />
+    <PackageReference Include="DotRecast.Detour" />
+    <PackageReference Include="DotRecast.Detour.TileCache" />
+    <PackageReference Include="DotRecast.Recast" />
+    <PackageReference Include="Silk.NET.Vulkan" />
+    <PackageReference Include="Silk.NET.Vulkan.Extensions.KHR" />
+    <PackageReference Include="Silk.NET.Vulkan.Extensions.EXT" />
+  </ItemGroup>
+  <Target Name="PackEngineAssemblies" DependsOnTargets="ResolveReferences">
+    <ItemGroup>
+      <_EngineFile Include="@(ReferenceCopyLocalPaths)" Condition="'%(ReferenceCopyLocalPaths.ReferenceSourceTarget)' == 'ProjectReference'" />
+      <BuildOutputInPackage Include="@(_EngineFile)" Condition="'%(Extension)' == '.dll' or '%(Extension)' == '.xml'" />
+      <_EngineProject Include="@(_MSBuildProjectReferenceExistent)" Condition="'%(_MSBuildProjectReferenceExistent.ReferenceOutputAssembly)' != 'false'" />
+    </ItemGroup>
+    <MSBuild Projects="@(_EngineProject)" Targets="GetEnginePackageReferences" Properties="TargetFramework=$(TargetFramework)"
+             SkipNonexistentTargets="true" RemoveProperties="NoBuild">
+      <Output TaskParameter="TargetOutputs" ItemName="_RequiredPackage" />
+    </MSBuild>
+    <ItemGroup>
+      <_MissingPackage Include="@(_RequiredPackage)" Exclude="@(PackageReference)" />
+    </ItemGroup>
+    <Error Condition="'@(_MissingPackage)' != ''" Text="Add these packages to Smoke.Package.props: @(_MissingPackage)" />
+  </Target>
+  <Target Name="PackEngineSymbols" DependsOnTargets="PackEngineAssemblies">
+    <ItemGroup>
+      <TfmSpecificDebugSymbolsFile Include="@(_EngineFile)" Condition="'%(Extension)' == '.pdb'"
+                                   TargetPath="%(Filename)%(Extension)" TargetFramework="$(TargetFramework)" />
+    </ItemGroup>
+  </Target>
+</Project>

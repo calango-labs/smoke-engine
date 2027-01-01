@@ -1,0 +1,8 @@
+<Project>
+  <!-- Smoke.Package.props checks that the package declares every external dependency. -->
+  <Target Name="GetEnginePackageReferences" DependsOnTargets="ResolveProjectReferences" Returns="@(_EnginePackageReference)">
+    <ItemGroup>
+      <_EnginePackageReference Include="@(PackageReference)" Condition="'%(PackageReference.PrivateAssets)' != 'all'" />
+    </ItemGroup>
+  </Target>
+</Project>

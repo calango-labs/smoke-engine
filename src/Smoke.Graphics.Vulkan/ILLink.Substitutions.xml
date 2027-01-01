@@ -1,0 +1,74 @@
+<linker>
+  <!-- Game projects set these switches through Calango.Smoke.targets. Each entry matches a build switch in Smoke.Graphics.Vulkan.csproj. -->
+  <assembly fullname="Smoke.Graphics.Vulkan" feature="Smoke.VolumetricFog" featurevalue="false">
+    <resource name="Smoke.Graphics.Vulkan.Shaders.fog_inject.comp.spv" action="remove" />
+    <resource name="Smoke.Graphics.Vulkan.Shaders.fog_integrate.comp.spv" action="remove" />
+    <resource name="Smoke.Graphics.Vulkan.Shaders.fog_composite.frag.spv" action="remove" />
+    <type fullname="Smoke.Graphics.Vulkan.VulkanViewportRenderer">
+      <method signature="System.Void InitializeFog()" body="stub" />
+      <method signature="System.Void RecordFogVolume()" body="stub" />
+      <method signature="System.Void RecordFogComposite()" body="stub" />
+      <method signature="System.Void DestroyFogPipelines()" body="stub" />
+      <method signature="System.Void DestroyFog()" body="stub" />
+      <method signature="System.Void SetFogSceneBuffers()" body="stub" />
+      <method signature="System.Void PrepareVolumetricFog(System.Int32,System.Numerics.Vector3,System.Numerics.Vector3,System.Single,System.Numerics.Vector4,System.Boolean&amp;)" body="stub" />
+    </type>
+  </assembly>
+  <assembly fullname="Smoke.Graphics.Vulkan" feature="Smoke.VolumetricClouds" featurevalue="false">
+    <resource name="Smoke.Graphics.Vulkan.Shaders.clouds_depth.comp.spv" action="remove" />
+    <resource name="Smoke.Graphics.Vulkan.Shaders.clouds_march.comp.spv" action="remove" />
+    <resource name="Smoke.Graphics.Vulkan.Shaders.clouds_shadow.comp.spv" action="remove" />
+    <resource name="Smoke.Graphics.Vulkan.Shaders.clouds_composite.frag.spv" action="remove" />
+    <type fullname="Smoke.Graphics.Vulkan.VulkanViewportRenderer">
+      <method signature="System.Void QueryCloudImageBytes(System.UInt64&amp;)" body="stub" />
+      <method signature="System.Void GetCloudShadowDescriptor(Silk.NET.Vulkan.DescriptorImageInfo&amp;)" body="stub" />
+      <method signature="System.Void RecordCloudShadow(System.Boolean)" body="stub" />
+      <method signature="System.Void RecordCloudMarch()" body="stub" />
+      <method signature="System.Void RecordCloudComposite()" body="stub" />
+      <method signature="System.Void DestroyCloudTargets()" body="stub" />
+      <method signature="System.Void DestroyCloudPipelines()" body="stub" />
+      <method signature="System.Void DestroyClouds()" body="stub" />
+      <method signature="System.Void FillCloudShadowUniforms(System.Numerics.Vector3,System.Numerics.Vector4&amp;,Smoke.Graphics.Abstractions.ViewportRainCloud&amp;,System.Single&amp;)" body="stub" />
+      <method signature="System.Void SetVolumetricCloudNoise(Smoke.Graphics.Abstractions.VolumetricCloudNoise)" body="stub" />
+      <method signature="System.Void SetVolumetricCloudLights(System.ReadOnlySpan`1&lt;Smoke.Graphics.Abstractions.VolumetricCloudLight&gt;)" body="stub" />
+      <method signature="System.Void SetVolumetricCloudEffectors(System.ReadOnlySpan`1&lt;Smoke.Graphics.Abstractions.VolumetricCloudEffector&gt;)" body="stub" />
+      <method signature="System.Void PrepareVolumetricClouds(System.Int32,System.Numerics.Vector3,System.Numerics.Vector3,System.Single,System.Numerics.Vector4,System.Boolean&amp;)" body="stub" />
+    </type>
+  </assembly>
+  <assembly fullname="Smoke.Graphics.Vulkan" feature="Smoke.LakeWater" featurevalue="false">
+    <resource name="Smoke.Graphics.Vulkan.Shaders.lake_water.frag.spv" action="remove" />
+  </assembly>
+  <assembly fullname="Smoke.Graphics.Vulkan" feature="Smoke.Grass" featurevalue="false">
+    <resource name="Smoke.Graphics.Vulkan.Shaders.grass_field.comp.spv" action="remove" />
+    <resource name="Smoke.Graphics.Vulkan.Shaders.grass_field.vert.spv" action="remove" />
+    <resource name="Smoke.Graphics.Vulkan.Shaders.grass_field.shadow.vert.spv" action="remove" />
+    <resource name="Smoke.Graphics.Vulkan.Shaders.grass_field.frag.spv" action="remove" />
+    <type fullname="Smoke.Graphics.Vulkan.VulkanViewportRenderer">
+      <method signature="System.Void InitializeGrass()" body="stub" />
+      <method signature="System.Void CheckGrassActive(System.Boolean&amp;)" body="stub" />
+      <method signature="System.Void InvalidateGrassHiZ()" body="stub" />
+      <method signature="System.Void DestroyGrassPipelines()" body="stub" />
+      <method signature="System.Void DestroyGrass()" body="stub" />
+      <method signature="System.Void PrepareAndRecordGrassPlacement(System.Int32,System.Numerics.Matrix4x4&amp;,System.Numerics.Vector3)" body="stub" />
+      <method signature="System.Boolean SetGrassField(Smoke.Graphics.Abstractions.GrassFieldDescription)" body="stub" />
+      <method signature="System.Void SetGrassInteractors(System.ReadOnlySpan`1&lt;System.Numerics.Vector4&gt;)" body="stub" />
+      <method signature="System.Void RecordGrassPass(System.Int32,Smoke.Graphics.Vulkan.VulkanViewportRenderer/SceneConstants&amp;,System.Int32&amp;)" body="stub" />
+      <method signature="System.Void RecordGrassShadowPass(System.Int32,System.Int32,Smoke.Graphics.Vulkan.VulkanViewportRenderer/SceneConstants&amp;,System.Int32&amp;)" body="stub" />
+    </type>
+  </assembly>
+  <assembly fullname="Smoke.Graphics.Vulkan" feature="Smoke.GpuParticles" featurevalue="false">
+    <resource name="Smoke.Graphics.Vulkan.Shaders.gpu_particles.comp.spv" action="remove" />
+    <resource name="Smoke.Graphics.Vulkan.Shaders.gpu_particles.vert.spv" action="remove" />
+    <resource name="Smoke.Graphics.Vulkan.Shaders.gpu_particles.frag.spv" action="remove" />
+    <type fullname="Smoke.Graphics.Vulkan.VulkanViewportRenderer">
+      <method signature="System.Void CheckGpuParticlesActive(System.Boolean&amp;,System.Boolean&amp;)" body="stub" />
+      <method signature="System.Void DestroyGpuParticlePipelines()" body="stub" />
+      <method signature="System.Void DestroyGpuParticles()" body="stub" />
+      <method signature="System.Void PrepareAndRecordGpuParticleSimulation(System.Int32)" body="stub" />
+      <method signature="System.Void RecordGpuParticlesPass(System.Int32,Smoke.Graphics.Vulkan.VulkanViewportRenderer/SceneConstants&amp;,System.Int32&amp;)" body="stub" />
+      <method signature="System.Boolean SetGpuParticleSystem(Smoke.Graphics.Abstractions.GpuParticleSystemDescription)" body="stub" />
+      <method signature="System.Void EmitGpuParticleBurst(Smoke.Graphics.Abstractions.GpuParticleBurst&amp;)" body="stub" />
+      <method signature="System.Void StepGpuParticles(System.Single)" body="stub" />
+    </type>
+  </assembly>
+</linker>

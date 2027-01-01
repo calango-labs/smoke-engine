@@ -63,6 +63,8 @@ jobs:
             work/scene-layers-bench/runs/*/*.map.xml
             tools/Smoke.Modularity.Bench/Bench.OptionalGameplay/obj/Release/net11.0/win-x64/native/*.map.xml
           retention-days: 7
+      - name: Check the NuGet package and trimming in a consumer game
+        run: ./tools/Smoke.Package.Check/verify-package.ps1
       - name: Publish and run physics probe
         run: |
           dotnet publish tools/Smoke.Physics.Aot -c Release -r win-x64 --self-contained -p:TrimMode=full -o work/physics

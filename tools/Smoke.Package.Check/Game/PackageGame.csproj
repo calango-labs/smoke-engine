@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <PublishAot>true</PublishAot>
+    <IlcGenerateMapFile>true</IlcGenerateMapFile>
+    <DefineConstants Condition="'$(UsePhysics)' == 'true'">$(DefineConstants);USE_PHYSICS</DefineConstants>
+    <DefineConstants Condition="'$(UseEffects)' == 'true'">$(DefineConstants);USE_EFFECTS</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="PackageGame.Tests" />
+    <PackageReference Include="Calango.Smoke" Version="$(SmokeVersion)" />
+  </ItemGroup>
+</Project>
