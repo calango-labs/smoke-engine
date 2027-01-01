@@ -14,13 +14,11 @@
     <ProjectReference Include="../../../src/Smoke.Platform.Sdl/Smoke.Platform.Sdl.csproj" />
     <ProjectReference Include="../../../src/Smoke/Smoke.csproj" />
     <ProjectReference Include="../../../src/Smoke.Runtime/Smoke.Runtime.csproj" />
-    <ProjectReference Include="../../../tools/Inspection/Smoke.Inspection/Smoke.Inspection.csproj" />
+    <ProjectReference Include="../../../src/Smoke.Inspection/Smoke.Inspection.csproj" />
     <ProjectReference Include="../../../tools/Benchmarks/Smoke.Perf/Smoke.Perf.csproj" />
-    <ProjectReference Include="../../../tools/Inspection/Smoke.Inspection.Vulkan/Smoke.Inspection.Vulkan.csproj" />
+    <ProjectReference Include="../../../tools/Smoke.Inspection.Vulkan/Smoke.Inspection.Vulkan.csproj" />
     <ProjectReference Include="../../../tools/Shaders/Smoke.ShaderTool/Smoke.ShaderTool.csproj" />
-    <ProjectReference Include="../../../tools/Shaders/Smoke.ShaderVariants/Smoke.ShaderVariants.csproj" />
-    <ProjectReference Include="../../../tools/Smoke.Cli/Smoke.Cli.csproj" />
-    <ProjectReference Include="../../../tools/Smoke.WorldTool/Smoke.WorldTool.csproj" />
+    <ProjectReference Include="../../../src/Smoke.Cli/Smoke.Cli.csproj" />
     <ProjectReference Include="../../../src/Smoke.Testing/Smoke.Testing.csproj" />
   </ItemGroup>
 </Project>

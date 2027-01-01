@@ -5,7 +5,7 @@ using Smoke.Physics;
 using System.Globalization;
 using System.Numerics;
 
-namespace Smoke.WorldTool.Validation;
+namespace Smoke.Cli.World.Validation;
 
 /// <summary>Execution result pairing the deterministic JSON report with non-serialized runtime resource counters.</summary>
 public sealed record WorldValidationExecutionResult(

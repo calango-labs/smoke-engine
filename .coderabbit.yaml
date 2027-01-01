@@ -24,6 +24,9 @@ reviews:
     - path: "src/Smoke.Audio/**"
       instructions: |-
         Trace callback execution for locks, waits, allocations, logging and I/O. Check silence, underruns, sample rate conversion, queue saturation and disposal during playback. Confirm unused effects allocate no buffers.
+    - path: "src/Smoke.Cli/**"
+      instructions: |-
+        Keep commands headless and verify exit codes, deterministic reports and error handling. Check Native AOT compatibility and install the packed tool to verify world, shader and capture commands. Keep command-line dependencies out of the engine and testing packages.
     - path: "src/Smoke.Core/**"
       instructions: |-
         Keep the clock, memory utilities and foundational contracts portable. Flag eager initialization, hidden mutable global state, backend references and allocations on steady-state paths. Require an explicit owner and lifetime for reused buffers.
@@ -44,6 +47,9 @@ reviews:
     - path: "src/Smoke.Graphics.Vulkan/**"
       instructions: |-
         Trace descriptor lifetime, image layouts, stage and access masks, queue ownership, frame fences and swapchain recreation. Check VRAM and command recording with each feature disabled. Require validation layer results and focused GPU readback when pixel behavior changes.
+    - path: "src/Smoke.Inspection/**"
+      instructions: |-
+        Keep scene inspection usable without a window, graphics backend or CLI. Verify deterministic reports, safe artifact paths and trim-safe serialization. Check that the testing package includes the inspection assembly and the engine package excludes it.
     - path: "src/Smoke.Mathematics/**"
       instructions: |-
         Check coordinate conventions, handedness, precision at large distances, NaN, infinities and degenerate input. Compare scalar and SIMD results with justified tolerances. Require a measured workload for speed claims.

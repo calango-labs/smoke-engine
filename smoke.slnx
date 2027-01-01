@@ -5,12 +5,14 @@
     <Project Path="src/Smoke.Assets/Smoke.Assets.csproj" />
     <Project Path="src/Smoke.Assets.Authoring/Smoke.Assets.Authoring.csproj" />
     <Project Path="src/Smoke.Audio/Smoke.Audio.csproj" />
+    <Project Path="src/Smoke.Cli/Smoke.Cli.csproj" />
     <Project Path="src/Smoke.Core/Smoke.Core.csproj" />
     <Project Path="src/Smoke.Diagnostics/Smoke.Diagnostics.csproj" />
     <Project Path="src/Smoke.Extensions/Smoke.Extensions.csproj" />
     <Project Path="src/Smoke.GameFramework/Smoke.GameFramework.csproj" />
     <Project Path="src/Smoke.Graphics.Abstractions/Smoke.Graphics.Abstractions.csproj" />
     <Project Path="src/Smoke.Graphics.Vulkan/Smoke.Graphics.Vulkan.csproj" />
+    <Project Path="src/Smoke.Inspection/Smoke.Inspection.csproj" />
     <Project Path="src/Smoke.Mathematics/Smoke.Mathematics.csproj" />
     <Project Path="src/Smoke.Navigation/Smoke.Navigation.csproj" />
     <Project Path="src/Smoke.Networking/Smoke.Networking.csproj" />
@@ -30,14 +32,10 @@
     <Project Path="tests/Integration/Smoke.Platform.Tests/Smoke.Platform.Tests.csproj" />
   </Folder>
   <Folder Name="/Tools/">
-    <Project Path="tools/Smoke.Cli/Smoke.Cli.csproj" />
     <Project Path="tools/Benchmarks/Modularity/Bench.OptionalGameplay/Bench.OptionalGameplay.csproj" />
     <Project Path="tools/Smoke.Generators/Smoke.Generators.csproj" />
-    <Project Path="tools/Inspection/Smoke.Inspection/Smoke.Inspection.csproj" />
     <Project Path="tools/Benchmarks/Smoke.Perf/Smoke.Perf.csproj" />
-    <Project Path="tools/Inspection/Smoke.Inspection.Vulkan/Smoke.Inspection.Vulkan.csproj" />
+    <Project Path="tools/Smoke.Inspection.Vulkan/Smoke.Inspection.Vulkan.csproj" />
     <Project Path="tools/Shaders/Smoke.ShaderTool/Smoke.ShaderTool.csproj" />
-    <Project Path="tools/Shaders/Smoke.ShaderVariants/Smoke.ShaderVariants.csproj" />
-    <Project Path="tools/Smoke.WorldTool/Smoke.WorldTool.csproj" />
   </Folder>
 </Solution>

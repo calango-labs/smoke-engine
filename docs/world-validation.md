@@ -5,7 +5,7 @@
 ## CLI Usage
 
 ```sh
-dotnet run --project tools/Smoke.Cli -c Release -- world \
+dotnet run --project src/Smoke.Cli -c Release -- world \
   validate <world.glb|world_index.glb|world.smworld.json> \
   [--report <validation.json>] \
   [--groups <all|structure,spatial,physics,navigation>] \
@@ -142,7 +142,7 @@ A node with `collision: true` cooks to an oriented box. Two more node extras cha
 ```yaml
 - name: Validate 3D world (headless)
   run: |
-    dotnet run --project tools/Smoke.Cli -c Release -- world \
+    dotnet run --project src/Smoke.Cli -c Release -- world \
       validate assets/world/world_index.glb \
       --config assets/world/validation.rules.json \
       --report work/world-validation.json \

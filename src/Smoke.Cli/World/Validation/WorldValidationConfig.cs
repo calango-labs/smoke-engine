@@ -4,7 +4,7 @@ using Smoke.Navigation;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace Smoke.WorldTool.Validation;
+namespace Smoke.Cli.World.Validation;
 
 /// <summary>Selectable validation groups that can be enabled or disabled independently.</summary>
 [Flags]

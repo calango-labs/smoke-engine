@@ -36,7 +36,7 @@ Serial runs reduce interference between allocation measurements. Investigate fai
 
 For a complete input trace and the first divergent simulation step, see [Record and replay a headless simulation](simulation-replay.md).
 
-Run commands from the repository root. Test projects can reference [Smoke.Testing](../src/Smoke.Testing) and [Smoke.Inspection](../tools/Inspection/Smoke.Inspection). Keep both out of shipping projects. The [flight scene](../tests/Integration/Smoke.Platform.Tests/VisualTesting/VisualBeaconFlightScene.cs) is shared by headless and Vulkan tests. It advances a real game for one second at 8 m/s along -Z. The checkpoint expects the ship at (0, 2, -8) and the beacon at (0, 2, -12).
+Run commands from the repository root. Test projects can reference [Smoke.Testing](../src/Smoke.Testing) and [Smoke.Inspection](../src/Smoke.Inspection). Keep both out of shipping projects. The [flight scene](../tests/Integration/Smoke.Platform.Tests/VisualTesting/VisualBeaconFlightScene.cs) is shared by headless and Vulkan tests. It advances a real game for one second at 8 m/s along -Z. The checkpoint expects the ship at (0, 2, -8) and the beacon at (0, 2, -12).
 
 ### Reproduce a checkpoint
 
@@ -90,7 +90,7 @@ dotnet test $tests -c Release --filter FullyQualifiedName~CheckOrGenerateBeaconF
 Review both actual.png files under the run's beacon-flight directory. If approved, save them in an independent reference root. Candidate generation never updates the approved images.
 
 ```powershell
-dotnet run --project tools/Smoke.Cli -c Release -- capture approve $env:SMOKE_VISUAL_RUN_DIR --references "$PWD/work/approved"
+dotnet run --project src/Smoke.Cli -c Release -- capture approve $env:SMOKE_VISUAL_RUN_DIR --references "$PWD/work/approved"
 ```
 
 Pass a scenario or checkpoint folder to approve only part of a run. The command changes nothing when an approved image differs, unless you add `--overwrite`. Use a new run directory for each comparison.
@@ -121,12 +121,12 @@ On Windows with Vulkan 1.3+, run both examples using their READMEs and compare c
 
 ## NuGet packages
 
-`Calango.Smoke` contains the engine assemblies and lists external libraries as dependencies. `Calango.Smoke.Testing` contains `Smoke.Testing` and `Smoke.Inspection` and requires the engine package of exactly the same version, because it uses engine internals. Reference it from test projects, not from the game. `Calango.Smoke.Cli` is a .NET tool with the [`smoke` command](../tools/Smoke.Cli/README.md). All three take their version from [Directory.Build.props](../Directory.Build.props).
+`Calango.Smoke` contains the engine assemblies and lists external libraries as dependencies. `Calango.Smoke.Testing` contains `Smoke.Testing` and `Smoke.Inspection` and requires the engine package of exactly the same version, because it uses engine internals. Reference it from test projects, not from the game. `Calango.Smoke.Cli` is a .NET tool with the [`smoke` command](../src/Smoke.Cli/README.md). All three take their version from [Directory.Build.props](../Directory.Build.props).
 
 ```powershell
 dotnet pack src/Smoke -c Release -p:SmokePack=true -o work/package
 dotnet pack src/Smoke.Testing -c Release -p:SmokePack=true -o work/package
-dotnet pack tools/Smoke.Cli -c Release -o work/package
+dotnet pack src/Smoke.Cli -c Release -o work/package
 ./tools/Packaging/Smoke.Package.Check/verify-package.ps1 -Run
 ```
 
@@ -177,16 +177,16 @@ Games and tools can reference `Smoke.Diagnostics` directly. Record CPU regions w
 
 ## GLB world authoring, streaming, and optimization
 
-Multi-region worlds authored in GLB can be generated, edited by `semanticId`, inspected, validated, cooked incrementally, diffed semantically, analyzed, optimized under quality gates, and simulated headlessly from cooked outputs using `smoke world` from [Smoke.Cli](../tools/Smoke.Cli) (pure C#, Native AOT-compatible; also accepts GLB files authored in external tools such as Blender).
+Multi-region worlds authored in GLB can be generated, edited by `semanticId`, inspected, validated, cooked incrementally, diffed semantically, analyzed, optimized under quality gates, and simulated headlessly from cooked outputs using `smoke world` from [Smoke.Cli](../src/Smoke.Cli) (pure C#, Native AOT-compatible; also accepts GLB files authored in external tools such as Blender).
 
 ```powershell
-dotnet run --project tools/Smoke.Cli -c Release -- world generate --out "$run/v1-src" --seed 1337
-dotnet run --project tools/Smoke.Cli -c Release -- world validate "$run/v1-src/world_index.glb" --require-ids --report "$run/validation.json"
-dotnet run --project tools/Smoke.Cli -c Release -- world cook "$run/v1-src/world_index.glb" --out "$run/v1-cooked" --require-ids
-dotnet run --project tools/Smoke.Cli -c Release -- world validate "$run/v1-cooked/world.smworld.json" --report "$run/cooked-validation.json"
-dotnet run --project tools/Smoke.Cli -c Release -- world simulate "$run/v1-cooked/world.smworld.json" --seed 1337 --max-resident 2 --block-gate
-dotnet run --project tools/Smoke.Cli -c Release -- world edit --input "$run/v1-src/rampway.glb" --output "$run/v2-src/rampway.glb" --ops "$run/ops.json"
-dotnet run --project tools/Smoke.Cli -c Release -- world optimize "$run/v1-cooked/world.smworld.json" --out "$run/v1-opt" --ratio 0.5 --max-error 0.05 --max-bounds-drift 0.05 --max-loss 0.75
+dotnet run --project src/Smoke.Cli -c Release -- world generate --out "$run/v1-src" --seed 1337
+dotnet run --project src/Smoke.Cli -c Release -- world validate "$run/v1-src/world_index.glb" --require-ids --report "$run/validation.json"
+dotnet run --project src/Smoke.Cli -c Release -- world cook "$run/v1-src/world_index.glb" --out "$run/v1-cooked" --require-ids
+dotnet run --project src/Smoke.Cli -c Release -- world validate "$run/v1-cooked/world.smworld.json" --report "$run/cooked-validation.json"
+dotnet run --project src/Smoke.Cli -c Release -- world simulate "$run/v1-cooked/world.smworld.json" --seed 1337 --max-resident 2 --block-gate
+dotnet run --project src/Smoke.Cli -c Release -- world edit --input "$run/v1-src/rampway.glb" --output "$run/v2-src/rampway.glb" --ops "$run/ops.json"
+dotnet run --project src/Smoke.Cli -c Release -- world optimize "$run/v1-cooked/world.smworld.json" --out "$run/v1-opt" --ratio 0.5 --max-error 0.05 --max-bounds-drift 0.05 --max-loss 0.75
 ```
 
 See [Automated 3D World Validation](world-validation.md) for validation groups (`structure`, `spatial`, `physics`, `navigation`), consumer rule configuration, deterministic CI reports, and documented exit codes (`0` passed, `1` failed/inconclusive, `2` invalid arguments/input, `3` operational failure).

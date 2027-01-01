@@ -1,4 +1,4 @@
-using Smoke.ShaderVariants;
+using Smoke.Cli.Shaders;
 using System.CommandLine;
 
 namespace Smoke.Cli;

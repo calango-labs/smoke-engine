@@ -1,7 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace Smoke.WorldTool.Validation;
+namespace Smoke.Cli.World.Validation;
 
 public sealed record WorldValidationGroupOutcome(
     string Group,
@@ -36,7 +36,7 @@ public sealed record WorldValidationSummary(
     int AppliedMaxDiagnostics);
 
 /// <summary>
-/// Deterministic, CI-friendly JSON report produced by <c>Smoke.WorldTool validate</c>.
+/// Deterministic, CI-friendly JSON report produced by <c>smoke world validate</c>.
 /// Contains no absolute machine paths or volatile wall-clock timestamps so repeated runs are byte-for-byte identical.
 /// </summary>
 public sealed record WorldValidationPipelineReport(

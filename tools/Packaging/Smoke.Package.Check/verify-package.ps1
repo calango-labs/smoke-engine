@@ -15,7 +15,7 @@ foreach ($project in 'Smoke', 'Smoke.Testing') {
     dotnet pack (Join-Path $root "src/$project") -c Release -p:SmokePack=true -o $feed --nologo -v quiet
     if ($LASTEXITCODE) { throw "Packing $project failed" }
 }
-dotnet pack (Join-Path $root 'tools/Smoke.Cli') -c Release -o $feed --nologo -v quiet
+dotnet pack (Join-Path $root 'src/Smoke.Cli') -c Release -o $feed --nologo -v quiet
 if ($LASTEXITCODE) { throw 'Packing Smoke.Cli failed' }
 $packages = @(Get-ChildItem $feed -Filter *.nupkg)
 $testing = @($packages | Where-Object Name -Like 'Calango.Smoke.Testing.*')
@@ -32,7 +32,10 @@ function Read-Package([string]$Id) {
     }
     finally { $zip.Dispose() }
 }
-if ((Read-Package 'Calango.Smoke').Assemblies -contains 'Smoke.Testing.dll') { throw 'The engine package carries the testing assembly' }
+$engine = Read-Package 'Calango.Smoke'
+foreach ($assembly in 'Smoke.Testing.dll', 'Smoke.Inspection.dll', 'Smoke.Cli.dll', 'System.CommandLine.dll') {
+    if ($engine.Assemblies -contains $assembly) { throw "The engine package carries $assembly" }
+}
 $contents = Read-Package 'Calango.Smoke.Testing'
 if (($contents.Assemblies -join ',') -ne 'Smoke.Inspection.dll,Smoke.Testing.dll') { throw "The testing package carries $($contents.Assemblies -join ', ')" }
 # Smoke.Testing uses engine internals, so it needs the engine from the same build.

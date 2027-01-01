@@ -1,6 +1,6 @@
 using Smoke.Assets.Authoring.World;
-using Smoke.WorldTool;
-using Smoke.WorldTool.Validation;
+using Smoke.Cli.World;
+using Smoke.Cli.World.Validation;
 using System.CommandLine;
 using static Smoke.Cli.CommandLine;
 

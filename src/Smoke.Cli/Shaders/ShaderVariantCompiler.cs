@@ -4,7 +4,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 
-namespace Smoke.ShaderVariants;
+namespace Smoke.Cli.Shaders;
 
 public static class ShaderVariantCompiler
 {

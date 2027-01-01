@@ -5,7 +5,7 @@ using Smoke.Assets.World;
 using System.Globalization;
 using System.Numerics;
 
-namespace Smoke.WorldTool.Validation;
+namespace Smoke.Cli.World.Validation;
 
 internal sealed record ValidationMeshGeometry(Vector3[] WorldVertices, int[] Indices);
 

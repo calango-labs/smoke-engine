@@ -1,6 +1,6 @@
 using System.Text.Json.Serialization;
 
-namespace Smoke.ShaderVariants;
+namespace Smoke.Cli.Shaders;
 
 public sealed class ShaderVariantManifest
 {

@@ -1,7 +1,7 @@
 using System.Numerics;
 using System.Text.Json;
 
-namespace Smoke.ShaderVariants;
+namespace Smoke.Cli.Shaders;
 
 public enum ShaderCompilerKind
 {

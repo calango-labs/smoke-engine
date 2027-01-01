@@ -9,7 +9,7 @@ using System.Numerics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace Smoke.WorldTool;
+namespace Smoke.Cli.World;
 
 public sealed record SimulationLegEvent(
     string LegName,
