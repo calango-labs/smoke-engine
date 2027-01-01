@@ -15,7 +15,7 @@
   <PropertyGroup Condition="'$(SmokePack)' == 'true'">
     <Authors>Calango Labs</Authors>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
-    <PackageProjectUrl>https://github.com/calango-labs/smoke-engine</PackageProjectUrl>
+    <PackageProjectUrl>https://calango-labs.github.io/smoke-site/</PackageProjectUrl>
     <RepositoryUrl>https://github.com/calango-labs/smoke-engine</RepositoryUrl>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <IncludeSymbols>true</IncludeSymbols>
