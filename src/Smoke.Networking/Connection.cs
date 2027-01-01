@@ -6,10 +6,10 @@ namespace Smoke.Networking;
 /// One established connection, used by both sides. Reliable data is a stream of numbered fragments with selective
 /// acknowledgement. The last fragment of a message is marked, so ordered delivery is enough to reassemble it.
 /// </summary>
-internal sealed class Connection
+internal sealed class Connection : IDisposable
 {
-    public const int MaxDatagramPayload = Wire.MaxDatagramSize - Wire.TokenHeaderSize;
-    public const int FragmentSize = Wire.MaxDatagramSize - Wire.ReliableHeaderSize;
+    public const int MaxDatagramPayload = Wire.MaxPayload;
+    public const int FragmentSize = Wire.MaxPayload - Wire.ReliableHeaderSize;
     private const int Window = 64;         // Fragments in flight. Matches the bits of an acknowledgement.
     private const int SendCapacity = 256;  // Fragments in flight or waiting. Divides 65536.
     private const int MaxBackoffShift = 3;
@@ -34,9 +34,11 @@ internal sealed class Connection
 
     private readonly IDatagramTransport _transport;
     private readonly EventQueue _events;
-    private readonly byte[] _scratch = new byte[Wire.MaxDatagramSize];
+    private readonly SecureChannel _channel;
+    private readonly byte[] _datagram = new byte[Wire.MaxDatagramSize];
+    private readonly byte[] _opened = new byte[Wire.MaxPayload];
 
-    private readonly byte[] _sendData = new byte[SendCapacity * Wire.MaxDatagramSize];
+    private readonly byte[] _sendData = new byte[SendCapacity * Wire.MaxPayload];
     private readonly Outgoing[] _outgoing = new Outgoing[SendCapacity];
     private ushort _sendBase;
     private ushort _sendNext;
@@ -48,30 +50,26 @@ internal sealed class Connection
     private ushort _expected;
     private bool _ackPending;
 
-    private uint _unreliableNext;
-    private uint _unreliableNewest;
+    private ulong _unreliableNewest; // Counters grow in the order sent, so they also order unreliable messages.
     private long _smoothedRtt;
     private long _rttVariation;
     private long _nextPing;
 
-    public Connection(IDatagramTransport transport, EventQueue events, NetworkAddress address, int id, ulong token,
+    public Connection(IDatagramTransport transport, EventQueue events, NetworkAddress address, int id, SecureChannel channel,
         uint initialSequence, long now)
     {
         _transport = transport;
         _events = events;
         Address = address;
         Id = id;
-        Token = token;
+        _channel = channel;
         _sendBase = _sendNext = _expected = (ushort)initialSequence;
-        _unreliableNext = initialSequence;
-        _unreliableNewest = initialSequence - 1;
         LastReceived = now;
         _nextPing = now;
     }
 
     public NetworkAddress Address { get; }
     public int Id { get; }
-    public ulong Token { get; }
     public long LastReceived { get; private set; }
     public TimeSpan RoundTripTime => new(_smoothedRtt);
 
@@ -90,10 +88,7 @@ internal sealed class Connection
         if (delivery == NetworkDelivery.Unreliable)
         {
             ArgumentOutOfRangeException.ThrowIfGreaterThan(data.Length, NetworkOptions.MaxUnreliableMessageSize, nameof(data));
-            var packet = Header(Wire.Unreliable, Wire.UnreliableHeaderSize + data.Length);
-            Wire.WriteU32(packet, 9, _unreliableNext++);
-            data.CopyTo(packet[Wire.UnreliableHeaderSize..]);
-            _transport.Send(packet, Address);
+            SendDatagram(Wire.Unreliable, data);
             return true;
         }
 
@@ -108,9 +103,9 @@ internal sealed class Connection
 
     public void SendDatagram(byte type, ReadOnlySpan<byte> payload)
     {
-        var packet = Header(type, Wire.TokenHeaderSize + payload.Length);
-        payload.CopyTo(packet[Wire.TokenHeaderSize..]);
-        _transport.Send(packet, Address);
+        var length = _channel.Seal(type, payload, _datagram);
+        if (length > 0)
+            _transport.Send(_datagram.AsSpan(0, length), Address);
     }
 
     private bool Enqueue(ReadOnlySpan<byte> data, byte flags, long now)
@@ -123,58 +118,59 @@ internal sealed class Connection
         {
             var slot = _sendNext % SendCapacity;
             var part = data.Slice(i * FragmentSize, Math.Min(FragmentSize, data.Length - i * FragmentSize));
-            var packet = _sendData.AsSpan(slot * Wire.MaxDatagramSize, Wire.ReliableHeaderSize + part.Length);
-            packet[0] = Wire.Reliable;
-            Wire.WriteU64(packet, 1, Token);
-            Wire.WriteU16(packet, 9, _sendNext);
-            packet[11] = (byte)(flags | (i == fragments - 1 ? Wire.LastFragment : 0));
-            part.CopyTo(packet[Wire.ReliableHeaderSize..]);
-            _outgoing[slot] = new Outgoing { Length = packet.Length };
+            var fragment = _sendData.AsSpan(slot * Wire.MaxPayload, Wire.ReliableHeaderSize + part.Length);
+            Wire.WriteU16(fragment, 0, _sendNext);
+            fragment[2] = (byte)(flags | (i == fragments - 1 ? Wire.LastFragment : 0));
+            part.CopyTo(fragment[Wire.ReliableHeaderSize..]);
+            _outgoing[slot] = new Outgoing { Length = fragment.Length };
             _sendNext++;
         }
         Flush(now);
         return true;
     }
 
-    /// <summary>Handles a datagram that carries this connection's token. Disconnect is left to the caller.</summary>
+    /// <summary>
+    /// Decrypts and handles a datagram. A forged, damaged or repeated one changes nothing. A disconnect is left to the
+    /// caller.
+    /// </summary>
     /// <returns>False when the peer broke the protocol.</returns>
-    public bool Receive(ReadOnlySpan<byte> packet, long now)
+    public bool Receive(ReadOnlySpan<byte> datagram, long now, out NetworkDisconnectReason? disconnect)
     {
-        switch (packet[0])
+        disconnect = null;
+        if (!_channel.TryOpen(datagram, _opened, out var counter, out var length))
+            return true;
+        LastReceived = now;
+        var type = datagram[0];
+        var payload = _opened.AsSpan(0, length);
+        switch (type)
         {
-            case Wire.Unreliable when packet.Length >= Wire.UnreliableHeaderSize:
-                LastReceived = now;
-                var sequence = Wire.ReadU32(packet, 9);
-                var payload = packet[Wire.UnreliableHeaderSize..];
-                if ((int)(sequence - _unreliableNewest) > 0 && _events.CanAccept(payload.Length))
+            case Wire.Unreliable:
+                if (counter > _unreliableNewest && _events.CanAccept(payload.Length))
                 {
-                    _unreliableNewest = sequence;
+                    _unreliableNewest = counter;
                     _events.Message(Id, NetworkDelivery.Unreliable, payload);
                 }
                 return true;
-            case Wire.Reliable when packet.Length >= Wire.ReliableHeaderSize:
-                LastReceived = now;
-                ReceiveFragment(Wire.ReadU16(packet, 9), packet[11], packet[Wire.ReliableHeaderSize..]);
+            case Wire.Reliable when payload.Length >= Wire.ReliableHeaderSize:
+                ReceiveFragment(Wire.ReadU16(payload, 0), payload[2], payload[Wire.ReliableHeaderSize..]);
                 return Deliver();
             case Wire.Snapshot or Wire.SnapshotAck:
-                LastReceived = now;
-                Replication?.ReceiveDatagram(Id, packet[0], packet[Wire.TokenHeaderSize..]);
+                Replication?.ReceiveDatagram(Id, type, payload);
                 return true;
             case Wire.Input or Wire.PredictionState:
-                LastReceived = now;
-                Prediction?.ReceiveDatagram(Id, packet[0], packet[Wire.TokenHeaderSize..]);
+                Prediction?.ReceiveDatagram(Id, type, payload);
                 return true;
-            case Wire.Ack when packet.Length == Wire.AckSize:
-                LastReceived = now;
-                ReceiveAck(Wire.ReadU16(packet, 9), Wire.ReadU64(packet, 11), now);
+            case Wire.Ack when payload.Length == Wire.AckSize:
+                ReceiveAck(Wire.ReadU16(payload, 0), Wire.ReadU64(payload, 2), now);
                 return true;
-            case Wire.Ping when packet.Length == Wire.PingSize:
-                LastReceived = now;
-                SendPing(Wire.Pong, Wire.ReadU32(packet, 9));
+            case Wire.Ping when payload.Length == Wire.PingSize:
+                SendPing(Wire.Pong, Wire.ReadU32(payload, 0));
                 return true;
-            case Wire.Pong when packet.Length == Wire.PingSize:
-                LastReceived = now;
-                Sample(unchecked(Milliseconds(now) - Wire.ReadU32(packet, 9)));
+            case Wire.Pong when payload.Length == Wire.PingSize:
+                Sample(unchecked(Milliseconds(now) - Wire.ReadU32(payload, 0)));
+                return true;
+            case Wire.Disconnect when payload.Length == Wire.DisconnectSize:
+                disconnect = (NetworkDisconnectReason)payload[0];
                 return true;
             default:
                 return true;
@@ -225,10 +221,10 @@ internal sealed class Connection
             for (var i = 0; i < Window; i++)
                 if (_incoming[(ushort)(_expected + i) % Window].Present)
                     bits |= 1UL << i;
-            var packet = Header(Wire.Ack, Wire.AckSize);
-            Wire.WriteU16(packet, 9, _expected);
-            Wire.WriteU64(packet, 11, bits);
-            _transport.Send(packet, Address);
+            Span<byte> ack = stackalloc byte[Wire.AckSize];
+            Wire.WriteU16(ack, 0, _expected);
+            Wire.WriteU64(ack, 2, bits);
+            SendDatagram(Wire.Ack, ack);
         }
         if (now >= _nextPing)
         {
@@ -239,12 +235,13 @@ internal sealed class Connection
 
     public void SendDisconnect(NetworkDisconnectReason reason)
     {
-        var packet = Header(Wire.Disconnect, Wire.DisconnectSize);
-        packet[9] = (byte)reason;
+        ReadOnlySpan<byte> payload = [(byte)reason];
         // Nothing acknowledges a disconnect, so repeat it. A peer that misses all copies times out.
         for (var i = 0; i < 3; i++)
-            _transport.Send(packet, Address);
+            SendDatagram(Wire.Disconnect, payload);
     }
+
+    public void Dispose() => _channel.Dispose();
 
     private void ReceiveFragment(ushort sequence, byte flags, ReadOnlySpan<byte> payload)
     {
@@ -296,7 +293,7 @@ internal sealed class Connection
                 continue;
             outgoing.SentAt = now;
             outgoing.Sends++;
-            _transport.Send(_sendData.AsSpan(slot * Wire.MaxDatagramSize, outgoing.Length), Address);
+            SendDatagram(Wire.Reliable, _sendData.AsSpan(slot * Wire.MaxPayload, outgoing.Length));
         }
     }
 
@@ -317,16 +314,9 @@ internal sealed class Connection
 
     private void SendPing(byte type, uint time)
     {
-        var packet = Header(type, Wire.PingSize);
-        Wire.WriteU32(packet, 9, time);
-        _transport.Send(packet, Address);
-    }
-
-    private Span<byte> Header(byte type, int length)
-    {
-        _scratch[0] = type;
-        Wire.WriteU64(_scratch, 1, Token);
-        return _scratch.AsSpan(0, length);
+        Span<byte> payload = stackalloc byte[Wire.PingSize];
+        Wire.WriteU32(payload, 0, time);
+        SendDatagram(type, payload);
     }
 
     private static uint Milliseconds(long ticks) => unchecked((uint)(ticks / TimeSpan.TicksPerMillisecond));

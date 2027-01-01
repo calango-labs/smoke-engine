@@ -34,6 +34,13 @@ public enum NetworkDisconnectReason : byte
     ProtocolError,
     /// <summary>The replication or prediction settings of the two sides differ.</summary>
     ConfigurationMismatch,
+    /// <summary>The server refused the client's credential, or the two sides hold different secrets.</summary>
+    AuthenticationFailed,
+    /// <summary>
+    /// The peer could not prove that it derived the same keys: the handshake was altered, or the server is not the one
+    /// the client expects.
+    /// </summary>
+    HandshakeFailed,
 }
 
 /// <summary>Something that happened on a server or client, read with TryReceive.</summary>

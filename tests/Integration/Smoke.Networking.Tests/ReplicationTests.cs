@@ -158,7 +158,7 @@ public sealed class ReplicationTests
         var replication = network.Sent.Skip(from)
             .Where(p => p.Data[0] is Wire.Snapshot or Wire.SnapshotAck or Wire.Reliable).ToList();
         Assert.InRange(replication.Count, 1, 11);
-        Assert.All(replication, p => Assert.Equal(Wire.TokenHeaderSize + ReplicationWire.SnapshotHeaderSize, p.Data.Length));
+        Assert.All(replication, p => Assert.Equal(Wire.Overhead + ReplicationWire.SnapshotHeaderSize, p.Data.Length));
     }
 
     [Fact]
@@ -284,7 +284,7 @@ public sealed class ReplicationTests
         for (var i = 0; i < 50_000; i++)
         {
             var source = valid[random.Next(valid.Count)].Data;
-            var header = source[0] == Wire.Reliable ? Wire.ReliableHeaderSize : Wire.TokenHeaderSize;
+            var header = source[0] == Wire.Reliable ? Wire.ReliableHeaderSize : Wire.Overhead;
             var payload = source.AsSpan(header).ToArray();
             if (random.Next(5) == 0)
                 random.NextBytes(payload = new byte[random.Next(0, 1200)]);

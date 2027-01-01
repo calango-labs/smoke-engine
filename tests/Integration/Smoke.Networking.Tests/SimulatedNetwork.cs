@@ -12,6 +12,9 @@ internal sealed class SimulatedNetwork(int seed = 1)
     public TimeSpan Latency { get; set; }
     public TimeSpan Jitter { get; set; }
     public TimeSpan Now { get; private set; }
+
+    /// <summary>Alters a datagram on the link, as an attacker who sits on the path would.</summary>
+    public Func<byte[], byte[]>? Tamper { get; set; }
     public List<(NetworkAddress From, NetworkAddress To, byte[] Data)> Sent { get; } = [];
 
     public void Advance(TimeSpan elapsed) => Now += elapsed;
@@ -32,6 +35,8 @@ internal sealed class SimulatedNetwork(int seed = 1)
     private void Send(NetworkAddress from, NetworkAddress to, ReadOnlySpan<byte> data)
     {
         Sent.Add((from, to, data.ToArray()));
+        if (Tamper is not null)
+            data = Tamper(data.ToArray());
         var copies = _random.NextDouble() < Duplication ? 2 : 1;
         for (var i = 0; i < copies; i++)
         {

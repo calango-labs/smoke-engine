@@ -8,37 +8,60 @@ namespace Smoke.Networking;
 /// <see cref="TryReceive"/> until it returns false. The server starts no threads and is not thread safe.
 /// </summary>
 /// <remarks>
-/// A server keeps no state for an address until the client proves it receives datagrams there. The transport does not
-/// encrypt traffic or authenticate players.
+/// Traffic is always encrypted. A server keeps no state for an address, and does no public key work for it, until the
+/// client proves it receives datagrams there. Without an <see cref="INetworkAuthenticator"/> it accepts every client.
 /// </remarks>
 public sealed class NetworkServer : IDisposable
 {
     private const int MaxDatagramsPerUpdate = 2048;
+    private const int MaxKeyExchangesPerUpdate = 4;
+    private const int MinHandshakes = 32;
+
+    /// <summary>A handshake with an address that answered the challenge.</summary>
+    private sealed class Handshake
+    {
+        public required NetworkAddress Address { get; init; }
+        public required long Started { get; init; }
+        public required byte[] Hello { get; init; }
+        public required byte[] ServerHello { get; init; }
+        public KeySchedule? Keys; // Null once the handshake is decided.
+        public byte[]? Refusal;
+        public byte[]? Auth; // The message that was accepted.
+        public int ConnectionId;
+    }
 
     private readonly NetworkOptions _options;
     private readonly IDatagramTransport _transport;
+    private readonly INetworkAuthenticator? _authenticator;
+    private readonly NetworkServerKey? _key;
     private readonly EventQueue _events = new();
     private readonly Connection?[] _connections;
+    private readonly NetworkPlayer[] _players;
+    private readonly Handshake?[] _handshakes;
     private readonly byte[] _receive = new byte[64 * 1024];
     private readonly byte[] _reply = new byte[Wire.ChallengeSize];
     private readonly byte[] _secret = RandomNumberGenerator.GetBytes(32);
-    // Tokens of closed connections, so that a delayed handshake datagram cannot reopen one.
-    private readonly ulong[] _closed = new ulong[64];
-    private int _closedNext;
+    private int _exchanges;
     private int _nextId;
     private long _now;
     private NetworkAddress _from; // The sender of the datagram being handled.
     private bool _disposed;
 
     /// <summary>Binds a UDP socket. Use port 0 to let the system choose one.</summary>
-    public NetworkServer(NetworkOptions options, IPEndPoint endPoint)
-        : this(options, Open(options, endPoint)) { }
+    /// <param name="options">Settings shared with the clients.</param>
+    /// <param name="endPoint">The address to listen on.</param>
+    /// <param name="authenticator">Decides which clients join. Null to accept all.</param>
+    /// <param name="key">The key clients may pin. The caller keeps and disposes it.</param>
+    public NetworkServer(NetworkOptions options, IPEndPoint endPoint, INetworkAuthenticator? authenticator = null,
+        NetworkServerKey? key = null)
+        : this(options, Open(options, endPoint), authenticator, key) { }
 
     /// <summary>Accepts clients through a transport, which the server then owns.</summary>
     /// <exception cref="ArgumentOutOfRangeException">
     /// The transport carries less than <see cref="NetworkOptions.MaxDatagramSize"/> bytes.
     /// </exception>
-    public NetworkServer(NetworkOptions options, IDatagramTransport transport)
+    public NetworkServer(NetworkOptions options, IDatagramTransport transport, INetworkAuthenticator? authenticator = null,
+        NetworkServerKey? key = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(transport);
@@ -46,7 +69,11 @@ public sealed class NetworkServer : IDisposable
         ArgumentOutOfRangeException.ThrowIfLessThan(transport.MaxDatagramSize, NetworkOptions.MaxDatagramSize, nameof(transport));
         _options = options;
         _transport = transport;
+        _authenticator = authenticator;
+        _key = key;
         _connections = new Connection?[options.MaxClients];
+        _players = new NetworkPlayer[options.MaxClients];
+        _handshakes = new Handshake?[Math.Max(MinHandshakes, 2 * options.MaxClients)];
     }
 
     /// <summary>The bound end point over UDP, or null with another transport.</summary>
@@ -97,6 +124,10 @@ public sealed class NetworkServer : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentOutOfRangeException.ThrowIfLessThan(elapsed, TimeSpan.Zero);
         _now += elapsed.Ticks;
+        _exchanges = 0;
+        for (var i = 0; i < _handshakes.Length; i++)
+            if (_handshakes[i] is { } handshake && _now - handshake.Started > _options.Timeout.Ticks)
+                Forget(i);
         for (var i = 0; i < MaxDatagramsPerUpdate && _transport.TryReceive(_receive, out _from, out var length); i++)
             if (length is > 0 and <= Wire.MaxDatagramSize)
                 Handle(_receive.AsSpan(0, length));
@@ -143,6 +174,16 @@ public sealed class NetworkServer : IDisposable
         return true;
     }
 
+    /// <summary>
+    /// Who a connected client is, as the authenticator established. The default value without an authenticator.
+    /// </summary>
+    public bool TryGetPlayer(int connectionId, out NetworkPlayer player)
+    {
+        var index = IndexOf(connectionId);
+        player = index < 0 ? default : _players[index];
+        return index >= 0;
+    }
+
     /// <summary>The transport address of a connected client, for example a relay's player identifier.</summary>
     public bool TryGetAddress(int connectionId, out NetworkAddress address)
     {
@@ -164,8 +205,14 @@ public sealed class NetworkServer : IDisposable
         if (_disposed)
             return;
         foreach (var connection in _connections)
+        {
             connection?.SendDisconnect(NetworkDisconnectReason.ServerShutdown);
+            connection?.Dispose();
+        }
         Array.Clear(_connections);
+        for (var i = 0; i < _handshakes.Length; i++)
+            Forget(i);
+        CryptographicOperations.ZeroMemory(_secret);
         ConnectionCount = 0;
         _disposed = true;
         _transport.Dispose();
@@ -183,98 +230,234 @@ public sealed class NetworkServer : IDisposable
     {
         switch (packet[0])
         {
-            case Wire.ConnectRequest when packet.Length == Wire.PaddedRequestSize:
-                HandleRequest(packet);
+            case Wire.Hello when packet.Length == Wire.HelloSize:
+                HandleHello(packet);
                 return;
-            case Wire.ChallengeResponse when packet.Length == Wire.PaddedRequestSize:
+            case Wire.Response when packet.Length == Wire.HelloSize:
                 HandleResponse(packet);
                 return;
+            case Wire.Auth when packet.Length is >= Wire.MinAuthSize and <= Wire.MaxAuthSize:
+                HandleAuth(packet);
+                return;
         }
 
-        if (packet.Length < 9)
-            return;
         var index = IndexOf(_from);
-        if (index < 0 || _connections[index]!.Token != Wire.ReadU64(packet, 1))
+        if (index < 0)
             return;
-        if (packet[0] == Wire.Disconnect)
-        {
-            if (packet.Length == Wire.DisconnectSize)
-                Close(index, NetworkDisconnectReason.ClosedByRemote);
-        }
-        else if (!_connections[index]!.Receive(packet, _now))
-        {
+        var connection = _connections[index]!;
+        var valid = connection.Receive(packet, _now, out var disconnect);
+        if (_connections[index] != connection)
+            return; // Handling the datagram dropped the client.
+        if (disconnect is not null)
+            Close(index, NetworkDisconnectReason.ClosedByRemote);
+        else if (!valid)
             Close(index, NetworkDisconnectReason.ProtocolError, NetworkDisconnectReason.ProtocolError);
-        }
     }
 
-    private void HandleRequest(ReadOnlySpan<byte> packet)
+    private void HandleHello(ReadOnlySpan<byte> packet)
     {
-        if (Wire.ReadU32(packet, 1) != _options.ProtocolId)
+        if (Wire.ReadU32(packet, Wire.ProtocolOffset) != _options.ProtocolId)
             return;
-        var salt = Wire.ReadU64(packet, 7);
-        if (Wire.ReadU16(packet, 5) != _options.ProtocolVersion)
+        var salt = Wire.ReadU64(packet, Wire.SaltOffset);
+        if (!IsSameVersion(packet))
             Deny(salt, NetworkDisconnectReason.VersionMismatch);
-        else if (Differs(packet, Wire.ReplicationSignatureOffset, _replication?.Signature) ||
-                 Differs(packet, Wire.PredictionSignatureOffset, _prediction?.Signature))
+        else if (!IsSameConfiguration(packet))
             Deny(salt, NetworkDisconnectReason.ConfigurationMismatch);
+        else if (IsPinned(packet) && _key is null)
+            Deny(salt, NetworkDisconnectReason.HandshakeFailed);
         else if (ConnectionCount == _connections.Length && IndexOf(_from) < 0)
             Deny(salt, NetworkDisconnectReason.ServerFull);
         else
         {
             _reply[0] = Wire.Challenge;
             Wire.WriteU64(_reply, 1, salt);
-            Wire.WriteU64(_reply, 9, Cookie(salt, Bucket));
+            Cookie(salt, Bucket, _reply.AsSpan(9, Wire.CookieSize));
             _transport.Send(_reply.AsSpan(0, Wire.ChallengeSize), _from);
         }
     }
 
+    private bool IsSameVersion(ReadOnlySpan<byte> hello) =>
+        hello[Wire.HandshakeVersionOffset] == Wire.HandshakeVersion && hello[Wire.SuiteOffset] == Wire.Suite &&
+        Wire.ReadU16(hello, Wire.GameVersionOffset) == _options.ProtocolVersion;
+
+    private bool IsSameConfiguration(ReadOnlySpan<byte> hello) =>
+        !Differs(hello, Wire.ReplicationSignatureOffset, _replication?.Signature) &&
+        !Differs(hello, Wire.PredictionSignatureOffset, _prediction?.Signature);
+
+    private static bool IsPinned(ReadOnlySpan<byte> hello) => (hello[Wire.FlagsOffset] & Wire.PinnedServer) != 0;
+
     // A side that does not use a feature sends or holds no signature, which matches anything.
-    private static bool Differs(ReadOnlySpan<byte> request, int offset, uint? expected) =>
-        expected is { } value && Wire.ReadU32(request, offset) is var sent and not 0 && sent != value;
+    private static bool Differs(ReadOnlySpan<byte> hello, int offset, uint? expected) =>
+        expected is { } value && Wire.ReadU32(hello, offset) is var sent and not 0 && sent != value;
 
     private void HandleResponse(ReadOnlySpan<byte> packet)
     {
-        if (Wire.ReadU32(packet, 1) != _options.ProtocolId || Wire.ReadU16(packet, 5) != _options.ProtocolVersion)
+        if (Wire.ReadU32(packet, Wire.ProtocolOffset) != _options.ProtocolId || !IsSameVersion(packet) ||
+            !IsSameConfiguration(packet) || IsPinned(packet) && _key is null)
             return;
-        var salt = Wire.ReadU64(packet, 7);
-        var cookie = Wire.ReadU64(packet, 15);
-        if (cookie != Cookie(salt, Bucket) && cookie != Cookie(salt, Bucket - 1))
+        var salt = Wire.ReadU64(packet, Wire.SaltOffset);
+        var cookie = packet.Slice(Wire.CookieOffset, Wire.CookieSize);
+        if (!IsCookie(cookie, salt, Bucket) && !IsCookie(cookie, salt, Bucket - 1))
             return;
 
-        var index = IndexOf(_from);
-        if (index >= 0 && _connections[index]!.Token == cookie)
+        var slot = IndexOfHandshake(_from);
+        if (slot >= 0 && packet.SequenceEqual(_handshakes[slot]!.Hello))
         {
-            SendAccept(cookie, salt); // The first accept was lost.
+            _transport.Send(_handshakes[slot]!.ServerHello, _from); // The first one was lost.
             return;
         }
-        if (Array.IndexOf(_closed, cookie) >= 0 || _events.IsFull)
+        // One exchange for an address and a few for all addresses in each update. The client asks again.
+        if (_exchanges >= MaxKeyExchangesPerUpdate || slot >= 0 && _handshakes[slot]!.Started == _now)
             return;
-        if (index >= 0)
-            Close(index, NetworkDisconnectReason.ClosedByRemote); // The client restarted on the same port.
+        _exchanges++;
 
-        var free = Array.IndexOf(_connections, null);
-        if (free < 0)
+        var serverHello = new byte[Wire.ServerHelloSize];
+        serverHello[0] = Wire.ServerHello;
+        Wire.WriteU64(serverHello, 1, salt);
+        KeySchedule keys;
+        try
         {
-            Deny(salt, NetworkDisconnectReason.ServerFull);
+            using var client = KeySchedule.ReadPublicKey(packet[Wire.ClientKeyOffset..]);
+            using var peer = client.PublicKey;
+            using var ephemeral = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
+            KeySchedule.WritePublicKey(ephemeral, serverHello.AsSpan(Wire.ServerKeyOffset));
+            var agreement = KeySchedule.Agree(ephemeral, peer);
+            var identity = IsPinned(packet) ? _key!.Agree(peer) : [];
+            keys = new KeySchedule(packet, serverHello.AsSpan(0, Wire.ServerHelloTagOffset), agreement, identity);
+            CryptographicOperations.ZeroMemory(agreement);
+            CryptographicOperations.ZeroMemory(identity);
+        }
+        catch (CryptographicException)
+        {
+            return; // Not a point on the curve.
+        }
+        keys.SealServerHello(serverHello.AsSpan(Wire.ServerHelloTagOffset));
+
+        // One handshake per address. When all are taken, the oldest makes room.
+        if (slot < 0)
+        {
+            slot = 0;
+            for (var i = 0; i < _handshakes.Length && _handshakes[slot] is not null; i++)
+                if (_handshakes[i] is null || _handshakes[i]!.Started < _handshakes[slot]!.Started)
+                    slot = i;
+        }
+        Forget(slot);
+        _handshakes[slot] = new Handshake
+        {
+            Address = _from,
+            Started = _now,
+            Hello = packet.ToArray(),
+            ServerHello = serverHello,
+            Keys = keys,
+        };
+        _transport.Send(serverHello, _from);
+    }
+
+    private void HandleAuth(ReadOnlySpan<byte> packet)
+    {
+        var slot = IndexOfHandshake(_from);
+        if (slot < 0)
+            return;
+        var handshake = _handshakes[slot]!;
+        var salt = Wire.ReadU64(packet, 1);
+        if (salt != Wire.ReadU64(handshake.Hello, Wire.SaltOffset))
+            return;
+        if (handshake.Refusal is not null)
+        {
+            _transport.Send(handshake.Refusal, _from);
             return;
         }
-        var connection = new Connection(_transport, _events, _from, _nextId++, cookie, _options.InitialSequence, _now)
+        if (handshake.Auth is not null)
+        {
+            // The accept was lost.
+            var known = IndexOf(handshake.ConnectionId);
+            if (known >= 0 && packet.SequenceEqual(handshake.Auth))
+                _connections[known]!.SendDatagram(Wire.Accept, default);
+            return;
+        }
+
+        var keys = handshake.Keys!;
+        var length = Wire.ReadU16(packet, 9);
+        if (packet.Length != Wire.MinAuthSize + length)
+            return;
+        var header = packet[..Wire.AuthHeaderSize];
+        var sealedCredential = packet.Slice(Wire.AuthHeaderSize, length + KeySchedule.TagSize);
+        Span<byte> credential = stackalloc byte[ConnectCredentials.MaxDataSize];
+        credential = credential[..length];
+        if (!keys.TryOpenCredential(header, sealedCredential, credential))
+            return;
+
+        Span<byte> secret = stackalloc byte[ConnectCredentials.SecretSize];
+        secret.Clear();
+        var player = default(NetworkPlayer);
+        if (_authenticator is not null && !_authenticator.TryAuthenticate(credential, secret, out player))
+        {
+            Refuse(handshake, salt, NetworkDisconnectReason.AuthenticationFailed);
+            return;
+        }
+
+        Span<byte> transcript = stackalloc byte[KeySchedule.HashSize];
+        var channel = keys.Derive(packet[..^KeySchedule.TagSize], secret, isServer: true, transcript);
+        CryptographicOperations.ZeroMemory(secret);
+        if (!channel.VerifyProof(transcript, packet[^KeySchedule.TagSize..]))
+        {
+            channel.Dispose();
+            Refuse(handshake, salt, NetworkDisconnectReason.AuthenticationFailed);
+            return;
+        }
+
+        var previous = IndexOf(_from); // The client restarted on the same port.
+        var free = previous >= 0 ? previous : Array.IndexOf(_connections, null);
+        if (_events.IsFull)
+        {
+            channel.Dispose();
+            return;
+        }
+        var refusal = free < 0 ? NetworkDisconnectReason.ServerFull
+            : _authenticator?.Admit(credential) == false ? NetworkDisconnectReason.AuthenticationFailed
+            : NetworkDisconnectReason.None;
+        if (refusal != NetworkDisconnectReason.None)
+        {
+            channel.Dispose();
+            Refuse(handshake, salt, refusal);
+            return;
+        }
+        if (previous >= 0)
+            Close(previous, NetworkDisconnectReason.ClosedByRemote);
+
+        var connection = new Connection(_transport, _events, _from, _nextId++, channel, _options.InitialSequence, _now)
         {
             Replication = _replication,
             Prediction = _prediction,
         };
         _connections[free] = connection;
+        _players[free] = player;
         ConnectionCount++;
+        handshake.Auth = packet.ToArray();
+        handshake.ConnectionId = connection.Id;
+        handshake.Keys = null;
+        keys.Dispose();
         _events.Connected(connection.Id);
-        SendAccept(cookie, salt);
+        connection.SendDatagram(Wire.Accept, default);
     }
 
-    private void SendAccept(ulong token, ulong salt)
+    private void Refuse(Handshake handshake, ulong salt, NetworkDisconnectReason reason)
     {
-        _reply[0] = Wire.Accept;
-        Wire.WriteU64(_reply, 1, token);
-        Wire.WriteU64(_reply, 9, salt);
-        _transport.Send(_reply.AsSpan(0, Wire.AcceptSize), _from);
+        var refusal = new byte[Wire.RefusedSize];
+        refusal[0] = Wire.Refused;
+        Wire.WriteU64(refusal, 1, salt);
+        refusal[9] = (byte)reason;
+        handshake.Keys!.SealRefusal((byte)reason, refusal.AsSpan(Wire.DeniedSize));
+        handshake.Refusal = refusal;
+        handshake.Keys.Dispose();
+        handshake.Keys = null;
+        _transport.Send(refusal, _from);
+    }
+
+    private void Forget(int slot)
+    {
+        _handshakes[slot]?.Keys?.Dispose();
+        _handshakes[slot] = null;
     }
 
     private void Deny(ulong salt, NetworkDisconnectReason reason)
@@ -288,7 +471,14 @@ public sealed class NetworkServer : IDisposable
     // A cookie stays valid for at least one connection timeout.
     private long Bucket => _now / _options.Timeout.Ticks;
 
-    private ulong Cookie(ulong salt, long bucket)
+    private bool IsCookie(ReadOnlySpan<byte> cookie, ulong salt, long bucket)
+    {
+        Span<byte> expected = stackalloc byte[Wire.CookieSize];
+        Cookie(salt, bucket, expected);
+        return CryptographicOperations.FixedTimeEquals(cookie, expected);
+    }
+
+    private void Cookie(ulong salt, long bucket, Span<byte> cookie)
     {
         Span<byte> input = stackalloc byte[NetworkAddress.MaxSize + 16];
         var length = _from.Length;
@@ -297,7 +487,15 @@ public sealed class NetworkServer : IDisposable
         Wire.WriteU64(input, length + 8, (ulong)bucket);
         Span<byte> hash = stackalloc byte[HMACSHA256.HashSizeInBytes];
         HMACSHA256.HashData(_secret, input[..(length + 16)], hash);
-        return Wire.ReadU64(hash, 0);
+        hash[..Wire.CookieSize].CopyTo(cookie);
+    }
+
+    private int IndexOfHandshake(NetworkAddress address)
+    {
+        for (var i = 0; i < _handshakes.Length; i++)
+            if (_handshakes[i] is { } handshake && handshake.Address.Equals(address))
+                return i;
+        return -1;
     }
 
     private int IndexOf(int connectionId)
@@ -321,8 +519,9 @@ public sealed class NetworkServer : IDisposable
         var connection = _connections[index]!;
         if (notify != NetworkDisconnectReason.None)
             connection.SendDisconnect(notify);
-        _closed[_closedNext++ % _closed.Length] = connection.Token;
+        connection.Dispose();
         _connections[index] = null;
+        _players[index] = default;
         ConnectionCount--;
         _events.Disconnected(connection.Id, reason);
     }
