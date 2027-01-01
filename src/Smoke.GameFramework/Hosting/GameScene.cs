@@ -95,7 +95,7 @@ public readonly record struct EntityPart(
     BoundingBox3 LocalBounds);
 
 /// <summary>Scene that batches entities by shared mesh for instanced rendering. Populate during Load.</summary>
-public sealed class GameScene
+public sealed partial class GameScene
 {
     private readonly record struct Part(int Root, Vector3 Offset, int BatchIndex, int InstanceIndex, int Next);
 
@@ -143,6 +143,7 @@ public sealed class GameScene
         private readonly List<Matrix4x4> _palettes = [];
         private SkinnedBatchHandle _handle;
         private bool _palettesChanged;
+        private PaletteHistory? _history;
 
         /// <summary>Whether both draw the same mesh and textures. Bounds may differ, for example between models with other clips.</summary>
         public bool Matches(in SkinnedVisual visual) =>
@@ -164,7 +165,34 @@ public sealed class GameScene
         public Span<Matrix4x4> EditPalette(int index)
         {
             _palettesChanged = true;
+            _history?.Edit(index);
             return CollectionsMarshal.AsSpan(_palettes).Slice(index * _mesh.JointCount, _mesh.JointCount);
+        }
+
+        /// <summary>Makes the pose of every instance the start of the step that begins.</summary>
+        public void BeginStep()
+        {
+            _history ??= new PaletteHistory(_mesh.JointCount, Instances.Count, CollectionsMarshal.AsSpan(_palettes));
+            // The last blend stopped short of the final pose, so that one is still to be drawn.
+            _palettesChanged |= _history.BeginStep(CollectionsMarshal.AsSpan(_palettes));
+        }
+
+        public void EndSteps() => _history?.EndSteps();
+
+        /// <summary>Draws the current pose of one instance until its next step.</summary>
+        public void Snap(int index) => _history?.Snap(index);
+
+        public void SubmitPalettes(IViewportRenderer renderer, float alpha)
+        {
+            if (alpha >= 1f)
+                _palettesChanged |= _history?.SnapAll() ?? false;
+            if (_history is not { IsBlending: true } history || !_handle.IsValid)
+            {
+                SubmitPalettes(renderer);
+                return;
+            }
+            renderer.SetSkinnedMeshPalettes(_handle, history.Blend(CollectionsMarshal.AsSpan(_palettes), alpha));
+            _palettesChanged = false;
         }
 
         public override void Upload(IViewportRenderer renderer)
@@ -517,6 +545,7 @@ public sealed class GameScene
             var queued = _queued!;
             if (!queued[index])
                 AddDirty(queued, index);
+            _motion?.Record(index);
             return;
         }
         SetLoadPosition(index, position);
@@ -553,6 +582,7 @@ public sealed class GameScene
                 slot = pos;
                 if (!queued[index])
                     AddDirty(queued, index);
+                _motion?.Record(index);
             }
             return;
         }
@@ -583,6 +613,7 @@ public sealed class GameScene
         if (current == orientation) return;
         CollectionsMarshal.AsSpan(EnsureTransforms())[index].Orientation = orientation;
         MarkDirty(index);
+        _motion?.Record(index);
     }
 
     internal void SetScale(int index, Vector3 scale)
@@ -594,6 +625,7 @@ public sealed class GameScene
         EnsurePartScales();
         CollectionsMarshal.AsSpan(EnsureTransforms())[index].Scale = scale;
         MarkDirty(index);
+        _motion?.Record(index);
     }
 
     /// <summary>Allocates transform storage up front so later orientation and scale writes do not allocate.</summary>
@@ -612,6 +644,7 @@ public sealed class GameScene
         ref var slot = ref CollectionsMarshal.AsSpan(_transforms!)[index];
         slot = new EntityTransform(orientation, scale) { Cut = true };
         MarkDirty(index);
+        _motion?.Record(index);
     }
 
     internal void ResetMotion(int index)
@@ -637,6 +670,7 @@ public sealed class GameScene
         var transforms = new List<EntityTransform>(_visible.Count);
         CollectionsMarshal.SetCount(transforms, _visible.Count);
         CollectionsMarshal.AsSpan(transforms).Fill(new EntityTransform(Quaternion.Identity, Vector3.One));
+        _motion?.AddTransforms(CollectionsMarshal.AsSpan(transforms));
         return _transforms = transforms;
     }
 
@@ -723,8 +757,8 @@ public sealed class GameScene
             var part = _parts[i];
             var batch = _batches[part.BatchIndex];
             var instance = _transforms is null
-                ? Resolve(in part, batch.Instances[part.InstanceIndex])
-                : ResolveTransformed(i, in part, batch.Instances[part.InstanceIndex]);
+                ? Resolve(in part, batch.Instances[part.InstanceIndex], GetPosition(part.Root))
+                : ResolveTransformed(i, in part, batch.Instances[part.InstanceIndex], GetPosition(part.Root), _transforms[part.Root]);
             batch.Instances[part.InstanceIndex] = instance;
             if (configurePreview)
             {
@@ -766,6 +800,7 @@ public sealed class GameScene
 
         _dirty.Clear();
         Array.Clear(_queued!);
+        _motion?.Forget();
         // The renderer has no earlier pose for these instances, so nothing is left to cut.
         foreach (ref var transform in CollectionsMarshal.AsSpan(_transforms))
             transform.Cut = false;
@@ -810,6 +845,7 @@ public sealed class GameScene
             _dirty.Clear();
             if (_queued is not null)
                 Array.Clear(_queued);
+            _motion?.Forget();
             _attachedRenderer = null;
             IsAttachedToRenderer = false;
         }
@@ -841,18 +877,18 @@ public sealed class GameScene
         }
     }
 
-    private ViewportMeshInstance Resolve(in Part part, ViewportMeshInstance current) =>
-        current with { Position = GetPosition(part.Root) + part.Offset, Visible = _visible[part.Root] };
+    private ViewportMeshInstance Resolve(in Part part, ViewportMeshInstance current, Vector3 position) =>
+        current with { Position = position + part.Offset, Visible = _visible[part.Root] };
 
-    private ViewportMeshInstance ResolveTransformed(int partIndex, in Part part, ViewportMeshInstance current)
+    private ViewportMeshInstance ResolveTransformed(int partIndex, in Part part, ViewportMeshInstance current,
+        Vector3 position, EntityTransform transform)
     {
-        var transform = _transforms![part.Root];
         var offset = part.Offset * transform.Scale;
         if (transform.Orientation != Quaternion.Identity)
             offset = Vector3.Transform(offset, transform.Orientation);
         return current with
         {
-            Position = GetPosition(part.Root) + offset,
+            Position = position + offset,
             Orientation = transform.Orientation,
             Scale = _partScales is { } partScales ? partScales[partIndex] * transform.Scale : current.Scale,
             Visible = _visible[part.Root]
@@ -860,8 +896,15 @@ public sealed class GameScene
     }
 
     /// <summary>Sends entities that changed since the last call to the renderer. Smoke.Game calls this for its own scene. Use the renderer thread.</summary>
+    /// <remarks>Draws the current state. Use <see cref="Draw(IViewportRenderer, float)"/> to blend the last fixed step.</remarks>
     public void Draw(IViewportRenderer renderer)
     {
+        if (_motion is { } motion)
+        {
+            motion.Draw(renderer, 1f);
+            return;
+        }
+
         if (_transforms is not null)
         {
             DrawTransformed(renderer);
@@ -875,7 +918,7 @@ public sealed class GameScene
             {
                 var part = _parts[i];
                 var batch = _batches[part.BatchIndex];
-                var instance = Resolve(in part, batch.Instances[part.InstanceIndex]);
+                var instance = Resolve(in part, batch.Instances[part.InstanceIndex], GetPosition(root));
                 batch.Instances[part.InstanceIndex] = instance;
                 renderer.SetMeshBatchInstance(batch.Handle, part.InstanceIndex, instance);
             }
@@ -896,7 +939,7 @@ public sealed class GameScene
                 var part = _parts[i];
                 var batch = _batches[part.BatchIndex];
                 var previous = batch.Instances[part.InstanceIndex];
-                var instance = ResolveTransformed(i, in part, previous);
+                var instance = ResolveTransformed(i, in part, previous, GetPosition(root), _transforms![root]);
                 batch.Instances[part.InstanceIndex] = instance;
                 // Hiding the old pose first tells the renderer that the new one is not a continuation of its motion.
                 if (cut && previous.Visible && instance.Visible)
