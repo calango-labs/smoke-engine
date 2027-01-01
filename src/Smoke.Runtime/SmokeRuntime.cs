@@ -23,7 +23,7 @@ public interface IRuntimeApplication<in TViewport>
     void Prepare(Action<float> reportProgress) { }
 
     /// <summary>
-    /// Optional asynchronous preparation invoked by <see cref="SmokeRuntime.RunAsync"/> on a worker thread
+    /// Optional asynchronous preparation invoked on a worker thread
     /// while the window remains responsive and renders loading frames. Implementations must not call renderer
     /// methods off the window thread.
     /// </summary>
@@ -319,6 +319,8 @@ public static class SmokeRuntime
         }
     }
 
+    /// <summary>Blocks until the application closes. The window, renderer and callbacks stay on the calling thread, as in
+    /// <see cref="RunAsync{TViewport}"/>. Closing the window while the application loads cancels its preparation.</summary>
     public static ulong Run<TViewport>(
         string title,
         int width,
@@ -326,105 +328,8 @@ public static class SmokeRuntime
         IRuntimeApplication<TViewport> application,
         Func<VulkanSurfaceTarget, TViewport> viewportFactory,
         RuntimeOptions? options = null)
-        where TViewport : IViewportRenderer
-    {
-        ValidateWindowArguments(title, width, height);
-        ArgumentNullException.ThrowIfNull(application);
-        ArgumentNullException.ThrowIfNull(viewportFactory);
-        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsMacOS())
-            throw new PlatformNotSupportedException("The Smoke runtime supports Windows and macOS.");
-
-        var logStartup = string.Equals(Environment.GetEnvironmentVariable("SMOKE_STARTUP_TIMING"), "1", StringComparison.Ordinal);
-        var startupStart = Stopwatch.GetTimestamp();
-
-        using IRuntimeWindow window = CreateWindow(title, width, height, options?.Resizable ?? true);
-        application.OnWindowCreated(window);
-        try
-        {
-            if (options?.ShowWindow != false)
-                window.Show();
-            var windowShownTimestamp = Stopwatch.GetTimestamp();
-            using var renderer = viewportFactory(window.SurfaceTarget);
-            if (options?.GraphicsMemoryBudget == true && renderer is IViewportRendererDiagnostics diagnostics)
-                diagnostics.EnableMemoryBudgetDiagnostics();
-
-            var keyboard = new KeyboardState();
-            var gamepad = new GamepadState();
-            var lastHardwareGamepad = GamepadRawSnapshot.Disconnected;
-            var closeRequested = false;
-            var applicationInitialized = false;
-            void Dispatch(InputEvent input)
-            {
-                if (closeRequested || !applicationInitialized)
-                    return;
-                keyboard.Process(in input);
-                gamepad.Process(in input);
-                closeRequested = !application.ProcessInput(renderer, in input);
-            }
-            Action<InputEvent> dispatchDelegate = Dispatch;
-            window.SetInputHandler(dispatchDelegate);
-
-            var prepareProgress = 0f;
-            renderer.SetExternalSceneLoading(true, 0f);
-            var prepareStart = Stopwatch.GetTimestamp();
-            var prepareTask = Task.Run(() => application.Prepare(p => Volatile.Write(ref prepareProgress, p)));
-            var loadingFrames = 0;
-            try
-            {
-                while (!prepareTask.IsCompleted)
-                {
-                    if (window.IsCloseRequested || !window.PumpMessages())
-                    {
-                        closeRequested = true;
-                        break;
-                    }
-                    PumpLoadingFrame(window, renderer, Volatile.Read(ref prepareProgress), ref loadingFrames);
-                }
-            }
-            finally
-            {
-                // The application can be disposed as soon as Run exits. Its CPU work must finish first.
-                prepareTask.GetAwaiter().GetResult();
-            }
-            var prepareEnd = Stopwatch.GetTimestamp();
-
-            if (!closeRequested)
-            {
-                var initStart = Stopwatch.GetTimestamp();
-                closeRequested = window.IsCloseRequested || !window.PumpMessages();
-                if (!closeRequested)
-                {
-                    application.Initialize(renderer);
-                    applicationInitialized = true;
-                }
-                renderer.SetExternalSceneLoading(false, 1f);
-                var initEnd = Stopwatch.GetTimestamp();
-
-                if (logStartup)
-                {
-                    Console.WriteLine($"[startup] window.Show @ {Stopwatch.GetElapsedTime(startupStart, windowShownTimestamp).TotalMilliseconds:F1} ms | app.Prepare={Stopwatch.GetElapsedTime(prepareStart, prepareEnd).TotalMilliseconds:F1} ms (prepFrames={loadingFrames}) | app.Initialize={Stopwatch.GetElapsedTime(initStart, initEnd).TotalMilliseconds:F1} ms");
-                }
-            }
-
-            if (closeRequested)
-                return renderer.PresentedFrameCount;
-
-            try
-            {
-                return RunMainLoop(window, renderer, application, options, keyboard, gamepad,
-                    ref lastHardwareGamepad, ref closeRequested, dispatchDelegate, logStartup, startupStart, ref loadingFrames, CancellationToken.None);
-            }
-            finally
-            {
-                if (applicationInitialized)
-                    application.OnShutdown(renderer);
-            }
-        }
-        finally
-        {
-            application.OnWindowDisposing();
-        }
-    }
+        where TViewport : IViewportRenderer =>
+        RunAsync(title, width, height, application, viewportFactory, options).GetAwaiter().GetResult();
 
     private static ulong RunMainLoop<TViewport>(
         IRuntimeWindow window,

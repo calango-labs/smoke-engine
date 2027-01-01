@@ -1,4 +1,5 @@
 using Smoke.Graphics.Abstractions;
+using Smoke.Graphics.Vulkan;
 using Smoke.Hosting;
 using Smoke.Persistence;
 using Smoke.Runtime;
@@ -271,8 +272,10 @@ public sealed class GameLifecycleTests
         Assert.Equal(["WindowDisposing"], events);
     }
 
-    [Fact]
-    public async Task WindowCloseDuringPrepareAsyncExitsCleanlyWithoutDeadlock()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WindowCloseDuringPrepareAsyncExitsCleanlyWithoutDeadlock(bool blocking)
     {
         if (!OperatingSystem.IsWindows())
             return;
@@ -308,17 +311,15 @@ public sealed class GameLifecycleTests
                 windowDisposed = true;
             });
 
-        var runTask = SmokeRuntime.RunAsync<IViewportRenderer>(
-            "CloseTest", 320, 240, app,
-            _ => new ClosingViewportRenderer(() =>
-            {
-                if (started.Task.IsCompleted && createdWindow is not null)
-                    createdWindow.Close();
-            }),
-            new RuntimeOptions { ShowWindow = false },
-            TestContext.Current.CancellationToken);
-
-        var frames = await runTask;
+        IViewportRenderer CreateRenderer(VulkanSurfaceTarget _) => new ClosingViewportRenderer(() =>
+        {
+            if (started.Task.IsCompleted && createdWindow is not null)
+                createdWindow.Close();
+        });
+        var options = new RuntimeOptions { ShowWindow = false };
+        var frames = blocking
+            ? SmokeRuntime.Run("CloseTest", 320, 240, app, CreateRenderer, options)
+            : await SmokeRuntime.RunAsync("CloseTest", 320, 240, app, CreateRenderer, options, TestContext.Current.CancellationToken);
         Assert.Equal(0UL, frames);
         Assert.True(cancelledDuringLoad);
         Assert.NotEqual(owningThread, prepareThread);
