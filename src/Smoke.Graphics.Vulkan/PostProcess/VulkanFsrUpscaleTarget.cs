@@ -6,7 +6,7 @@ namespace Smoke.Graphics.Vulkan;
 /// Lazily owns the display-resolution perceptual <c>RGBA16F</c> intermediate target written by <c>fsr_easu.comp</c>
 /// and consumed by RCAS in <c>post.frag</c>. Remains unallocated unless upscaling with FSR 1 and sharpening &gt; 0.
 /// </summary>
-internal sealed unsafe class VulkanFsrUpscaleTarget(IVulkanPassHost host)
+internal sealed unsafe class VulkanFsrUpscaleTarget(IVulkanPassHost host) : IDisposable
 {
     private Image _image;
     private DeviceMemory _memory;
@@ -27,6 +27,8 @@ internal sealed unsafe class VulkanFsrUpscaleTarget(IVulkanPassHost host)
             ImageUsageFlags.SampledBit | ImageUsageFlags.StorageBit,
             ImageAspectFlags.ColorBit, out _image, out _memory, out _view, "fsr easu");
     }
+
+    public void Dispose() => Destroy();
 
     public void Destroy()
     {

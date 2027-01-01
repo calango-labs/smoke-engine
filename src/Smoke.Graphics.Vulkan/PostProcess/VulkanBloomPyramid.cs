@@ -7,7 +7,7 @@ namespace Smoke.Graphics.Vulkan;
 /// Owns the half-resolution bloom mip chain (image and per-mip views)
 /// used for both HDR bloom and blurred menu backdrops.
 /// </summary>
-internal sealed unsafe class VulkanBloomPyramid(IVulkanPassHost host, int maxMips)
+internal sealed unsafe class VulkanBloomPyramid(IVulkanPassHost host, int maxMips) : IDisposable
 {
     private Extent2D _baseExtent;
     private int _mipCount;
@@ -53,6 +53,8 @@ internal sealed unsafe class VulkanBloomPyramid(IVulkanPassHost host, int maxMip
         }
     }
 
+    public void Dispose() => Destroy();
+
     public void Destroy()
     {
         var vk = host.Vk;
@@ -67,7 +69,6 @@ internal sealed unsafe class VulkanBloomPyramid(IVulkanPassHost host, int maxMip
         _image = default;
         _memory = default;
         _mipCount = 0;
-        _baseExtent = default;
         _baseExtent = default;
     }
 }

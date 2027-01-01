@@ -168,10 +168,10 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
     private readonly VulkanShadowDescriptors _shadowDescriptors;
     private readonly VulkanPostProcessLayouts _postLayouts;
     private readonly VulkanHdrSceneTarget _hdrSceneTarget;
-    private readonly VulkanSsaoTargets _ssaoTargets;
-    private readonly VulkanTaaTargets _taaTargets;
-    private readonly VulkanBloomPyramid _bloomPyramid;
-    private readonly VulkanPostProcessDescriptors _postDescriptors;
+    private VulkanSsaoTargets _ssaoTargets;
+    private VulkanTaaTargets _taaTargets;
+    private VulkanBloomPyramid _bloomPyramid;
+    private VulkanPostProcessDescriptors _postDescriptors;
     private readonly VulkanPostProcessPipelines _postPipelines;
     private readonly VulkanComputePostProcess _computePost;
     private readonly VulkanHiZPyramid _hiZPyramid;

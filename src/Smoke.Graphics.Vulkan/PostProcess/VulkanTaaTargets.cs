@@ -8,7 +8,7 @@ namespace Smoke.Graphics.Vulkan;
 /// are RGBA16F: colour in rgb and each pixel's view depth in alpha, so the resolve can drop history where something moved or
 /// came into view. A third image, <see cref="MotionBlurIndex"/>, holds the motion-blurred copy of the resolved frame.
 /// </summary>
-internal sealed unsafe class VulkanTaaTargets(IVulkanPassHost host)
+internal sealed unsafe class VulkanTaaTargets(IVulkanPassHost host) : IDisposable
 {
     public const Format HistoryFormat = Format.R16G16B16A16Sfloat;
 
@@ -40,6 +40,8 @@ internal sealed unsafe class VulkanTaaTargets(IVulkanPassHost host)
                 k == MotionBlurIndex ? "motion blur" : "taa history");
         }
     }
+
+    public void Dispose() => Destroy();
 
     public void Destroy()
     {

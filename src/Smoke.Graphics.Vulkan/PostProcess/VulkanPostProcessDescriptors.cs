@@ -6,7 +6,7 @@ namespace Smoke.Graphics.Vulkan;
 /// <summary>
 /// Owns the swapchain-lifetime descriptor pool and descriptor sets for the final post-process composite pass.
 /// </summary>
-internal sealed unsafe class VulkanPostProcessDescriptors(IVulkanPassHost host)
+internal sealed unsafe class VulkanPostProcessDescriptors(IVulkanPassHost host) : IDisposable
 {
     private DescriptorPool _pool;
     private DescriptorSet _postSet;
@@ -90,6 +90,8 @@ internal sealed unsafe class VulkanPostProcessDescriptors(IVulkanPassHost host)
                 exposureBuffer, exposureBufferBytes, ssaoTargets.ViewB, linear);
         }
     }
+
+    public void Dispose() => Destroy();
 
     public void Destroy()
     {

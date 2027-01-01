@@ -6,7 +6,7 @@ namespace Smoke.Graphics.Vulkan;
 /// Lazily owns the render-resolution linear <c>RGBA16F</c> intermediate target written by <c>dof.comp</c>
 /// and consumed by bloom, FSR EASU, and <c>post.frag</c>. Remains unallocated unless Depth of Field is enabled.
 /// </summary>
-internal sealed unsafe class VulkanDofTarget(IVulkanPassHost host)
+internal sealed unsafe class VulkanDofTarget(IVulkanPassHost host) : IDisposable
 {
     private Image _image;
     private DeviceMemory _memory;
@@ -27,6 +27,8 @@ internal sealed unsafe class VulkanDofTarget(IVulkanPassHost host)
             ImageUsageFlags.SampledBit | ImageUsageFlags.StorageBit,
             ImageAspectFlags.ColorBit, out _image, out _memory, out _view, "depth of field");
     }
+
+    public void Dispose() => Destroy();
 
     public void Destroy()
     {

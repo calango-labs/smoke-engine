@@ -240,7 +240,8 @@ public sealed unsafe partial class VulkanViewportRenderer
             _gpuCuller.InvalidateDescriptors();
             InvalidateGrassHiZ();
         }
-        InitializePostImageLayouts(ssao: true, bloom: true, taa: true, fsrEasu: needFsrEasu, dof: needDof);
+        _postLayoutsPending = PostTargets.Ssao | PostTargets.Bloom | PostTargets.Taa
+            | (needFsrEasu ? PostTargets.Fsr : 0) | (needDof ? PostTargets.Dof : 0);
     }
 
     private void EnsurePostProcessTargetsForFrame(bool needSsao, bool needBloom, bool needTaa, bool needAutoExposure, bool needFsrEasu = false, bool needDof = false)
@@ -268,37 +269,48 @@ public sealed unsafe partial class VulkanViewportRenderer
         if (!upgradeSsao && !upgradeBloom && !upgradeTaa && !upgradeFsr && !upgradeDof)
             return;
 
-        EnsureSuccess(_vk!.DeviceWaitIdle(_device), "vkDeviceWaitIdle(post target upgrade)");
-        _postDescriptors.Destroy();
+        // Frames in flight still use the old targets and descriptor sets, so they wait in the deferred queue.
         if (upgradeSsao)
         {
-            _ssaoTargets.Destroy();
+            RetireAfterFramesInFlight(_ssaoTargets);
+            _ssaoTargets = new VulkanSsaoTargets(this);
             _ssaoTargets.Create(_postHalfExtent);
+            _postLayoutsPending |= PostTargets.Ssao;
         }
         if (upgradeBloom)
         {
-            _bloomPyramid.Destroy();
+            RetireAfterFramesInFlight(_bloomPyramid);
+            _bloomPyramid = new VulkanBloomPyramid(this, MaxBloomMips);
             _bloomPyramid.Create(_postHalfExtent, _hdrFormat);
+            _postLayoutsPending |= PostTargets.Bloom;
         }
         if (upgradeTaa)
         {
-            _taaTargets.Destroy();
+            RetireAfterFramesInFlight(_taaTargets);
+            _taaTargets = new VulkanTaaTargets(this);
             _taaTargets.Create(_maxRenderExtent, MotionBlurRequested ? _maxRenderExtent : new Extent2D(1u, 1u));
-            _shadowDescriptors.UpdateReflectionHistory(_taaTargets.GetView(0), _taaTargets.GetView(1));
             _taa.Reset();
+            _postLayoutsPending |= PostTargets.Taa;
         }
         if (upgradeFsr)
         {
-            _fsrUpscaleTarget ??= new VulkanFsrUpscaleTarget(this);
-            _fsrUpscaleTarget.Destroy();
+            if (_fsrUpscaleTarget is { } replaced)
+                RetireAfterFramesInFlight(replaced);
+            _fsrUpscaleTarget = new VulkanFsrUpscaleTarget(this);
             _fsrUpscaleTarget.Create(_extent);
+            _postLayoutsPending |= PostTargets.Fsr;
         }
         if (upgradeDof)
         {
-            _dofTarget ??= new VulkanDofTarget(this);
-            _dofTarget.Destroy();
+            if (_dofTarget is { } replaced)
+                RetireAfterFramesInFlight(replaced);
+            _dofTarget = new VulkanDofTarget(this);
             _dofTarget.Create(_maxRenderExtent);
+            _postLayoutsPending |= PostTargets.Dof;
         }
+        RetireAfterFramesInFlight(_postDescriptors);
+        RetireAfterFramesInFlight(_computePost.DetachDescriptorPool());
+        _postDescriptors = new VulkanPostProcessDescriptors(this);
         var fsrView = _fsrUpscaleTarget?.View ?? default;
         var dofView = _dofTarget?.View ?? default;
         _postDescriptors.Create(
@@ -306,81 +318,72 @@ public sealed unsafe partial class VulkanViewportRenderer
             _autoExposureLut.LutView, _autoExposureLut.LutSampler,
             _autoExposureLut.ExposureBufferHandle, VulkanAutoExposureAndLut.ExposureBufferBytes, fsrView, dofView);
         _computePost.CreateDescriptorSets(_postLayouts, _ssaoTargets, _bloomPyramid, _taaTargets, _hdrColorView, _sceneDepthSampledView, fsrView, dofView);
-        InitializePostImageLayouts(upgradeSsao, upgradeBloom, upgradeTaa, upgradeFsr, upgradeDof);
     }
 
-    private void InitializePostImageLayouts(bool ssao, bool bloom, bool taa, bool fsrEasu = false, bool dof = false)
+    [Flags]
+    private enum PostTargets
     {
-        var allocateInfo = new CommandBufferAllocateInfo
+        Ssao = 1,
+        Bloom = 2,
+        Taa = 4,
+        Fsr = 8,
+        Dof = 16
+    }
+
+    private PostTargets _postLayoutsPending;
+
+    /// <summary>Gives the targets created since the last frame the layout their first reader expects.</summary>
+    private void RecordPendingPostLayouts()
+    {
+        var pending = _postLayoutsPending;
+        if (pending == 0)
+            return;
+        _postLayoutsPending = 0;
+        var barriers = stackalloc ImageMemoryBarrier2[5 + VulkanTaaTargets.Count];
+        var count = 0;
+        var barrier = new ImageMemoryBarrier2
         {
-            SType = StructureType.CommandBufferAllocateInfo,
-            CommandPool = _commandPool,
-            Level = CommandBufferLevel.Primary,
-            CommandBufferCount = 1
+            SType = StructureType.ImageMemoryBarrier2,
+            SrcStageMask = PipelineStageFlags2.TopOfPipeBit,
+            SrcAccessMask = AccessFlags2.None,
+            DstStageMask = PipelineStageFlags2.ComputeShaderBit | PipelineStageFlags2.FragmentShaderBit,
+            DstAccessMask = AccessFlags2.ShaderReadBit,
+            OldLayout = ImageLayout.Undefined,
+            NewLayout = ImageLayout.ShaderReadOnlyOptimal,
+            SrcQueueFamilyIndex = Vk.QueueFamilyIgnored,
+            DstQueueFamilyIndex = Vk.QueueFamilyIgnored,
+            SubresourceRange = new ImageSubresourceRange(ImageAspectFlags.ColorBit, 0, 1, 0, 1)
         };
-        EnsureSuccess(_vk!.AllocateCommandBuffers(_device, &allocateInfo, out var command), "vkAllocateCommandBuffers(post layout)");
-        try
+        if ((pending & PostTargets.Ssao) != 0)
         {
-            var beginInfo = new CommandBufferBeginInfo
-            {
-                SType = StructureType.CommandBufferBeginInfo,
-                Flags = CommandBufferUsageFlags.OneTimeSubmitBit
-            };
-            EnsureSuccess(_vk.BeginCommandBuffer(command, &beginInfo), "vkBeginCommandBuffer(post layout)");
-            var barriers = stackalloc ImageMemoryBarrier2[5 + VulkanTaaTargets.Count];
-            var count = 0;
-            var barrier = new ImageMemoryBarrier2
-            {
-                SType = StructureType.ImageMemoryBarrier2,
-                SrcStageMask = PipelineStageFlags2.TopOfPipeBit,
-                SrcAccessMask = AccessFlags2.None,
-                DstStageMask = PipelineStageFlags2.ComputeShaderBit | PipelineStageFlags2.FragmentShaderBit,
-                DstAccessMask = AccessFlags2.ShaderReadBit,
-                OldLayout = ImageLayout.Undefined,
-                NewLayout = ImageLayout.ShaderReadOnlyOptimal,
-                SrcQueueFamilyIndex = Vk.QueueFamilyIgnored,
-                DstQueueFamilyIndex = Vk.QueueFamilyIgnored,
-                SubresourceRange = new ImageSubresourceRange(ImageAspectFlags.ColorBit, 0, 1, 0, 1)
-            };
-            if (ssao)
-            {
-                barriers[count++] = barrier with { Image = _ssaoImageA };
-                barriers[count++] = barrier with { Image = _ssaoTargets.ImageB };
-            }
-            if (bloom)
-            {
-                barriers[count++] = barrier with
-                {
-                    Image = _bloomImage,
-                    SubresourceRange = new ImageSubresourceRange(ImageAspectFlags.ColorBit, 0, (uint)_bloomMipCount, 0, 1)
-                };
-            }
-            // Transitioning from Undefined discards history, so only transition new TAA images.
-            if (taa)
-            {
-                for (var k = 0; k < VulkanTaaTargets.Count; k++)
-                    barriers[count++] = barrier with { Image = _taaTargets.GetImage(k) };
-            }
-            if (fsrEasu && _fsrUpscaleTarget is { IsCreated: true } fsrTarget)
-                barriers[count++] = barrier with { Image = fsrTarget.Image };
-            if (dof && _dofTarget is { IsCreated: true } dofTarget)
-                barriers[count++] = barrier with { Image = dofTarget.Image };
-            var dep = new DependencyInfo
-            {
-                SType = StructureType.DependencyInfo,
-                ImageMemoryBarrierCount = (uint)count,
-                PImageMemoryBarriers = barriers
-            };
-            _vk.CmdPipelineBarrier2(command, &dep);
-            EnsureSuccess(_vk.EndCommandBuffer(command), "vkEndCommandBuffer(post layout)");
-            var submitInfo = new SubmitInfo { SType = StructureType.SubmitInfo, CommandBufferCount = 1, PCommandBuffers = &command };
-            EnsureSuccess(_vk.QueueSubmit(_graphicsQueue, 1, &submitInfo, default), "vkQueueSubmit(post layout)");
-            EnsureSuccess(_vk.QueueWaitIdle(_graphicsQueue), "vkQueueWaitIdle(post layout)");
+            barriers[count++] = barrier with { Image = _ssaoImageA };
+            barriers[count++] = barrier with { Image = _ssaoTargets.ImageB };
         }
-        finally
+        if ((pending & PostTargets.Bloom) != 0)
         {
-            _vk.FreeCommandBuffers(_device, _commandPool, 1, &command);
+            barriers[count++] = barrier with
+            {
+                Image = _bloomImage,
+                SubresourceRange = new ImageSubresourceRange(ImageAspectFlags.ColorBit, 0, (uint)_bloomMipCount, 0, 1)
+            };
         }
+        // Transitioning from Undefined discards history, so only transition new TAA images.
+        if ((pending & PostTargets.Taa) != 0)
+        {
+            for (var k = 0; k < VulkanTaaTargets.Count; k++)
+                barriers[count++] = barrier with { Image = _taaTargets.GetImage(k) };
+        }
+        if ((pending & PostTargets.Fsr) != 0)
+            barriers[count++] = barrier with { Image = _fsrUpscaleTarget!.Image };
+        if ((pending & PostTargets.Dof) != 0)
+            barriers[count++] = barrier with { Image = _dofTarget!.Image };
+        var dependency = new DependencyInfo
+        {
+            SType = StructureType.DependencyInfo,
+            ImageMemoryBarrierCount = (uint)count,
+            PImageMemoryBarriers = barriers
+        };
+        _vk!.CmdPipelineBarrier2(_commandBuffer, &dependency);
     }
 
     private void RecordPostProcessing(ViewportAtmosphere? atmosphere, Vector3 eye, Vector4 projection, float modelScale,

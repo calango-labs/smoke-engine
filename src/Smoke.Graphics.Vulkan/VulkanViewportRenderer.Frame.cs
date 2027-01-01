@@ -150,6 +150,19 @@ public sealed unsafe partial class VulkanViewportRenderer
         _computePost.SingleSample = _msaaSamples == SampleCountFlags.Count1Bit;
         _taa.BeginFrame(TemporalAARequested && atmosphere is not null && _computePost.IsReady,
             _renderExtent, sceneConstants.ModelCenter);
+        // New history images drop the old history, so replace them before the uniforms refer to it.
+        var needPostAtmo = atmosphere.HasValue && PostProcessingEnabled;
+        var isUpscaling = _renderExtent.Width < _extent.Width || _renderExtent.Height < _extent.Height;
+        var needFsrEasu = needPostAtmo && isUpscaling &&
+            _upscalerMode == ViewportUpscalerMode.Fsr1 && _upscalerSharpness > 0f;
+        EnsurePostProcessTargetsForFrame(
+            needSsao: needPostAtmo && (AmbientOcclusionEnabled || ContactShadowMeters > 0f),
+            needBloom: needPostAtmo && (BloomEnabled || BackdropBlur > 1e-3f),
+            needTaa: _taa.Active,
+            needAutoExposure: needPostAtmo && _autoExposure.Enabled,
+            needFsrEasu: needFsrEasu,
+            needDof: needPostAtmo && _depthOfField.Enabled);
+        _shadowDescriptors.BindReflectionHistory(_taaTargets.GetView(0), _taaTargets.GetView(1));
         uniforms.Wave0 = Swell.First;
         uniforms.Wave1 = Swell.Second;
         uniforms.Wave2 = Swell.Third;
@@ -206,24 +219,13 @@ public sealed unsafe partial class VulkanViewportRenderer
         var fog = false;
         PrepareVolumetricFog(frameSlot, eye, worldEye, modelScale, sceneConstants.Projection, ref fog);
 
-        var needPostAtmo = atmosphere.HasValue && PostProcessingEnabled;
-        var isUpscaling = _renderExtent.Width < _extent.Width || _renderExtent.Height < _extent.Height;
-        var needFsrEasu = needPostAtmo && isUpscaling &&
-            _upscalerMode == ViewportUpscalerMode.Fsr1 && _upscalerSharpness > 0f;
-        EnsurePostProcessTargetsForFrame(
-            needSsao: needPostAtmo && (AmbientOcclusionEnabled || ContactShadowMeters > 0f),
-            needBloom: needPostAtmo && (BloomEnabled || BackdropBlur > 1e-3f),
-            needTaa: _taa.Active,
-            needAutoExposure: needPostAtmo && _autoExposure.Enabled,
-            needFsrEasu: needFsrEasu,
-            needDof: needPostAtmo && _depthOfField.Enabled);
-
         var recordingStart = Stopwatch.GetTimestamp();
         EnsureSuccess(_vk.ResetCommandBuffer(_commandBuffer, 0), "vkResetCommandBuffer");
         var beginInfo = new CommandBufferBeginInfo { SType = StructureType.CommandBufferBeginInfo, Flags = CommandBufferUsageFlags.OneTimeSubmitBit };
         EnsureSuccess(_vk.BeginCommandBuffer(_commandBuffer, &beginInfo), "vkBeginCommandBuffer");
         _shadowMap.RecordPendingLayout(_commandBuffer);
         _localShadowAtlas.RecordPendingLayout(_commandBuffer);
+        RecordPendingPostLayouts();
         if (_mipStreaming.Enabled && _mipStreamingOrchestrator is { TrackedCount: > 0 })
             UpdateMipStreaming(worldEye, 2f * MathF.Atan(1f / view.FocalLength));
         _iblResources.RecordPendingSkyCopy(_commandBuffer);

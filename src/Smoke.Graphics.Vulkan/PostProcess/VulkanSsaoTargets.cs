@@ -5,7 +5,7 @@ namespace Smoke.Graphics.Vulkan;
 /// <summary>
 /// Owns the half-resolution SSAO + contact-shadow (image A) and SSIL indirect-bounce (image B) compute targets.
 /// </summary>
-internal sealed unsafe class VulkanSsaoTargets(IVulkanPassHost host)
+internal sealed unsafe class VulkanSsaoTargets(IVulkanPassHost host) : IDisposable
 {
     private Image _imageA;
     private DeviceMemory _memoryA;
@@ -39,6 +39,8 @@ internal sealed unsafe class VulkanSsaoTargets(IVulkanPassHost host)
             ImageUsageFlags.SampledBit | ImageUsageFlags.StorageBit,
             ImageAspectFlags.ColorBit, out _imageB, out _memoryB, out _viewB, "ssil B");
     }
+
+    public void Dispose() => Destroy();
 
     public void Destroy()
     {

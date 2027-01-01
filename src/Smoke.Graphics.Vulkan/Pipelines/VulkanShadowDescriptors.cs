@@ -520,18 +520,38 @@ internal sealed unsafe class VulkanShadowDescriptors(IVulkanPassHost host, int m
         host.Vk.UpdateDescriptorSets(host.Device, 1, &write, 0, null);
     }
 
-    /// <summary>Binds the two images screen-space reflections read last frame's colour and depth from.</summary>
-    public void UpdateReflectionHistory(ImageView first, ImageView second)
+    private readonly ImageView[] _lastReflectionFirst = new ImageView[maxFramesInFlight];
+    private readonly ImageView[] _lastReflectionSecond = new ImageView[maxFramesInFlight];
+
+    /// <summary>Points the current frame's set at the reflection history when it was replaced, like <see cref="BindShadowImages"/>.</summary>
+    public void BindReflectionHistory(ImageView first, ImageView second)
+    {
+        var slot = host.FrameIndex;
+        if (_lastReflectionFirst[slot].Handle != first.Handle || _lastReflectionSecond[slot].Handle != second.Handle)
+            WriteReflectionHistory(slot, 1, first, second);
+    }
+
+    /// <summary>
+    /// Binds the two images screen-space reflections read last frame's colour and depth from, in every set. Call only while no frame
+    /// is in flight.
+    /// </summary>
+    public void UpdateReflectionHistory(ImageView first, ImageView second) =>
+        WriteReflectionHistory(0, maxFramesInFlight, first, second);
+
+    private void WriteReflectionHistory(int firstSlot, int count, ImageView first, ImageView second)
     {
         var infos = stackalloc DescriptorImageInfo[2]
         {
             new DescriptorImageInfo { ImageView = first, ImageLayout = ImageLayout.ShaderReadOnlyOptimal },
             new DescriptorImageInfo { ImageView = second, ImageLayout = ImageLayout.ShaderReadOnlyOptimal }
         };
-        var writes = stackalloc WriteDescriptorSet[maxFramesInFlight];
-        for (var slot = 0; slot < maxFramesInFlight; slot++)
+        var writes = stackalloc WriteDescriptorSet[count];
+        for (var i = 0; i < count; i++)
         {
-            writes[slot] = new WriteDescriptorSet
+            var slot = firstSlot + i;
+            _lastReflectionFirst[slot] = first;
+            _lastReflectionSecond[slot] = second;
+            writes[i] = new WriteDescriptorSet
             {
                 SType = StructureType.WriteDescriptorSet,
                 DstSet = _sets[slot],
@@ -541,7 +561,7 @@ internal sealed unsafe class VulkanShadowDescriptors(IVulkanPassHost host, int m
                 PImageInfo = infos
             };
         }
-        host.Vk.UpdateDescriptorSets(host.Device, (uint)maxFramesInFlight, writes, 0, null);
+        host.Vk.UpdateDescriptorSets(host.Device, (uint)count, writes, 0, null);
     }
 
     public void Destroy()
