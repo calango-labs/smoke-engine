@@ -17,7 +17,7 @@
     <ProjectReference Include="../../src/Smoke.Graphics.Abstractions/Smoke.Graphics.Abstractions.csproj" />
     <ProjectReference Include="../../src/Smoke.Navigation/Smoke.Navigation.csproj" />
     <ProjectReference Include="../../src/Smoke.Physics/Smoke.Physics.csproj" />
-    <ProjectReference Include="../Smoke.Inspection/Smoke.Inspection.csproj" />
+    <ProjectReference Include="../Inspection/Smoke.Inspection/Smoke.Inspection.csproj" />
   </ItemGroup>
 
 </Project>

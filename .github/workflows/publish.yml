@@ -35,7 +35,7 @@ jobs:
       - run: dotnet build smoke.slnx -c Release
       - run: dotnet test smoke.slnx -c Release --no-build -m:1 -- xUnit.ParallelizeTestCollections=false
       - name: Pack and check trimming in a consumer game
-        run: ./tools/Smoke.Package.Check/verify-package.ps1
+        run: ./tools/Packaging/Smoke.Package.Check/verify-package.ps1
       - name: Require the tag to match the package version
         run: |
           foreach ($id in 'Calango.Smoke', 'Calango.Smoke.Testing', 'Calango.Smoke.Cli') {

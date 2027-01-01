@@ -51,7 +51,7 @@ jobs:
         run: |
           dotnet build work/reference/smoke.slnx -c Release
           if ($LASTEXITCODE) { throw "Baseline build failed" }
-          ./tools/compare-dependencies.ps1 -BaselineRoot work/reference
+          ./tools/scripts/compare-dependencies.ps1 -BaselineRoot work/reference
       - run: dotnet test smoke.slnx -c Release --no-build -m:1 --logger trx --results-directory work/tests -- xUnit.ParallelizeTestCollections=false
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
