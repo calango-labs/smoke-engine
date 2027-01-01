@@ -1,5 +1,5 @@
-using Smoke.AssetTool;
 using Smoke.Graphics.Abstractions;
+using Smoke.ShaderVariants;
 using Xunit;
 
 namespace Smoke.Platform.Tests;
@@ -162,8 +162,7 @@ public sealed class ShaderVariantTests
             var batch = ShaderVariantPlanner.Plan(manifest, tempDir);
             Assert.Equal(3, batch.Variants.Length);
 
-            var exitCode = ShaderVariantCompiler.Compile(batch, outDir);
-            Assert.Equal(0, exitCode);
+            ShaderVariantCompiler.Compile(batch, outDir);
 
             var verifyErrors = new List<string>();
             ShaderVariantCompiler.Verify(batch, outDir, (file, message) => verifyErrors.Add($"{file}: {message}"));
@@ -348,7 +347,7 @@ public sealed class ShaderVariantTests
 
             var batch = ShaderVariantPlanner.Plan(manifest, tempDir);
             Assert.Equal(2, batch.Variants.Length);
-            Assert.Equal(0, ShaderVariantCompiler.Compile(batch, outDir));
+            ShaderVariantCompiler.Compile(batch, outDir);
 
             var verifyErrors = new List<string>();
             ShaderVariantCompiler.Verify(batch, outDir, (file, message) => verifyErrors.Add($"{file}: {message}"));

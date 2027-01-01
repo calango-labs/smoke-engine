@@ -4,7 +4,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 
-namespace Smoke.AssetTool;
+namespace Smoke.ShaderVariants;
 
 public static class ShaderVariantCompiler
 {
@@ -57,7 +57,7 @@ public static class ShaderVariantCompiler
         return null;
     }
 
-    public static int Compile(PlannedShaderBatch batch, string outputDirectory, string? compilerOverride = null)
+    public static void Compile(PlannedShaderBatch batch, string outputDirectory, string? compilerOverride = null)
     {
         ArgumentNullException.ThrowIfNull(batch);
         ArgumentException.ThrowIfNullOrWhiteSpace(outputDirectory);
@@ -86,7 +86,7 @@ public static class ShaderVariantCompiler
             if (!compilerCache.TryGetValue(variant.CompilerKind, out var compilerPath))
             {
                 compilerPath = FindCompiler(variant.CompilerKind, compilerOverride)
-                    ?? throw new FileNotFoundException($"Could not locate compiler for {variant.CompilerKind}.");
+                    ?? throw new FileNotFoundException($"Could not find {(variant.CompilerKind == ShaderCompilerKind.Slang ? "slangc" : "glslc")}. Install the Vulkan SDK or pass the compiler path.");
                 compilerCache[variant.CompilerKind] = compilerPath;
             }
 
@@ -121,7 +121,7 @@ public static class ShaderVariantCompiler
             var stderr = stderrTask.Result;
 
             if (process.ExitCode != 0)
-                throw new InvalidOperationException(
+                throw new ShaderCompilationException(
                     $"Shader compilation failed for '{variant.OutputFileName}' (exit {process.ExitCode}): {stderr}{stdout}");
 
             var spirvBytes = File.ReadAllBytes(outputPath);
@@ -136,8 +136,6 @@ public static class ShaderVariantCompiler
             foreach (var entry in entries)
                 await writer.WriteLineAsync(entry.AsMemory(), token);
         }).GetAwaiter().GetResult();
-
-        return 0;
     }
 
     public static void Verify(PlannedShaderBatch batch, string outputDirectory, Action<string, string> error)
