@@ -1,6 +1,6 @@
 # Multiplayer networking
 
-`Smoke.Networking` provides server-authoritative multiplayer for co-op and competitive 3D games with up to 16 players. It has three layers, and a game pays only for the ones it creates.
+`Smoke.Networking` provides server-authoritative multiplayer for co-op and competitive 3D games with up to 16 players. Traffic is always [encrypted](#security), and the server decides [who joins](#authentication). It has three layers, and a game pays only for the ones it creates.
 
 - `NetworkServer` and `NetworkClient` carry unreliable and reliable ordered messages over UDP, or over a [custom transport](#custom-transports).
 - `ReplicationServer` and `ReplicationClient` show the server's entities on every client, interpolated.
@@ -177,6 +177,127 @@ Client, once per frame:
 - A correction replays the unprocessed inputs and fades out visually. One farther than `SnapDistance` is shown at once.
 - The state travels outside replication, so `ReplicationOptions.BytesPerTick` never delays it. It must fit one datagram.
 
+## Security
+
+Every connection is encrypted. There is no plaintext mode. What the two sides know about each other decides what an attacker can do:
+
+| The client has | A passive eavesdropper | An active man in the middle |
+| --- | --- | --- |
+| Nothing | Learns nothing of the content | **Can pose as the server to the client, and as a client to the server, and read and change everything** |
+| The server's public key | Learns nothing | Cannot pose as the server. The connection fails |
+| A connect token and its secret | Learns nothing | Cannot pose as either side. The connection fails |
+
+### Authentication
+
+Without an authenticator a server accepts everyone who knows the protocol. With one, a client sends credential bytes, encrypted, and the server accepts or refuses them and learns a `NetworkPlayer`.
+
+The provided implementation is a connect token in the style of netcode.io. The backend signs the player in by its own means, then issues a token with a key that it shares with the game server. The player receives the token and a secret over HTTPS.
+
+```csharp
+public static class Backend
+{
+    // The 32 byte key is random, secret and different for each game server.
+    public static (byte[] Token, byte[] Secret) Join(byte[] sharedKey, ulong playerId)
+    {
+        var credentials = ConnectToken.Issue(sharedKey, protocolId: 0x47414D45, playerId,
+            DateTimeOffset.UtcNow.AddSeconds(60), userData: "red team"u8);
+        return (credentials.Data.ToArray(), credentials.Secret.ToArray()); // Send only over HTTPS.
+    }
+}
+
+public static class SecureSession
+{
+    public static void Serve(NetworkOptions options, byte[] sharedKey, byte[] serverKeyPkcs8)
+    {
+        using var tokens = new ConnectTokenAuthenticator(sharedKey, options.ProtocolId);
+        using var key = NetworkServerKey.ImportPkcs8(serverKeyPkcs8);
+        using var server = new NetworkServer(options, new IPEndPoint(IPAddress.Any, 27015), tokens, key);
+        server.Update(TimeSpan.Zero);
+        while (server.TryReceive(out var e))
+            if (e.Type == NetworkEventType.Connected && server.TryGetPlayer(e.ConnectionId, out var player))
+                Console.WriteLine($"{player.Id} joined.");
+    }
+
+    // The public key ships with the game, or comes from the backend with the token.
+    public static void Join(NetworkClient client, IPEndPoint server, byte[] token, byte[] secret, byte[] publicKey) =>
+        client.Connect(server, new ConnectCredentials { Data = token, Secret = secret, ServerPublicKey = publicKey });
+}
+```
+
+Create a server key once with `NetworkServerKey.Create`, keep `ExportPkcs8` as a secret of the server and give `PublicKey` to clients.
+
+A token works once, until it expires, on the server that holds its key. Ask the backend for a new one to reconnect. The client's secret never crosses the game connection. A scheme of your own must also use a random one: a man in the middle whom a pinned key does not stop can test guesses at a weak secret against the client's proof. It is mixed into the connection's keys, so a stolen or intercepted token is useless without it. The authenticator records a token only after the client proves that it holds the secret, so failed attempts do not use it up. `ConnectTokenAuthenticator` remembers used tokens until they expire. While its memory, set by `capacity`, is full, it refuses new tokens rather than forget one.
+
+Implement `INetworkAuthenticator` for other schemes. Check the credential in `TryAuthenticate`, write the client's secret if there is one, and record single use in `Admit`. Both run on the server's thread and must not block, so verify signatures locally instead of calling a service. A credential that is valid by itself, such as a password or a platform session ticket, is readable by a man in the middle unless the client pins the server key.
+
+A connect fails with `AuthenticationFailed` when the server refuses the credential or the secrets differ, and with `HandshakeFailed` when the peer cannot prove it derived the same keys: an altered handshake, or a server without the expected key. Some alterations only look like loss and end in `TimedOut`.
+
+### Protocol
+
+Suite 1 of handshake version 1 is ECDH over NIST P-256, HKDF with SHA-256, and AES-256-GCM with 16 byte tags. Integers are little endian. The first byte of a datagram is its type. The construction follows Noise NKpsk with key confirmation, a stateless cookie as in DTLS, and connect tokens as in netcode.io. It is not wire compatible with any of them.
+
+| Message | Direction | Content after the type | Size |
+| --- | --- | --- | --- |
+| 1 Hello | client | protocol id u32, handshake version u8, suite u8, flags u8, game version u16, salt u64, replication signature u32, prediction signature u32, cookie (16, zero), client key (64, zero) | 106 |
+| 2 Challenge | server | salt, cookie (16) | 25 |
+| 3 Response | client | as Hello, with the cookie and the client's ephemeral key | 106 |
+| 4 ServerHello | server | salt, server's ephemeral key (64), tag (16) | 89 |
+| 5 Auth | client | salt, credential length u16, sealed credential, proof tag (16) | 43 + credential |
+| 8 Accept | server | a connected datagram with no payload | 25 |
+| 6 Denied | server | salt, reason u8 | 10 |
+| 7 Refused | server | salt, reason u8, tag (16) | 26 |
+
+- A key on the wire is the X then the Y coordinate, 32 bytes each. A point off the curve is dropped.
+- Flag bit 0 says that the client pins the server's long-term key.
+- The cookie is the first 16 bytes of HMAC-SHA256, under a random key of the server, over the address, the salt and a time bucket as long as the timeout. The current and previous buckets are accepted. Until a client returns it, the server keeps nothing and does no public key work.
+- Replies to a Hello are at most 25 bytes, and to a Response 89, both smaller than what they answer.
+
+Key schedule, where `||` concatenates, `DH(a, B)` is SHA-256 of the X coordinate of the shared point, `e` and `E` are the client's and server's ephemeral keys and `S` the server's long-term key:
+
+```text
+h0  = SHA256("Smoke.Net handshake 1" || S)                        S only when flag bit 0 is set
+h1  = SHA256(h0 || Response)                                      the whole datagram
+h2  = SHA256(h1 || ServerHello without its tag)
+ikm = DH(e, E) || DH(e, S)                                        the second part only when flag bit 0 is set
+hs  = HKDF-Extract(salt = h2, ikm)
+ks  = HKDF-Expand(hs, "server handshake", 32)
+kc  = HKDF-Expand(hs, "client handshake", 32)
+
+ServerHello tag = AES-GCM(ks, nonce 0, plaintext empty, aad = h2)
+h3  = SHA256(h2 || ServerHello tag)
+sealed credential = AES-GCM(kc, nonce 0, credential, aad = h3 || Auth[0..11])
+Refused tag = AES-GCM(ks, nonce 1, plaintext empty, aad = h3 || reason)
+
+h4     = SHA256(h3 || Auth without its proof tag)
+master = HKDF-Extract(salt = h4, hs || secret)                    secret is 32 zero bytes when there is none
+c2s    = HKDF-Expand(master, "client to server", 32)
+s2c    = HKDF-Expand(master, "server to client", 32)
+proof tag = AES-GCM(c2s, nonce 0, plaintext empty, aad = h4)
+```
+
+The Hello and Challenge are not in the transcript. The Response repeats every field of the Hello and carries the cookie, so altering either side's view of them changes the keys or gets no answer. The handshake version, suite, game version, protocol id, settings signatures, salt, flags and both ephemeral keys are therefore bound to the keys, and a downgrade fails.
+
+A connected datagram is `type u8, counter u64, ciphertext, tag (16)`. The nonce is four zero bytes and the counter. The type and counter are the associated data. Each direction has its own key and counter, which grows with every datagram sealed, including retransmissions and repeated disconnects; the client's proof takes its counter 0. A receiver accepts a counter once, and no counter 1024 or more behind the newest. A datagram that fails either check is dropped without effect. A repeated ServerHello, Auth or Refused is sent byte for byte as before, and a repeated Accept is sealed again with a new counter, so no nonce seals two plaintexts.
+
+The token is `format u8 (1), id (16, random), expiry i64 (Unix ms), ciphertext, tag (16)`. The ciphertext holds the player id u64, the secret (32) and the user data. Its key is `HKDF-SHA256(ikm = shared key, salt = id, info = "Smoke.Net connect token 1")`, its nonce zero, and its associated data the first 25 bytes followed by the protocol id u32.
+
+The server keeps one handshake for each address and at most `max(32, 2 * MaxClients)`, replacing the oldest, and forgets each after the timeout. In one `Update` it does at most four key exchanges, and one for each address. After four Auth messages of a handshake fail to decrypt, it ignores that handshake's Auth. A client that has a Challenge and gets no further for half the timeout starts over with a new salt and ephemeral key.
+
+New primitives, including a post-quantum or hybrid key exchange, get a new suite byte. A post-quantum key is larger than these messages, so that suite also changes their layout and needs a new handshake version.
+
+### Not protected
+
+- **Man in the middle without a pinned key or a token secret**, as above.
+- **Denial of service.** An attacker on the path can drop or alter datagrams. One with a few real addresses can use up the key exchanges of each update or the handshake slots and delay joins. Denied messages are not authenticated: an attacker who sees a client's Hello can make the connect fail. A flood of datagrams still costs receive time. Rate limit at the network edge.
+- **Floods from a connected client or its address.** Each connection has a share of the events waiting for `TryReceive` (an equal part, at least 64 events and 256 KiB of buffers) and, on a server, of each update's datagrams (an equal part of 2048, at least 64). Beyond them unreliable messages are dropped and reliable ones wait. The socket's receive buffer and the 8192 datagrams a server reads in one update remain shared, so a fast enough sender still delays or loses the others' datagrams. Whoever can spoof a client's address can use up its share, and after 64 datagrams of a connection fail to decrypt in one update the rest of that update's are dropped unread. The connection is not closed, but times out if this never stops.
+- **Traffic analysis.** Addresses, sizes, timing, message types and counters are visible. The Hello shows the game and its versions.
+- **Endpoints.** A modified client holds its own keys and can send anything, so validate input. Encryption is no anti-cheat.
+- **Stolen secrets.** Whoever has the shared key can issue tokens. Whoever has a token and its secret can join once, as that player, before it expires. Whoever has the server key can pose as the server to clients that pin it, but cannot decrypt recorded connections, because each uses ephemeral keys.
+- **Replay of a token after a restart.** Used tokens are held in memory. A restarted server, or a second one with the same shared key, accepts an unexpired token again. Keep lifetimes short and keys separate.
+- **Future quantum computers** could decrypt recorded traffic. The token secret, sent over HTTPS, would add protection only as long as that channel holds.
+- **No rekeying** within a connection, and no certificate chains, key rotation or revocation for the server key.
+- Keys are cleared when their connection ends as far as .NET allows. Copies that the runtime or the operating system made are not.
+
 ## Custom transports
 
 UDP is the default. To use a relay, an in-process link or another datagram protocol, implement `IDatagramTransport` and pass it to `NetworkServer` or `NetworkClient`. Transport, replication and prediction work unchanged. The contract is in the interface's documentation:
@@ -221,11 +342,11 @@ public static class Lossy
 
 ## Settings
 
-`NetworkOptions.ProtocolId` and `ProtocolVersion` must match. Change the version when message formats or simulation rules change. A server also denies a client whose replication or prediction settings differ, with `ConfigurationMismatch`. This covers tick intervals, entity limits, data size, position precision, jitter buffer and the sizes of the input and state types. It does not detect a change of fields that keeps those sizes. Set the same `TickInterval` on replication and prediction unless you schedule them separately.
+`NetworkOptions.ProtocolId` and `ProtocolVersion` must match. A server ignores another protocol and denies another version. Change the version when message formats or simulation rules change. A server also denies a client whose replication or prediction settings differ, with `ConfigurationMismatch`. This covers tick intervals, entity limits, data size, position precision, jitter buffer and the sizes of the input and state types. It does not detect a change of fields that keeps those sizes. Set the same `TickInterval` on replication and prediction unless you schedule them separately.
 
 ## Limits
 
-- No encryption, and no authentication of players or servers. Anyone who can read the network can read and forge traffic. Do not send secrets.
+- No account system. [Authentication](#authentication) checks what a backend issued. See also [what is not protected](#not-protected).
 - No interest management. Every client receives every entity.
 - No lag compensation. The server does not rewind other entities to what a shooter saw.
 - No prediction of shared physics objects. Only the local player is predicted, and the others trail by `ReplicationOptions.InterpolationDelay`.

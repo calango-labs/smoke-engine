@@ -10,13 +10,14 @@ internal sealed class TestSession : IDisposable
 {
     public static readonly TimeSpan Step = TimeSpan.FromMilliseconds(10);
 
-    public TestSession(NetworkOptions? options = null, int seed = 1)
+    public TestSession(NetworkOptions? options = null, int seed = 1, INetworkAuthenticator? authenticator = null,
+        NetworkServerKey? key = null)
     {
         Options = options ?? new NetworkOptions { ProtocolId = 0x534D4F4B };
         Network = new SimulatedNetwork(seed);
         var transport = Network.Open();
         ServerAddress = transport.Address;
-        Server = new NetworkServer(Options, transport);
+        Server = new NetworkServer(Options, transport, authenticator, key);
     }
 
     public NetworkOptions Options { get; }
@@ -27,13 +28,14 @@ internal sealed class TestSession : IDisposable
     public List<Received> ServerEvents { get; } = [];
     public List<List<Received>> ClientEvents { get; } = [];
 
-    public NetworkClient AddClient(NetworkOptions? options = null, Action<NetworkClient>? beforeConnect = null)
+    public NetworkClient AddClient(NetworkOptions? options = null, Action<NetworkClient>? beforeConnect = null,
+        ConnectCredentials? credentials = null)
     {
         var client = new NetworkClient(options ?? Options, Network.Open());
         Clients.Add(client);
         ClientEvents.Add([]);
         beforeConnect?.Invoke(client);
-        client.Connect(ServerAddress);
+        client.Connect(ServerAddress, credentials);
         return client;
     }
 

@@ -108,7 +108,7 @@ public sealed class ConnectionTests
         // A spoofed request, then a guessed response.
         session.Network.Inject(victim, session.ServerAddress, request);
         var guess = (byte[])request.Clone();
-        guess[0] = 3;
+        guess[0] = 3; // A response with a cookie of zeros.
         session.Network.Inject(victim, session.ServerAddress, guess);
         session.Run(5);
 
@@ -123,13 +123,20 @@ public sealed class ConnectionTests
     {
         using var session = new TestSession();
         var client = session.Connect();
-        var response = session.Network.Sent.First(packet => packet.Data[0] == 3);
+        var handshake = session.Network.Sent.Where(packet => packet.To.Equals(session.ServerAddress)).ToArray();
         client.Disconnect();
         session.Run(2);
 
-        session.Network.Inject(response.From, response.To, response.Data);
+        foreach (var packet in handshake)
+            session.Network.Inject(packet.From, packet.To, packet.Data);
         session.Run(2);
+        Assert.Equal(0, session.Server.ConnectionCount);
 
+        // Nor after the server forgot the handshake.
+        session.Run(600);
+        foreach (var packet in handshake)
+            session.Network.Inject(packet.From, packet.To, packet.Data);
+        session.Run(2);
         Assert.Equal(0, session.Server.ConnectionCount);
     }
 
@@ -152,7 +159,7 @@ public sealed class ConnectionTests
             var data = new byte[random.Next(0, 1400)];
             random.NextBytes(data);
             if (data.Length > 0 && i % 2 == 0)
-                data[0] = (byte)random.Next(0, 13);
+                data[0] = (byte)random.Next(0, 20);
             session.Network.Inject(stranger, session.ServerAddress, data);
             session.Network.Inject(clientAddress, session.ServerAddress, data);
             session.Network.Inject(session.ServerAddress, clientAddress, data);
@@ -163,7 +170,7 @@ public sealed class ConnectionTests
         Assert.Equal(1, session.Server.ConnectionCount);
         Assert.Equal(NetworkClientState.Connected, client.State);
 
-        // Damaged copies of real datagrams may end the connection, but must not throw.
+        // Damaged copies of real datagrams change nothing.
         for (var i = 0; i < 20_000; i++)
         {
             var (from, to, original) = captured[random.Next(captured.Length)];
@@ -175,22 +182,20 @@ public sealed class ConnectionTests
                 session.Run();
         }
         session.Run(100);
+        Assert.Equal(1, session.Server.ConnectionCount);
+        Assert.Equal(NetworkClientState.Connected, client.State);
     }
 
     [Fact]
     public void AnOversizedReliableStreamEndsTheConnection()
     {
         using var session = new TestSession();
-        session.Connect();
-        var sample = session.Network.Sent.First(packet => packet.Data[0] == 3);
-        var token = session.Network.Sent.First(packet => packet.Data[0] == 4).Data.AsSpan(1, 8).ToArray();
-        var data = new byte[1200];
-        data[0] = 7;
-        token.CopyTo(data, 1);
+        var client = session.Connect();
+        var fragment = new byte[Wire.MaxPayload];
         for (ushort sequence = 0; sequence < 60; sequence++)
         {
-            BitConverter.TryWriteBytes(data.AsSpan(9), sequence);
-            session.Network.Inject(sample.From, sample.To, data);
+            BitConverter.TryWriteBytes(fragment, sequence);
+            client.Connection!.SendDatagram(Wire.Reliable, fragment);
         }
         session.Run(3);
 

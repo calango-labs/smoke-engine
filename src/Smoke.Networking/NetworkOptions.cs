@@ -2,8 +2,8 @@ namespace Smoke.Networking;
 
 /// <summary>Settings shared by a <see cref="NetworkServer"/> and its <see cref="NetworkClient"/>s.</summary>
 /// <remarks>
-/// The transport does not encrypt traffic or authenticate players. Anyone who can read the network can read and forge
-/// messages, and anyone who knows the protocol identifier can connect. Do not send secrets through it.
+/// Traffic is always encrypted. Players are authenticated by an <see cref="INetworkAuthenticator"/>, and a server by
+/// <see cref="ConnectCredentials"/>. Without either, anyone who knows the protocol can connect.
 /// </remarks>
 public sealed class NetworkOptions
 {
@@ -11,7 +11,7 @@ public sealed class NetworkOptions
     public const int MaxDatagramSize = Wire.MaxDatagramSize;
 
     /// <summary>The largest unreliable message, which always travels in one datagram.</summary>
-    public const int MaxUnreliableMessageSize = Wire.MaxDatagramSize - Wire.UnreliableHeaderSize;
+    public const int MaxUnreliableMessageSize = Wire.MaxPayload;
 
     /// <summary>The largest reliable message. The transport splits it into datagrams.</summary>
     public const int MaxReliableMessageSize = 64 * 1024;

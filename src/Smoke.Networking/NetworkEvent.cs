@@ -34,13 +34,21 @@ public enum NetworkDisconnectReason : byte
     ProtocolError,
     /// <summary>The replication or prediction settings of the two sides differ.</summary>
     ConfigurationMismatch,
+    /// <summary>The server refused the client's credential, or the two sides hold different secrets.</summary>
+    AuthenticationFailed,
+    /// <summary>
+    /// The peer could not prove that it derived the same keys: the handshake was altered, or the server is not the one
+    /// the client expects.
+    /// </summary>
+    HandshakeFailed,
 }
 
 /// <summary>Something that happened on a server or client, read with TryReceive.</summary>
 public readonly struct NetworkEvent
 {
     internal NetworkEvent(NetworkEventType type, int connectionId, NetworkDelivery delivery,
-        NetworkDisconnectReason reason, byte[]? buffer, int length)
+        NetworkDisconnectReason reason, byte[]? buffer, int length,
+        EventQuota? quota = null)
     {
         Type = type;
         ConnectionId = connectionId;
@@ -48,6 +56,7 @@ public readonly struct NetworkEvent
         Reason = reason;
         Buffer = buffer;
         Length = length;
+        Quota = quota;
     }
 
     public NetworkEventType Type { get; }
@@ -68,4 +77,5 @@ public readonly struct NetworkEvent
 
     internal byte[]? Buffer { get; }
     internal int Length { get; }
+    internal EventQuota? Quota { get; } // The connection a message is charged to.
 }

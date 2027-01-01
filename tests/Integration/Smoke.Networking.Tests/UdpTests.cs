@@ -116,6 +116,18 @@ public sealed class UdpTests
             }
         }
 
+        // Buffers are pooled on demand, so queue a larger burst than any measured frame can: datagrams may arrive together.
+        for (var i = 0; i < 32; i++)
+        {
+            client.Send(small, NetworkDelivery.Unreliable);
+            server.Send(0, small, NetworkDelivery.Unreliable);
+            client.Send(small, NetworkDelivery.ReliableOrdered);
+            server.Send(0, small, NetworkDelivery.ReliableOrdered);
+        }
+        Thread.Sleep(50);
+        server.Update(Step);
+        client.Update(Step);
+
         Frames(500);
         messages = 0;
         var before = GC.GetAllocatedBytesForCurrentThread();

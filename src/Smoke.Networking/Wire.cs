@@ -7,45 +7,71 @@ internal static class Wire
 {
     public const int MaxDatagramSize = 1200;
 
-    // Handshake. Requests are padded so that a reply to an unverified address is never larger than the request.
-    public const byte ConnectRequest = 1;   // protocol u32, version u16, salt u64, padding
-    public const byte Challenge = 2;        // salt u64, cookie u64
-    public const byte ChallengeResponse = 3;// protocol u32, version u16, salt u64, cookie u64, padding
-    public const byte Accept = 4;           // token u64, salt u64
-    public const byte Denied = 5;           // salt u64, reason u8
+    public const byte HandshakeVersion = 1;
+    public const byte Suite = 1; // P-256, HKDF-SHA256, AES-256-GCM.
 
-    // Connected. The token follows the type.
-    public const byte Unreliable = 6;       // token u64, sequence u32, payload
-    public const byte Reliable = 7;         // token u64, sequence u16, flags u8, payload
-    public const byte Ack = 8;              // token u64, next sequence u16, received bits u64
-    public const byte Ping = 9;             // token u64, time u32
-    public const byte Pong = 10;            // token u64, time u32
-    public const byte Disconnect = 11;      // token u64, reason u8
-    public const byte Snapshot = 12;        // token u64, replication state
-    public const byte SnapshotAck = 13;     // token u64, replication acknowledgement
-    public const byte Input = 14;           // token u64, prediction inputs
-    public const byte PredictionState = 15; // token u64, prediction state
+    // Handshake, in the clear. A reply is never larger than the datagram it answers.
+    // Hello and Response share a layout, described by the offsets below. A Hello leaves the cookie and key zero.
+    public const byte Hello = 1;
+    public const byte Challenge = 2;   // salt u64, cookie 16
+    public const byte Response = 3;
+    public const byte ServerHello = 4; // salt u64, server key 64, tag 16
+    public const byte Auth = 5;        // salt u64, length u16, sealed credential, proof tag 16
+    public const byte Denied = 6;      // salt u64, reason u8
+    public const byte Refused = 7;     // salt u64, reason u8, tag 16
+
+    // Connected. A counter follows the type, then the encrypted payload and its tag.
+    public const byte Accept = 8;           // empty
+    public const byte Unreliable = 9;       // message
+    public const byte Reliable = 10;        // sequence u16, flags u8, fragment
+    public const byte Ack = 11;             // next sequence u16, received bits u64
+    public const byte Ping = 12;            // time u32
+    public const byte Pong = 13;            // time u32
+    public const byte Disconnect = 14;      // reason u8
+    public const byte Snapshot = 15;        // replication state
+    public const byte SnapshotAck = 16;     // replication acknowledgement
+    public const byte Input = 17;           // prediction inputs
+    public const byte PredictionState = 18; // prediction state
 
     // Bits of the byte after a reliable sequence.
     public const byte LastFragment = 1;
     public const byte ReplicationMessage = 2;
 
-    public const int TokenHeaderSize = 9;
+    // The bit of the hello flags set by a client that expects the server's long-term key.
+    public const byte PinnedServer = 1;
 
-    public const int PaddedRequestSize = 64;
-    public const int ChallengeSize = 17;
-    public const int ResponseSize = 23;
-    public const int AcceptSize = 17;
+    public const int HeaderSize = 9;
+    public const int Overhead = HeaderSize + KeySchedule.TagSize;
+    public const int MaxPayload = MaxDatagramSize - Overhead;
+
+    public const int ReliableHeaderSize = 3;
+    public const int AckSize = 10;
+    public const int PingSize = 4;
+    public const int DisconnectSize = 1;
+
+    // Offsets in a hello. The signatures are zero for an unused feature.
+    public const int ProtocolOffset = 1;
+    public const int HandshakeVersionOffset = 5;
+    public const int SuiteOffset = 6;
+    public const int FlagsOffset = 7;
+    public const int GameVersionOffset = 8;
+    public const int SaltOffset = 10;
+    public const int ReplicationSignatureOffset = 18;
+    public const int PredictionSignatureOffset = 22;
+    public const int CookieOffset = 26;
+    public const int ClientKeyOffset = 42;
+    public const int HelloSize = ClientKeyOffset + KeySchedule.PublicKeySize;
+
+    public const int CookieSize = 16;
+    public const int ChallengeSize = 9 + CookieSize;
+    public const int ServerKeyOffset = 9;
+    public const int ServerHelloTagOffset = ServerKeyOffset + KeySchedule.PublicKeySize;
+    public const int ServerHelloSize = ServerHelloTagOffset + KeySchedule.TagSize;
+    public const int AuthHeaderSize = 11;
+    public const int MinAuthSize = AuthHeaderSize + 2 * KeySchedule.TagSize;
+    public const int MaxAuthSize = MinAuthSize + ConnectCredentials.MaxDataSize;
     public const int DeniedSize = 10;
-    public const int UnreliableHeaderSize = 13;
-    public const int ReliableHeaderSize = 12;
-    public const int AckSize = 19;
-    public const int PingSize = 13;
-    public const int DisconnectSize = 10;
-
-    // Offsets in a request of the settings signatures, zero for an unused feature.
-    public const int ReplicationSignatureOffset = 23;
-    public const int PredictionSignatureOffset = 27;
+    public const int RefusedSize = DeniedSize + KeySchedule.TagSize;
 
     /// <summary>A hash of settings both sides must share. Never zero.</summary>
     public static uint Signature(long a, long b, long c, long d)

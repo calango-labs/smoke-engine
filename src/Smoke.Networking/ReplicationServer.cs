@@ -313,11 +313,11 @@ public sealed class ReplicationServer : IReplicationSink
             {
                 if (!Flush(client, connection, length, pending))
                     return used;
-                used += length + Wire.ReliableHeaderSize;
+                used += length + Wire.Overhead + Wire.ReliableHeaderSize;
                 length = 4;
                 pending = 0;
             }
-            if (used + length + size + Wire.ReliableHeaderSize > budget && used + length > 4)
+            if (used + length + size + Wire.Overhead + Wire.ReliableHeaderSize > budget && used + length > 4)
             {
                 client.Cursor = index;
                 break;
@@ -345,7 +345,7 @@ public sealed class ReplicationServer : IReplicationSink
             _candidates[pending++] = (long)index << 32 | (uint)known.Generation;
         }
         if (length > 4 && Flush(client, connection, length, pending))
-            used += length + Wire.ReliableHeaderSize;
+            used += length + Wire.Overhead + Wire.ReliableHeaderSize;
         return used;
     }
 
@@ -429,7 +429,7 @@ public sealed class ReplicationServer : IReplicationSink
                 records = 0;
                 start = client.RecordCount;
             }
-            if (length + size + Wire.TokenHeaderSize > budget)
+            if (length + size + Wire.Overhead > budget)
                 break;
 
             var record = _datagram.AsSpan(length, size);
@@ -465,7 +465,7 @@ public sealed class ReplicationServer : IReplicationSink
         }
         if (records > 0)
             SendSnapshot(client, connection, length, start, records);
-        else if (count == 0 && Tick - client.LastDatagramTick >= ClockTicks && budget >= length + Wire.TokenHeaderSize)
+        else if (count == 0 && Tick - client.LastDatagramTick >= ClockTicks && budget >= length + Wire.Overhead)
             SendSnapshot(client, connection, length, start, 0); // Keeps the client's clock while nothing changes.
     }
 
@@ -484,7 +484,7 @@ public sealed class ReplicationServer : IReplicationSink
         };
         client.LastDatagramTick = Tick;
         connection.SendDatagram(Wire.Snapshot, _datagram.AsSpan(0, length));
-        return length + Wire.TokenHeaderSize;
+        return length + Wire.Overhead;
     }
 
     private static void WritePosition(Span<byte> data, in Entity entity)
