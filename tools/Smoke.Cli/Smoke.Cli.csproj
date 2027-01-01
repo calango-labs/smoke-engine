@@ -9,7 +9,7 @@
     <PackageId>Calango.Smoke.Cli</PackageId>
     <Version>0.1.0</Version>
     <Authors>Calango Labs</Authors>
-    <Description>Command line for the Smoke engine. Validates, cooks and inspects game worlds without a GPU.</Description>
+    <Description>Command line for the Smoke engine. Validates and cooks game worlds and checks test captures without a GPU.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageProjectUrl>https://github.com/calango-labs/smoke-engine</PackageProjectUrl>
     <RepositoryUrl>https://github.com/calango-labs/smoke-engine</RepositoryUrl>
@@ -19,6 +19,7 @@
     <None Include="README.md" Pack="true" PackagePath="" />
     <PackageReference Include="System.CommandLine" />
     <ProjectReference Include="../../src/Smoke.Assets.Authoring/Smoke.Assets.Authoring.csproj" />
+    <ProjectReference Include="../Smoke.Inspection/Smoke.Inspection.csproj" />
     <ProjectReference Include="../Smoke.WorldTool/Smoke.WorldTool.csproj" />
   </ItemGroup>
 </Project>

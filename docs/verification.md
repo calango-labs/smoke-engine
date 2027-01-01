@@ -87,7 +87,13 @@ $env:SMOKE_VISUAL_RUN_DIR = "$PWD/work/candidate-$([guid]::NewGuid())"
 dotnet test $tests -c Release --filter FullyQualifiedName~CheckOrGenerateBeaconFlightReferences
 ```
 
-Review both actual.png files under the run's beacon-flight directory. If approved, copy each to an independent reference root at `beacon-flight/<checkpoint>/vulkan-high-640x360.png` for checkpoints `approach` and `approach-lateral`. Candidate generation never updates the approved images. Use a new run directory for each comparison.
+Review both actual.png files under the run's beacon-flight directory. If approved, save them in an independent reference root. Candidate generation never updates the approved images.
+
+```powershell
+dotnet run --project tools/Smoke.Cli -c Release -- capture approve $env:SMOKE_VISUAL_RUN_DIR --references "$PWD/work/approved"
+```
+
+Pass a scenario or checkpoint folder to approve only part of a run. The command changes nothing when an approved image differs, unless you add `--overwrite`. Use a new run directory for each comparison.
 
 ```powershell
 $env:SMOKE_VISUAL_MODE = 'compare'
@@ -96,6 +102,8 @@ $env:SMOKE_VISUAL_RUN_DIR = "$PWD/work/compare-$([guid]::NewGuid())"
 dotnet test $tests -c Release --filter FullyQualifiedName~CheckOrGenerateBeaconFlightReferences
 Remove-Item Env:SMOKE_VISUAL_MODE, Env:SMOKE_VISUAL_REFERENCES, Env:SMOKE_VISUAL_RUN_DIR, Env:SMOKE_VISUAL_REQUIRE_VULKAN
 ```
+
+To repeat the comparison without a GPU, for example on images downloaded from CI, run `smoke capture compare <run> --references <approved> --diff <directory>`. It uses the tolerances recorded by each test and leaves the run unchanged. `smoke capture validate <run>` checks that the reports are well formed and agree on each checkpoint. Add `--require-passed` to also fail on reports that recorded a failure.
 
 Read visual.json for capture metadata, issue codes and metrics. Inspect actual.png and diff.png on mismatch. The flight test counts pixels where any RGBA channel differs by more than one level and fails above 0.1% divergent pixels. A missing reference fails separately. Hardware unavailability skips optional tests and fails a required run. The reference workflow skips when no mode is set.
 
