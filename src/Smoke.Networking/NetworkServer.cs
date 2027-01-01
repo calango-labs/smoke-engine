@@ -45,6 +45,25 @@ public sealed class NetworkServer : IDisposable
 
     public IPEndPoint LocalEndPoint => _socket.LocalEndPoint;
 
+    private IReplicationSink? _replication;
+
+    internal int Slots => _connections.Length;
+
+    internal long Now => _now;
+
+    internal Connection? ConnectionAt(int slot) => _disposed ? null : _connections[slot];
+
+    internal void Attach(IReplicationSink replication)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_replication is not null)
+            throw new InvalidOperationException("The server already has a replication server.");
+        _replication = replication;
+        foreach (var connection in _connections)
+            if (connection is not null)
+                connection.Replication = replication;
+    }
+
     public int ConnectionCount { get; private set; }
 
     /// <summary>Receives pending datagrams, drops silent clients and sends what is due.</summary>
@@ -200,7 +219,10 @@ public sealed class NetworkServer : IDisposable
             Deny(salt, NetworkDisconnectReason.ServerFull);
             return;
         }
-        var connection = new Connection(_socket, _events, _from, _nextId++, cookie, _options.InitialSequence, _now);
+        var connection = new Connection(_socket, _events, _from, _nextId++, cookie, _options.InitialSequence, _now)
+        {
+            Replication = _replication,
+        };
         _connections[free] = connection;
         ConnectionCount++;
         _events.Connected(connection.Id);

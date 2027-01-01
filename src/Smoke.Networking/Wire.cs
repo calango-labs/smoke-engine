@@ -16,11 +16,19 @@ internal static class Wire
 
     // Connected. The token follows the type.
     public const byte Unreliable = 6;       // token u64, sequence u32, payload
-    public const byte Reliable = 7;         // token u64, sequence u16, last u8, payload
+    public const byte Reliable = 7;         // token u64, sequence u16, flags u8, payload
     public const byte Ack = 8;              // token u64, next sequence u16, received bits u64
     public const byte Ping = 9;             // token u64, time u32
     public const byte Pong = 10;            // token u64, time u32
     public const byte Disconnect = 11;      // token u64, reason u8
+    public const byte Snapshot = 12;        // token u64, replication state
+    public const byte SnapshotAck = 13;     // token u64, replication acknowledgement
+
+    // Bits of the byte after a reliable sequence.
+    public const byte LastFragment = 1;
+    public const byte ReplicationMessage = 2;
+
+    public const int TokenHeaderSize = 9;
 
     public const int PaddedRequestSize = 64;
     public const int ChallengeSize = 17;
