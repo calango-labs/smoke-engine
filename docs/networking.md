@@ -2,7 +2,7 @@
 
 `Smoke.Networking` provides server-authoritative multiplayer for co-op and competitive 3D games with up to 16 players. It has three layers, and a game pays only for the ones it creates.
 
-- `NetworkServer` and `NetworkClient` carry unreliable and reliable ordered messages over UDP.
+- `NetworkServer` and `NetworkClient` carry unreliable and reliable ordered messages over UDP, or over a [custom transport](#custom-transports).
 - `ReplicationServer` and `ReplicationClient` show the server's entities on every client, interpolated.
 - `PredictionServer` and `PredictionClient` make the local player respond at once and reconcile it with the server.
 
@@ -177,6 +177,48 @@ Client, once per frame:
 - A correction replays the unprocessed inputs and fades out visually. One farther than `SnapDistance` is shown at once.
 - The state travels outside replication, so `ReplicationOptions.BytesPerTick` never delays it. It must fit one datagram.
 
+## Custom transports
+
+UDP is the default. To use a relay, an in-process link or another datagram protocol, implement `IDatagramTransport` and pass it to `NetworkServer` or `NetworkClient`. Transport, replication and prediction work unchanged. The contract is in the interface's documentation:
+
+- Datagrams may be lost, duplicated or reordered. No method blocks or throws on network failures.
+- The transport carries at least `NetworkOptions.MaxDatagramSize` (1200) bytes. One that declares less is rejected, so split datagrams inside the transport if the link needs it.
+- The server or client owns the transport, disposes it and calls it only on its own thread.
+- A `NetworkAddress` is up to 32 bytes that only the transport interprets. Each peer keeps the same one.
+
+A relay that knows players by a 64-bit identifier uses `NetworkAddress.FromId(id)`. The client calls `Connect` with the host's address, and the server reads a player's with `TryGetAddress` and `NetworkAddress.TryGetId`. `LocalEndPoint` is null on such a server.
+
+A transport can also wrap another, for example to try a game on a poor link:
+
+```csharp
+public sealed class LossyTransport(IDatagramTransport inner, double loss) : IDatagramTransport
+{
+    public int MaxDatagramSize => inner.MaxDatagramSize;
+
+    public bool TryReceive(Span<byte> buffer, out NetworkAddress from, out int length) =>
+        inner.TryReceive(buffer, out from, out length);
+
+    public void Send(ReadOnlySpan<byte> datagram, in NetworkAddress to)
+    {
+        if (Random.Shared.NextDouble() >= loss)
+            inner.Send(datagram, to);
+    }
+
+    public void Dispose() => inner.Dispose();
+}
+
+public static class Lossy
+{
+    public static NetworkClient Connect(NetworkOptions options, IPEndPoint server)
+    {
+        var udp = new UdpDatagramTransport(new IPEndPoint(IPAddress.Any, 0));
+        var client = new NetworkClient(options, new LossyTransport(udp, 0.05));
+        client.Connect(UdpDatagramTransport.GetAddress(server));
+        return client;
+    }
+}
+```
+
 ## Settings
 
 `NetworkOptions.ProtocolId` and `ProtocolVersion` must match. Change the version when message formats or simulation rules change. A server also denies a client whose replication or prediction settings differ, with `ConfigurationMismatch`. This covers tick intervals, entity limits, data size, position precision, jitter buffer and the sizes of the input and state types. It does not detect a change of fields that keeps those sizes. Set the same `TickInterval` on replication and prediction unless you schedule them separately.
@@ -187,4 +229,4 @@ Client, once per frame:
 - No interest management. Every client receives every entity.
 - No lag compensation. The server does not rewind other entities to what a shooter saw.
 - No prediction of shared physics objects. Only the local player is predicted, and the others trail by `ReplicationOptions.InterpolationDelay`.
-- No matchmaking, NAT traversal or relay.
+- No matchmaking, NAT traversal or relay. A relay can be used through a custom transport.

@@ -10,15 +10,15 @@ public sealed class ReplicationLoadTests
 {
     private const int TickRate = 30;
 
-    private sealed class CountingSocket(IDatagramSocket inner) : IDatagramSocket
+    private sealed class CountingTransport(IDatagramTransport inner) : IDatagramTransport
     {
         public long Bytes;
-        public IPEndPoint LocalEndPoint => inner.LocalEndPoint;
+        public int MaxDatagramSize => inner.MaxDatagramSize;
 
-        public bool TryReceive(Span<byte> buffer, System.Net.SocketAddress from, out int length) =>
-            inner.TryReceive(buffer, from, out length);
+        public bool TryReceive(Span<byte> buffer, out NetworkAddress from, out int length) =>
+            inner.TryReceive(buffer, out from, out length);
 
-        public void Send(ReadOnlySpan<byte> datagram, System.Net.SocketAddress to)
+        public void Send(ReadOnlySpan<byte> datagram, in NetworkAddress to)
         {
             Bytes += datagram.Length;
             inner.Send(datagram, to);
@@ -38,7 +38,8 @@ public sealed class ReplicationLoadTests
         public Load(int clients, int entities, int bytesPerTick)
         {
             var options = new ReplicationOptions { BytesPerTick = bytesPerTick };
-            Socket = new CountingSocket(new UdpDatagramSocket(new IPEndPoint(IPAddress.Loopback, 0)));
+            var udp = new UdpDatagramTransport(new IPEndPoint(IPAddress.Loopback, 0));
+            Socket = new CountingTransport(udp);
             Server = new NetworkServer(_options, Socket);
             Replication = new ReplicationServer(Server, options);
             for (var i = 0; i < clients; i++)
@@ -46,14 +47,14 @@ public sealed class ReplicationLoadTests
                 var client = new NetworkClient(_options);
                 Clients.Add(new ReplicationClient(client, options));
                 _clients.Add(client);
-                client.Connect(Server.LocalEndPoint);
+                client.Connect(udp.LocalEndPoint);
             }
             _ids = new NetworkEntityId[entities];
             for (var i = 0; i < entities; i++)
                 _ids[i] = Replication.Spawn(0, new(i, 0, 0), Quaternion.Identity);
         }
 
-        public CountingSocket Socket { get; }
+        public CountingTransport Socket { get; }
         public NetworkServer Server { get; }
         public ReplicationServer Replication { get; }
         public List<ReplicationClient> Clients { get; } = [];

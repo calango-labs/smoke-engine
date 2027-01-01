@@ -303,7 +303,7 @@ public sealed class PredictionTests
         for (var i = 0; i < 2; i++)
         {
             predictions[i] = new PredictionClient<Move, Body>(clients[i], Walking.Instance);
-            clients[i].Connect(server.LocalEndPoint);
+            clients[i].Connect(server.LocalEndPoint!);
         }
 
         void Run(int ticks)

@@ -1,4 +1,3 @@
-using System.Net;
 using Xunit;
 
 namespace Smoke.Networking.Tests;
@@ -15,23 +14,26 @@ internal sealed class TestSession : IDisposable
     {
         Options = options ?? new NetworkOptions { ProtocolId = 0x534D4F4B };
         Network = new SimulatedNetwork(seed);
-        Server = new NetworkServer(Options, Network.Open());
+        var transport = Network.Open();
+        ServerAddress = transport.Address;
+        Server = new NetworkServer(Options, transport);
     }
 
     public NetworkOptions Options { get; }
     public SimulatedNetwork Network { get; }
     public NetworkServer Server { get; }
+    public NetworkAddress ServerAddress { get; }
     public List<NetworkClient> Clients { get; } = [];
     public List<Received> ServerEvents { get; } = [];
     public List<List<Received>> ClientEvents { get; } = [];
 
     public NetworkClient AddClient(NetworkOptions? options = null, Action<NetworkClient>? beforeConnect = null)
     {
-        var client = new NetworkClient(options ?? Options, _ => Network.Open());
+        var client = new NetworkClient(options ?? Options, Network.Open());
         Clients.Add(client);
         ClientEvents.Add([]);
         beforeConnect?.Invoke(client);
-        client.Connect(Server.LocalEndPoint);
+        client.Connect(ServerAddress);
         return client;
     }
 

@@ -1,4 +1,3 @@
-using System.Net;
 using Xunit;
 
 namespace Smoke.Networking.Tests;
@@ -79,7 +78,7 @@ public sealed class ConnectionTests
         Assert.Equal(16, session.Server.ConnectionCount);
 
         session.Clients[3].Disconnect();
-        extra.Connect(session.Server.LocalEndPoint);
+        extra.Connect(session.ServerAddress);
         session.RunUntil(() => extra.State == NetworkClientState.Connected);
         Assert.Equal(16, session.ServerEvents[^1].ConnectionId); // Identifiers are not reused.
     }
@@ -101,16 +100,16 @@ public sealed class ConnectionTests
     public void AnUnprovenAddressGetsNoStateAndNoLargerReply()
     {
         using var session = new TestSession();
-        var victim = new IPEndPoint(IPAddress.Parse("10.0.0.1"), 5);
+        var victim = NetworkAddress.FromId(1001);
         var client = session.AddClient();
         var request = session.Network.Sent[0].Data;
         client.Disconnect();
 
         // A spoofed request, then a guessed response.
-        session.Network.Inject(victim, session.Server.LocalEndPoint, request);
+        session.Network.Inject(victim, session.ServerAddress, request);
         var guess = (byte[])request.Clone();
         guess[0] = 3;
-        session.Network.Inject(victim, session.Server.LocalEndPoint, guess);
+        session.Network.Inject(victim, session.ServerAddress, guess);
         session.Run(5);
 
         Assert.Equal(0, session.Server.ConnectionCount);
@@ -143,8 +142,8 @@ public sealed class ConnectionTests
         client.Send([1, 2, 3], NetworkDelivery.Unreliable);
         session.Run(100);
         var captured = session.Network.Sent.ToArray();
-        var clientEndPoint = captured[0].From;
-        var stranger = new IPEndPoint(IPAddress.Parse("10.0.0.2"), 9);
+        var clientAddress = captured[0].From;
+        var stranger = NetworkAddress.FromId(1002);
         var random = new Random(3);
 
         // Random bytes, and every type at every length with a wrong token.
@@ -154,9 +153,9 @@ public sealed class ConnectionTests
             random.NextBytes(data);
             if (data.Length > 0 && i % 2 == 0)
                 data[0] = (byte)random.Next(0, 13);
-            session.Network.Inject(stranger, session.Server.LocalEndPoint, data);
-            session.Network.Inject(clientEndPoint, session.Server.LocalEndPoint, data);
-            session.Network.Inject(session.Server.LocalEndPoint, clientEndPoint, data);
+            session.Network.Inject(stranger, session.ServerAddress, data);
+            session.Network.Inject(clientAddress, session.ServerAddress, data);
+            session.Network.Inject(session.ServerAddress, clientAddress, data);
             if (i % 100 == 0)
                 session.Run();
         }

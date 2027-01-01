@@ -32,7 +32,7 @@ internal sealed class Connection
         public bool Replication;
     }
 
-    private readonly IDatagramSocket _socket;
+    private readonly IDatagramTransport _transport;
     private readonly EventQueue _events;
     private readonly byte[] _scratch = new byte[Wire.MaxDatagramSize];
 
@@ -54,13 +54,12 @@ internal sealed class Connection
     private long _rttVariation;
     private long _nextPing;
 
-    public Connection(IDatagramSocket socket, EventQueue events, SocketAddress address, int id, ulong token,
+    public Connection(IDatagramTransport transport, EventQueue events, NetworkAddress address, int id, ulong token,
         uint initialSequence, long now)
     {
-        _socket = socket;
+        _transport = transport;
         _events = events;
-        Address = new SocketAddress(address.Family, address.Size);
-        address.Buffer[..address.Size].CopyTo(Address.Buffer);
+        Address = address;
         Id = id;
         Token = token;
         _sendBase = _sendNext = _expected = (ushort)initialSequence;
@@ -70,7 +69,7 @@ internal sealed class Connection
         _nextPing = now;
     }
 
-    public SocketAddress Address { get; }
+    public NetworkAddress Address { get; }
     public int Id { get; }
     public ulong Token { get; }
     public long LastReceived { get; private set; }
@@ -94,7 +93,7 @@ internal sealed class Connection
             var packet = Header(Wire.Unreliable, Wire.UnreliableHeaderSize + data.Length);
             Wire.WriteU32(packet, 9, _unreliableNext++);
             data.CopyTo(packet[Wire.UnreliableHeaderSize..]);
-            _socket.Send(packet, Address);
+            _transport.Send(packet, Address);
             return true;
         }
 
@@ -111,7 +110,7 @@ internal sealed class Connection
     {
         var packet = Header(type, Wire.TokenHeaderSize + payload.Length);
         payload.CopyTo(packet[Wire.TokenHeaderSize..]);
-        _socket.Send(packet, Address);
+        _transport.Send(packet, Address);
     }
 
     private bool Enqueue(ReadOnlySpan<byte> data, byte flags, long now)
@@ -229,7 +228,7 @@ internal sealed class Connection
             var packet = Header(Wire.Ack, Wire.AckSize);
             Wire.WriteU16(packet, 9, _expected);
             Wire.WriteU64(packet, 11, bits);
-            _socket.Send(packet, Address);
+            _transport.Send(packet, Address);
         }
         if (now >= _nextPing)
         {
@@ -244,7 +243,7 @@ internal sealed class Connection
         packet[9] = (byte)reason;
         // Nothing acknowledges a disconnect, so repeat it. A peer that misses all copies times out.
         for (var i = 0; i < 3; i++)
-            _socket.Send(packet, Address);
+            _transport.Send(packet, Address);
     }
 
     private void ReceiveFragment(ushort sequence, byte flags, ReadOnlySpan<byte> payload)
@@ -297,7 +296,7 @@ internal sealed class Connection
                 continue;
             outgoing.SentAt = now;
             outgoing.Sends++;
-            _socket.Send(_sendData.AsSpan(slot * Wire.MaxDatagramSize, outgoing.Length), Address);
+            _transport.Send(_sendData.AsSpan(slot * Wire.MaxDatagramSize, outgoing.Length), Address);
         }
     }
 
@@ -320,7 +319,7 @@ internal sealed class Connection
     {
         var packet = Header(type, Wire.PingSize);
         Wire.WriteU32(packet, 9, time);
-        _socket.Send(packet, Address);
+        _transport.Send(packet, Address);
     }
 
     private Span<byte> Header(byte type, int length)

@@ -118,7 +118,7 @@ public sealed class ReplicationTests
         world.AssertSame(client);
 
         var network = session.Network.Network;
-        var server = session.Network.Server.LocalEndPoint;
+        var server = session.Network.ServerAddress;
         var largest = 0;
         var from = network.Sent.Count;
         var start = session.Server.Tick;

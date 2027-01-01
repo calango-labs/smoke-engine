@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 
 namespace Smoke.Networking;
@@ -11,7 +12,7 @@ public enum NetworkClientState : byte
 }
 
 /// <summary>
-/// Connects to a <see cref="NetworkServer"/> over UDP. Call <see cref="Update"/> regularly, then read
+/// Connects to a <see cref="NetworkServer"/>, over UDP unless given another transport. Call <see cref="Update"/> regularly, then read
 /// <see cref="TryReceive"/> until it returns false. The client starts no threads and is not thread safe.
 /// </summary>
 /// <remarks>The transport does not encrypt traffic or authenticate the server or the player.</remarks>
@@ -24,27 +25,34 @@ public sealed class NetworkClient : IDisposable
     private readonly EventQueue _events = new();
     private readonly byte[] _receive = new byte[64 * 1024];
     private readonly byte[] _request = new byte[Wire.PaddedRequestSize];
-    private readonly Func<IPEndPoint, IDatagramSocket> _open;
-    private IDatagramSocket? _socket;
+    private readonly IDatagramTransport? _custom; // Null when the client opens UDP sockets itself.
+    private IDatagramTransport? _transport;
     private Connection? _connection;
-    private SocketAddress? _server;
-    private SocketAddress? _from;
+    private NetworkAddress _server;
     private ulong _salt;
     private long _now;
     private long _started;
     private long _nextRetry;
     private bool _disposed;
 
+    /// <summary>Connects over UDP, with a socket opened by <see cref="Connect(IPEndPoint)"/>.</summary>
     public NetworkClient(NetworkOptions options)
-        : this(options, server => new UdpDatagramSocket(new IPEndPoint(
-            server.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0))) { }
-
-    internal NetworkClient(NetworkOptions options, Func<IPEndPoint, IDatagramSocket> open)
     {
         ArgumentNullException.ThrowIfNull(options);
         options.Validate();
         _options = options;
-        _open = open;
+    }
+
+    /// <summary>Connects through a transport, which the client then owns and keeps across connections.</summary>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// The transport carries less than <see cref="NetworkOptions.MaxDatagramSize"/> bytes.
+    /// </exception>
+    public NetworkClient(NetworkOptions options, IDatagramTransport transport)
+        : this(options)
+    {
+        ArgumentNullException.ThrowIfNull(transport);
+        ArgumentOutOfRangeException.ThrowIfLessThan(transport.MaxDatagramSize, NetworkOptions.MaxDatagramSize, nameof(transport));
+        _custom = _transport = transport;
     }
 
     private IReplicationReceiver? _replication;
@@ -74,21 +82,49 @@ public sealed class NetworkClient : IDisposable
     public TimeSpan RoundTripTime => _connection?.RoundTripTime ?? TimeSpan.Zero;
 
     /// <summary>
-    /// Starts connecting. A later <see cref="NetworkEventType.Connected"/> or
+    /// Starts connecting over UDP. A later <see cref="NetworkEventType.Connected"/> or
     /// <see cref="NetworkEventType.Disconnected"/> event reports the result.
     /// </summary>
+    /// <exception cref="InvalidOperationException">The client uses a transport other than UDP, or is not disconnected.</exception>
     public void Connect(IPEndPoint server)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(server);
+        if (_custom is not (null or UdpDatagramTransport))
+            throw new InvalidOperationException("Connect with a NetworkAddress when the client uses another transport.");
+        ThrowIfCannotConnect();
+        if (_custom is null)
+        {
+            _transport?.Dispose();
+            _transport = new UdpDatagramTransport(new IPEndPoint(
+                server.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0));
+        }
+        Start(UdpDatagramTransport.GetAddress(server));
+    }
+
+    /// <summary>Starts connecting to a server as the client's transport identifies it.</summary>
+    /// <exception cref="InvalidOperationException">The client was created without a transport, or is not disconnected.</exception>
+    public void Connect(NetworkAddress server)
+    {
+        if (_custom is null)
+            throw new InvalidOperationException("Create the client with a transport to connect to a NetworkAddress.");
+        if (server.Length == 0)
+            throw new ArgumentException("The address identifies no peer.", nameof(server));
+        ThrowIfCannotConnect();
+        Start(server);
+    }
+
+    private void ThrowIfCannotConnect()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
         if (State != NetworkClientState.Disconnected)
             throw new InvalidOperationException("Disconnect before connecting again.");
+    }
+
+    private void Start(NetworkAddress server)
+    {
         _replication?.Reset();
         _prediction?.Reset();
-        _socket?.Dispose();
-        _socket = _open(server);
-        _server = server.Serialize();
-        _from = new SocketAddress(server.AddressFamily);
+        _server = server;
         _salt = Wire.ReadU64(RandomNumberGenerator.GetBytes(8), 0);
         Array.Clear(_request);
         _request[0] = Wire.ConnectRequest;
@@ -111,8 +147,8 @@ public sealed class NetworkClient : IDisposable
         _now += elapsed.Ticks;
         _replication?.Advance(elapsed);
         for (var i = 0; i < MaxDatagramsPerUpdate && State != NetworkClientState.Disconnected &&
-             _socket!.TryReceive(_receive, _from!, out var length); i++)
-            if (length is > 0 and <= Wire.MaxDatagramSize && _from!.Equals(_server))
+             _transport!.TryReceive(_receive, out var from, out var length); i++)
+            if (length is > 0 and <= Wire.MaxDatagramSize && from == _server)
                 Handle(_receive.AsSpan(0, length));
 
         if (State == NetworkClientState.Connecting)
@@ -169,13 +205,13 @@ public sealed class NetworkClient : IDisposable
         _connection = null;
         State = NetworkClientState.Disconnected;
         _disposed = true;
-        _socket?.Dispose();
+        _transport?.Dispose();
     }
 
     private void SendRequest()
     {
         _nextRetry = _now + RetryInterval;
-        _socket!.Send(_request, _server!);
+        _transport!.Send(_request, _server);
     }
 
     private void Handle(ReadOnlySpan<byte> packet)
@@ -197,7 +233,7 @@ public sealed class NetworkClient : IDisposable
                         Close(denial);
                     break;
                 case Wire.Accept when packet.Length == Wire.AcceptSize && Wire.ReadU64(packet, 9) == _salt:
-                    _connection = new Connection(_socket!, _events, _server!, 0, Wire.ReadU64(packet, 1),
+                    _connection = new Connection(_transport!, _events, _server, 0, Wire.ReadU64(packet, 1),
                         _options.InitialSequence, _now)
                     {
                         Replication = _replication,
