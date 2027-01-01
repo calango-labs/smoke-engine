@@ -68,7 +68,7 @@ Set `VolumetricClouds` to null to stop drawing. The renderer retains uploaded te
 
 ## GPU check
 
-Run `dotnet run --project tools/Smoke.Clouds.Bench -c Release` on a Vulkan desktop. Set `SMOKE_VULKAN_VALIDATION=1` for a separate validation run. The tool opens a 961 by 541 window and closes automatically. Each stage discards 30 frames and collects up to 70 distinct GPU timestamps. It reports whole-frame median and p95 times including cloud shadows. Compare runs on the same GPU with matching validation, quality and power settings.
+Run `dotnet run -c Release --file tools/Benchmarks/Smoke.Clouds.Bench.cs` on a Vulkan desktop. Set `SMOKE_VULKAN_VALIDATION=1` for a separate validation run. The tool opens a 961 by 541 window and closes automatically. Each stage discards 30 frames and collects up to 70 distinct GPU timestamps. It reports whole-frame median and p95 times including cloud shadows. Compare runs on the same GPU with matching validation, quality and power settings.
 
 The byte count sums Vulkan image memory requirements for the ray targets, noise and shadow map. It includes alignment and excludes buffers, shared resources and driver bookkeeping. The five ray targets use 52 bytes per ray before alignment. The march reads reduced scene depth and then writes the first cloud distance in the same pixel for temporal antialiasing. The composite uses the current geometry history directly.
 

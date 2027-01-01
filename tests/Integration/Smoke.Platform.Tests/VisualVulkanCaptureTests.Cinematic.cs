@@ -1,7 +1,7 @@
 using Smoke.Camera;
 using Smoke.Hosting;
 using Smoke.Inspection.Visual;
-using Smoke.Inspection.Vulkan;
+using Smoke.Platform.Tests.VisualTesting;
 using Smoke.Mathematics;
 using Smoke.Testing;
 using System.Numerics;

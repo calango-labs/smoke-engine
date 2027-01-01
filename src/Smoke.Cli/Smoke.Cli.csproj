@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsAotCompatible>true</IsAotCompatible>
+    <PublishAot Condition="'$(EnableAotPublish)' == 'true'">true</PublishAot>
+    <!-- The assembly cannot be named smoke because Smoke.dll is the engine. -->
+    <IsPackable>true</IsPackable>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>smoke</ToolCommandName>
+    <PackageId>Calango.Smoke.Cli</PackageId>
+    <Authors>Calango Labs</Authors>
+    <Description>Command line for the Smoke engine. Validates and cooks game worlds and checks test captures without a GPU.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://calango-labs.github.io/smoke-site/</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/calango-labs/smoke-engine</RepositoryUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="" />
+    <PackageReference Include="System.CommandLine" />
+    <ProjectReference Include="../Smoke.Assets/Smoke.Assets.csproj" />
+    <ProjectReference Include="../Smoke.Assets.Authoring/Smoke.Assets.Authoring.csproj" />
+    <ProjectReference Include="../Smoke.Core/Smoke.Core.csproj" />
+    <ProjectReference Include="../Smoke.Diagnostics/Smoke.Diagnostics.csproj" />
+    <ProjectReference Include="../Smoke.GameFramework/Smoke.GameFramework.csproj" />
+    <ProjectReference Include="../Smoke.Graphics.Abstractions/Smoke.Graphics.Abstractions.csproj" />
+    <ProjectReference Include="../Smoke.Inspection/Smoke.Inspection.csproj" />
+    <ProjectReference Include="../Smoke.Navigation/Smoke.Navigation.csproj" />
+    <ProjectReference Include="../Smoke.Physics/Smoke.Physics.csproj" />
+  </ItemGroup>
+</Project>

@@ -5,7 +5,7 @@ using Smoke.Assets.World;
 using Smoke.Graphics.Abstractions;
 using Smoke.Hosting;
 using Smoke.Physics;
-using Smoke.WorldTool.Validation;
+using Smoke.Cli.World.Validation;
 using System.Numerics;
 using Xunit;
 

@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Smoke.Inspection</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Smoke.Assets/Smoke.Assets.csproj" />
+    <ProjectReference Include="../Smoke.Audio/Smoke.Audio.csproj" />
+    <ProjectReference Include="../Smoke.GameFramework/Smoke.GameFramework.csproj" />
+    <ProjectReference Include="../Smoke.Mathematics/Smoke.Mathematics.csproj" />
+  </ItemGroup>
+</Project>

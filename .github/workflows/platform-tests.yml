@@ -38,6 +38,8 @@ jobs:
           dotnet-version: '11.0.x'
       - run: dotnet restore smoke.slnx -p:NuGetAudit=true -p:NuGetAuditMode=all
       - run: dotnet build smoke.slnx -c Release --no-restore
+      - name: Verify embedded shader fingerprints
+        run: dotnet run -c Release --file tools/Shaders/ShaderTool.cs -- verify
       - name: Check out the comparison revision
         if: matrix.os == 'ubuntu-24.04' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -51,7 +53,7 @@ jobs:
         run: |
           dotnet build work/reference/smoke.slnx -c Release
           if ($LASTEXITCODE) { throw "Baseline build failed" }
-          ./tools/compare-dependencies.ps1 -BaselineRoot work/reference
+          ./tools/scripts/compare-dependencies.ps1 -BaselineRoot work/reference
       - run: dotnet test smoke.slnx -c Release --no-build -m:1 --logger trx --results-directory work/tests -- xUnit.ParallelizeTestCollections=false
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

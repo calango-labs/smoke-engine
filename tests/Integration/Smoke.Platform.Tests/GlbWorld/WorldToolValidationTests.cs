@@ -4,7 +4,7 @@ using Smoke.Assets.Gltf;
 using Smoke.Assets.World;
 using Smoke.Cli;
 using Smoke.Graphics.Abstractions;
-using Smoke.WorldTool.Validation;
+using Smoke.Cli.World.Validation;
 using System.Numerics;
 using System.Text.Json;
 using Xunit;
