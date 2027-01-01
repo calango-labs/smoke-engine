@@ -41,6 +41,64 @@ public sealed class VehicleControllerTests
     public void AVehicleAtRestOnASlopePullsAwayUnderThrottle(float yaw) =>
         VehicleControllerCases.ValidateVehiclePullsAwayOnSlope(yaw);
 
+    /// <summary>A push or a boost past the top speed wears off under throttle instead of lasting until the driver lifts.</summary>
+    [Theory]
+    [InlineData(1f, 1f)]
+    [InlineData(0.3f, 1f)]
+    [InlineData(1f, 0.5f)]
+    [InlineData(-1f, 1f)]
+    public void AVehicleAboveItsTopSpeedSlowsBackToItUnderThrottle(float throttle, float speedLimitScale)
+    {
+        var settings = VehicleSettings.DefaultUtility;
+        var limit = (throttle > 0f ? settings.MaxForwardSpeedMetersPerSecond : settings.MaxReverseSpeedMetersPerSecond) * speedLimitScale;
+        var (early, late) = DriveFrom(limit * 1.5f * MathF.Sign(throttle), throttle, 0f, speedLimitScale);
+
+        Assert.InRange(early, limit * 1.05f, limit * 1.45f);
+        Assert.InRange(late, limit * 0.9f, limit * 1.05f);
+    }
+
+    [Fact]
+    public void FullThrottleDownhillSettlesNearTheTopSpeed()
+    {
+        var limit = VehicleSettings.DefaultUtility.MaxForwardSpeedMetersPerSecond;
+        var (early, late) = DriveFrom(limit, 1f, 12f * MathF.PI / 180f, 1f);
+
+        Assert.InRange(late, limit, limit * 1.25f);
+        Assert.InRange(late, early, early + 5f);
+    }
+
+    /// <summary>Speed after 1 s and after 12 s of steady throttle, starting settled on the ground at the given speed.</summary>
+    private static (float Early, float Late) DriveFrom(float forwardSpeed, float throttle, float downhillRadians, float speedLimitScale)
+    {
+        const float dt = 1f / 60f;
+        using var world = new PhysicsWorld(new Vector3(0f, -9.81f, 0f), workerThreadCount: 1);
+        var slope = Quaternion.CreateFromAxisAngle(Vector3.UnitX, -downhillRadians);
+        var up = Vector3.Transform(Vector3.UnitY, slope);
+        world.AddStaticBox(new Vector3(100f, 1f, 2000f), -0.5f * up, slope);
+        using var vehicle = new VehicleController(world, up, slope);
+        Span<VehicleWheelCondition> conditions = stackalloc VehicleWheelCondition[VehicleController.WheelCount];
+        conditions.Fill(VehicleWheelCondition.Healthy with { SpeedLimitScale = speedLimitScale });
+
+        for (var i = 0; i < 90; i++)
+        {
+            vehicle.ApplyForces(new VehicleInput(0f, 0f, Brake: 1f), dt);
+            world.Step(dt);
+        }
+        world.SetBodyVelocity(vehicle.ChassisBodyId, Vector3.Transform(-Vector3.UnitZ, slope) * forwardSpeed, Vector3.Zero);
+
+        var early = 0f;
+        for (var i = 1; i <= 720; i++)
+        {
+            vehicle.ApplyForces(new VehicleInput(throttle, 0f), dt, 1f, 1f, conditions);
+            world.Step(dt);
+            if (i == 60)
+                early = vehicle.RefreshState().LinearVelocity.Length();
+        }
+        var state = vehicle.RefreshState();
+        Assert.Equal(VehicleController.WheelCount, state.GroundedWheelCount);
+        return (early, state.LinearVelocity.Length());
+    }
+
     [Fact]
     public void MotorbikeRidesTurnsAndBrakesUpright() =>
         VehicleControllerCases.ValidateMotorbikeRidesUpright();
