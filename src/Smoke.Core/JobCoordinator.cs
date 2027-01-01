@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
 namespace Smoke.Core;
@@ -18,8 +19,8 @@ public interface IParallelJob
 public sealed class JobCoordinator : IDisposable
 {
     private readonly Thread[] _workers;
-    private readonly AutoResetEvent[] _workerWake;
-    private readonly AutoResetEvent _allDone = new(false);
+    private readonly Signal[] _workerWake;
+    private readonly Signal _allDone = new();
     private readonly Action<int> _parallelJobDelegate;
     private readonly Action<int> _parallelRangeDelegate;
 
@@ -53,10 +54,10 @@ public sealed class JobCoordinator : IDisposable
         }
 
         _workers = new Thread[backgroundCount];
-        _workerWake = new AutoResetEvent[backgroundCount];
+        _workerWake = new Signal[backgroundCount];
         for (var i = 0; i < backgroundCount; i++)
         {
-            _workerWake[i] = new AutoResetEvent(false);
+            _workerWake[i] = new Signal();
             var workerIndex = i + 1;
             var thread = new Thread(() => WorkerLoop(workerIndex))
             {
@@ -113,7 +114,7 @@ public sealed class JobCoordinator : IDisposable
         {
             // Consume exactly one signal per dispatch. The last worker may still be between
             // decrementing the counter to zero and setting the event.
-            _allDone.WaitOne();
+            _allDone.Wait();
             _activeWorkerBody = null;
         }
     }
@@ -233,7 +234,7 @@ public sealed class JobCoordinator : IDisposable
         var wake = _workerWake[workerIndex - 1];
         while (true)
         {
-            wake.WaitOne();
+            wake.Wait();
             if (Volatile.Read(ref _disposed) != 0)
                 return;
 
@@ -264,5 +265,49 @@ public sealed class JobCoordinator : IDisposable
             _workerWake[i].Dispose();
 
         _allDone.Dispose();
+    }
+
+    /// <summary>
+    /// An auto-reset event for one waiter that spins briefly before it sleeps. A physics step dispatches several short
+    /// phases in a row, and waking a sleeping thread costs more than many of them.
+    /// </summary>
+    private sealed class Signal : IDisposable
+    {
+        private const int Idle = 0;
+        private const int Raised = 1;
+        private const int Sleeping = 2;
+
+        // Long enough to cover the gap between two phases of a step, short enough to go idle right after the last one.
+        private static readonly long s_spinTicks = Stopwatch.Frequency / 1_000_000 * 20;
+
+        private readonly AutoResetEvent _event = new(false);
+        private int _state;
+
+        public void Set()
+        {
+            if (Interlocked.Exchange(ref _state, Raised) == Sleeping)
+                _event.Set();
+        }
+
+        public void Wait()
+        {
+            var start = Stopwatch.GetTimestamp();
+            do
+            {
+                if (Volatile.Read(ref _state) == Raised)
+                {
+                    Volatile.Write(ref _state, Idle);
+                    return;
+                }
+                Thread.SpinWait(8);
+            }
+            while (Stopwatch.GetTimestamp() - start < s_spinTicks);
+
+            if (Interlocked.CompareExchange(ref _state, Sleeping, Idle) == Idle)
+                _event.WaitOne();
+            Volatile.Write(ref _state, Idle);
+        }
+
+        public void Dispose() => _event.Dispose();
     }
 }
