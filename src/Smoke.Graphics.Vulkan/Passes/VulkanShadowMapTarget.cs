@@ -14,6 +14,7 @@ internal sealed unsafe class VulkanShadowMapTarget(IVulkanPassHost host, int max
     private DeviceMemory _memory;
     private ulong _memoryBytes;
     private ImageView _arrayView;
+    private bool _layoutPending;
     private readonly ImageView[] _layerViews = new ImageView[maxCascades];
 
     public Format Format => _format;
@@ -22,7 +23,6 @@ internal sealed unsafe class VulkanShadowMapTarget(IVulkanPassHost host, int max
     public int CurrentMapSize { get; private set; }
     public Image Image => _image;
     public ImageView ArrayView => _arrayView;
-    public bool HasTarget => _image.Handle != 0;
     public ImageView GetLayerView(int cascade) => _layerViews[cascade];
 
     /// <summary>
@@ -49,14 +49,39 @@ internal sealed unsafe class VulkanShadowMapTarget(IVulkanPassHost host, int max
 
     public void Create(int mapSize) => CreateImageAndViews(mapSize);
 
-    public void RecreateImage(int mapSize)
+    /// <summary>
+    /// Replaces the image without waiting for the GPU. The caller disposes the returned one once no submitted frame reads it, and
+    /// records <see cref="RecordPendingLayout"/> before the new image is used.
+    /// </summary>
+    public IDisposable Replace(int mapSize)
     {
-        var vk = host.Vk;
-        var device = host.Device;
-        VulkanResult.EnsureSuccess(vk.DeviceWaitIdle(device), "vkDeviceWaitIdle(shadow resize)");
-        DestroyImageAndViews();
+        var retired = new VulkanRetiredImage(host, _image, _memory, [.. _layerViews, _arrayView]);
         CreateImageAndViews(mapSize);
+        _layoutPending = true;
+        return retired;
     }
+
+    public void RecordPendingLayout(CommandBuffer command)
+    {
+        if (!_layoutPending)
+            return;
+        RecordSamplingLayout(command);
+        _layoutPending = false;
+    }
+
+    private void RecordSamplingLayout(CommandBuffer command) =>
+        VulkanDynamicRendering.TransitionImageLayout2(
+            host.Vk,
+            command,
+            _image,
+            ImageAspectFlags.DepthBit,
+            ImageLayout.Undefined,
+            ImageLayout.ShaderReadOnlyOptimal,
+            PipelineStageFlags2.TopOfPipeBit,
+            PipelineStageFlags2.FragmentShaderBit,
+            AccessFlags2.None,
+            AccessFlags2.ShaderReadBit,
+            layerCount: (uint)maxCascades);
 
     /// <summary>
     /// Moves the shadow map to <see cref="ImageLayout.ShaderReadOnlyOptimal"/> once so disabled shadow paths still bind a valid layout.
@@ -86,18 +111,7 @@ internal sealed unsafe class VulkanShadowMapTarget(IVulkanPassHost host, int max
                 Flags = CommandBufferUsageFlags.OneTimeSubmitBit
             };
             VulkanResult.EnsureSuccess(vk.BeginCommandBuffer(command, &beginInfo), "vkBeginCommandBuffer(shadow map layout)");
-            VulkanDynamicRendering.TransitionImageLayout2(
-                vk,
-                command,
-                _image,
-                ImageAspectFlags.DepthBit,
-                ImageLayout.Undefined,
-                ImageLayout.ShaderReadOnlyOptimal,
-                PipelineStageFlags2.TopOfPipeBit,
-                PipelineStageFlags2.FragmentShaderBit,
-                AccessFlags2.None,
-                AccessFlags2.ShaderReadBit,
-                layerCount: (uint)maxCascades);
+            RecordSamplingLayout(command);
             VulkanResult.EnsureSuccess(vk.EndCommandBuffer(command), "vkEndCommandBuffer(shadow map layout)");
             var submitInfo = new SubmitInfo { SType = StructureType.SubmitInfo, CommandBufferCount = 1, PCommandBuffers = &command };
             VulkanResult.EnsureSuccess(vk.QueueSubmit(graphicsQueue, 1, &submitInfo, default), "vkQueueSubmit(shadow map layout)");

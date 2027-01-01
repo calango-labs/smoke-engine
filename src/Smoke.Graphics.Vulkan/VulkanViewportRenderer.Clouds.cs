@@ -22,6 +22,7 @@ public sealed unsafe partial class VulkanViewportRenderer : IVolumetricCloudRend
     {
         if (draw) CloudPass.RecordShadow(_commandBuffer);
     }
+    partial void CheckCloudsIgnored(ref bool ignored) => ignored = VolumetricClouds is not null && _cloudPass is not { HasNoise: true };
     partial void RecordCloudMarch() => CloudPass.RecordMarch(_commandBuffer);
     partial void RecordCloudComposite() => CloudPass.RecordComposite(_commandBuffer);
     partial void DestroyCloudTargets()

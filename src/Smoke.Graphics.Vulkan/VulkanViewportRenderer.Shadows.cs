@@ -398,8 +398,6 @@ public sealed unsafe partial class VulkanViewportRenderer
                 return;
             _shadowMapSize = value;
             _shadowCascadeCache.InvalidateAll();
-            if (_device.Handle != 0 && _shadowMap.HasTarget)
-                RecreateShadowMapTarget();
         }
     }
 
@@ -572,11 +570,18 @@ public sealed unsafe partial class VulkanViewportRenderer
         VulkanShadowPipelines.Destroy(_vk!, _device, ref _instancedMaskedShadowPipeline);
     }
 
-    private void RecreateShadowMapTarget()
+    /// <summary>
+    /// Gives the shadow images the size this frame needs. They start at one texel, so a game without shadows does not pay for them.
+    /// </summary>
+    private void EnsureShadowImages(bool cascades, bool localShadows)
     {
-        _shadowMap.RecreateImage(_shadowMapSize);
-        _shadowDescriptors.UpdateShadowMapView(_shadowMap.ArrayView);
-        _shadowMap.TransitionForSampling();
+        // Another slot's set keeps the old view until its next frame, so the old image always waits in the queue.
+        var size = _shadowMap.CurrentMapSize;
+        if (size > _shadowMapSize || (cascades && size < _shadowMapSize))
+            RetireAfterFramesInFlight(_shadowMap.Replace(_shadowMapSize));
+        if (localShadows && _localShadowAtlas.CurrentResolution < LocalShadowAtlasLayout.AtlasResolution)
+            RetireAfterFramesInFlight(_localShadowAtlas.Replace(LocalShadowAtlasLayout.AtlasResolution));
+        _shadowDescriptors.BindShadowImages(_shadowMap.ArrayView, _localShadowAtlas.View);
     }
 
     private void DestroyShadowResources()

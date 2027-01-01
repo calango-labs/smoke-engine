@@ -57,7 +57,13 @@ public readonly record struct VehicleSettings
     public float MaxDriveForceNewtons { get; init; }
     public float MaxBrakeForceNewtons { get; init; }
     public float LateralGripCoefficient { get; init; }
+
+    /// <summary>
+    /// Share of the speed lost per second while coasting, and of the speed above the top speed lost per second under
+    /// throttle. At 0 a vehicle pushed past its top speed stays there until it brakes.
+    /// </summary>
     public float RollingResistance { get; init; }
+
     public float MaxForwardSpeedMetersPerSecond { get; init; }
     public float MaxReverseSpeedMetersPerSecond { get; init; }
     public float WheelbaseHalfLength { get; init; }
