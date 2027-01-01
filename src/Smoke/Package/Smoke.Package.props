@@ -2,25 +2,18 @@
   <!-- Applies only to: dotnet pack src/Smoke -c Release -p:SmokePack=true -->
   <PropertyGroup>
     <IsPackable>true</IsPackable>
-    <!-- Another owner holds the Smoke ID on nuget.org. NuGet imports the targets file only if its name matches this ID. -->
-    <PackageId>SmokeEngine</PackageId>
-    <Authors>Calango Labs</Authors>
+    <!-- Another owner holds the plain Smoke ID on nuget.org. NuGet imports the targets file only if its name matches this ID. -->
+    <PackageId>Calango.Smoke</PackageId>
     <Description>Smoke is a modular, editor-free 3D game engine for C#. It renders with Vulkan and supports Native AOT.</Description>
     <PackageTags>game-engine;3d;vulkan;gamedev;native-aot</PackageTags>
-    <PackageLicenseExpression>MIT</PackageLicenseExpression>
-    <PackageProjectUrl>https://github.com/calango-labs/smoke-engine</PackageProjectUrl>
-    <RepositoryUrl>https://github.com/calango-labs/smoke-engine</RepositoryUrl>
-    <PackageReadmeFile>README.md</PackageReadmeFile>
     <!-- BepuPhysics 2.5 has only prerelease versions. Remove NU5104 when a stable version exists. -->
     <NoWarn>$(NoWarn);NU5104</NoWarn>
-    <IncludeSymbols>true</IncludeSymbols>
-    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
     <TargetsForTfmSpecificBuildOutput>$(TargetsForTfmSpecificBuildOutput);PackEngineAssemblies</TargetsForTfmSpecificBuildOutput>
     <TargetsForTfmSpecificDebugSymbolsInPackage>$(TargetsForTfmSpecificDebugSymbolsInPackage);PackEngineSymbols</TargetsForTfmSpecificDebugSymbolsInPackage>
   </PropertyGroup>
   <ItemGroup>
     <None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="" />
-    <None Include="$(MSBuildThisFileDirectory)buildTransitive/SmokeEngine.targets" Pack="true" PackagePath="buildTransitive" />
+    <None Include="$(MSBuildThisFileDirectory)buildTransitive/Calango.Smoke.targets" Pack="true" PackagePath="buildTransitive" />
     <!-- Keep engine projects out of the dependency list because the package contains their assemblies. -->
     <ProjectReference Update="@(ProjectReference)" PrivateAssets="all" />
   </ItemGroup>

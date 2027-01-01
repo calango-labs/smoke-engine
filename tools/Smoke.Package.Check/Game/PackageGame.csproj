@@ -10,6 +10,7 @@
     <DefineConstants Condition="'$(UseEffects)' == 'true'">$(DefineConstants);USE_EFFECTS</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="SmokeEngine" Version="$(SmokeVersion)" />
+    <InternalsVisibleTo Include="PackageGame.Tests" />
+    <PackageReference Include="Calango.Smoke" Version="$(SmokeVersion)" />
   </ItemGroup>
 </Project>

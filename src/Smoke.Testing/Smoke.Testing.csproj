@@ -10,4 +10,5 @@
     <ProjectReference Include="../Smoke.GameFramework/Smoke.GameFramework.csproj" />
     <ProjectReference Include="../Smoke/Smoke.csproj" />
   </ItemGroup>
+  <Import Project="Package/Smoke.Testing.Package.props" Condition="'$(SmokePack)' == 'true'" />
 </Project>

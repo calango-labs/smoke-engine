@@ -1,4 +1,4 @@
-name: Publish NuGet package
+name: Publish NuGet packages
 
 on:
   push:
@@ -38,12 +38,14 @@ jobs:
         run: ./tools/Smoke.Package.Check/verify-package.ps1
       - name: Require the tag to match the package version
         run: |
-          $package = "work/package-check/feed/SmokeEngine.$($env:GITHUB_REF_NAME.Substring(1)).nupkg"
-          if (-not (Test-Path -LiteralPath $package)) { throw "Tag $env:GITHUB_REF_NAME does not match the version in src/Directory.Build.props" }
+          foreach ($id in 'Calango.Smoke', 'Calango.Smoke.Testing') {
+            $package = "work/package-check/feed/$id.$($env:GITHUB_REF_NAME.Substring(1)).nupkg"
+            if (-not (Test-Path -LiteralPath $package)) { throw "Tag $env:GITHUB_REF_NAME does not match the version in src/Directory.Build.props" }
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package
-          path: work/package-check/feed/SmokeEngine.*
+          path: work/package-check/feed/Calango.Smoke.*
           if-no-files-found: error
           retention-days: 7
 
@@ -68,7 +70,7 @@ jobs:
         uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
         with:
           user: ${{ vars.NUGET_USER }}
-      - name: Push the package and its symbols
+      - name: Push the packages and their symbols
         env:
           NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
         run: dotnet nuget push "package/*.nupkg" --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY"

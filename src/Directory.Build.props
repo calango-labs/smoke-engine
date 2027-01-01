@@ -9,7 +9,17 @@
   </PropertyGroup>
   <PropertyGroup>
     <Version>0.1.0</Version>
-    <!-- src/Smoke produces the only package, SmokeEngine. It carries the other engine assemblies. -->
+    <!-- src/Smoke produces Calango.Smoke, which carries the engine assemblies. src/Smoke.Testing produces Calango.Smoke.Testing. -->
     <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <!-- Shared by both packages. Applies only with -p:SmokePack=true. -->
+  <PropertyGroup Condition="'$(SmokePack)' == 'true'">
+    <Authors>Calango Labs</Authors>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/calango-labs/smoke-engine</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/calango-labs/smoke-engine</RepositoryUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
   </PropertyGroup>
 </Project>

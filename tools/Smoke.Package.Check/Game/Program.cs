@@ -10,6 +10,8 @@ sealed class Flight : Game
     private Entity _player;
     private float _elapsed;
 
+    internal Vector3 PlayerPosition => _player.Position;
+
     protected override void Load()
     {
         _player = Scene.Add(Primitives.Cube(), color: new(0, .85f, 1));

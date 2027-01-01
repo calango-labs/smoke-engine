@@ -1,0 +1,23 @@
+<Project>
+  <!-- Applies only to: dotnet pack src/Smoke.Testing -c Release -p:SmokePack=true -->
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <PackageId>Calango.Smoke.Testing</PackageId>
+    <Description>Headless test sessions, input simulation and replays for games built with the Smoke engine.</Description>
+    <PackageTags>game-engine;gamedev;testing;headless;replay</PackageTags>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="" />
+    <!-- Calango.Smoke carries every engine assembly, so it is the only dependency. -->
+    <ProjectReference Update="@(ProjectReference)" PrivateAssets="all" />
+    <ProjectReference Update="../Smoke/Smoke.csproj" PrivateAssets="none" />
+  </ItemGroup>
+  <!-- Smoke.Testing uses engine internals, so it works only with the engine from the same build. -->
+  <Target Name="RequireSameEngineVersion" AfterTargets="_GetProjectReferenceVersions">
+    <ItemGroup>
+      <_ExactProjectVersion Include="@(_ProjectReferencesWithVersions)" ProjectVersion="[%(_ProjectReferencesWithVersions.ProjectVersion)]" />
+      <_ProjectReferencesWithVersions Remove="@(_ProjectReferencesWithVersions)" />
+      <_ProjectReferencesWithVersions Include="@(_ExactProjectVersion)" />
+    </ItemGroup>
+  </Target>
+</Project>

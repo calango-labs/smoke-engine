@@ -1,4 +1,5 @@
-# Packs Smoke, publishes a game that references only the package and checks which engine code remains.
+# Packs Smoke and Smoke.Testing, publishes a game that references only the engine package and checks which engine code
+# remains. Then tests that game from a project that references the testing package.
 # Run on Windows x64 with the Native AOT toolchain. Pass -Run on a machine with a Vulkan GPU to start each game.
 [CmdletBinding()]
 param([switch]$Run)
@@ -9,17 +10,36 @@ $out = Join-Path $root 'work/package-check'
 $feed = Join-Path $out 'feed'
 if (Test-Path $out) { Remove-Item -Recurse -Force $out }
 New-Item -ItemType Directory -Force $feed | Out-Null
-dotnet pack (Join-Path $root 'src/Smoke') -c Release -p:SmokePack=true -o $feed --nologo -v quiet
-if ($LASTEXITCODE) { throw 'Pack failed' }
+foreach ($project in 'Smoke', 'Smoke.Testing') {
+    dotnet pack (Join-Path $root "src/$project") -c Release -p:SmokePack=true -o $feed --nologo -v quiet
+    if ($LASTEXITCODE) { throw "Packing $project failed" }
+}
 $packages = @(Get-ChildItem $feed -Filter *.nupkg)
-if ($packages.Count -ne 1) { throw "Expected one package but found $($packages.Name -join ', ')" }
-$version = $packages[0].BaseName.Substring('SmokeEngine.'.Length)
+$testing = @($packages | Where-Object Name -Like 'Calango.Smoke.Testing.*')
+if ($packages.Count -ne 2 -or $testing.Count -ne 1) { throw "Expected two packages but found $($packages.Name -join ', ')" }
+$version = $testing[0].BaseName.Substring('Calango.Smoke.Testing.'.Length)
+
+function Read-Package([string]$Id) {
+    $zip = [IO.Compression.ZipFile]::OpenRead((Join-Path $feed "$Id.$version.nupkg"))
+    try {
+        $reader = [IO.StreamReader]::new($zip.GetEntry("$Id.nuspec").Open())
+        try { [xml]$nuspec = $reader.ReadToEnd() } finally { $reader.Dispose() }
+        @{ Assemblies = @($zip.Entries.Name -like '*.dll'); Dependencies = @($nuspec.package.metadata.dependencies.group.dependency) }
+    }
+    finally { $zip.Dispose() }
+}
+if ((Read-Package 'Calango.Smoke').Assemblies -contains 'Smoke.Testing.dll') { throw 'The engine package carries the testing assembly' }
+$contents = Read-Package 'Calango.Smoke.Testing'
+if (($contents.Assemblies -join ',') -ne 'Smoke.Testing.dll') { throw "The testing package carries $($contents.Assemblies -join ', ')" }
+# Smoke.Testing uses engine internals, so it needs the engine from the same build.
+$dependencies = @($contents.Dependencies | ForEach-Object { "$($_.id) $($_.version)" })
+if (($dependencies -join ',') -ne "Calango.Smoke [$version]") { throw "The testing package depends on $($dependencies -join ', ')" }
 
 @"
 <configuration>
   <packageSources><clear /><add key="local" value="$feed" /><add key="nuget.org" value="https://api.nuget.org/v3/index.json" /></packageSources>
   <packageSourceMapping>
-    <packageSource key="local"><package pattern="SmokeEngine" /></packageSource>
+    <packageSource key="local"><package pattern="Calango.Smoke" /><package pattern="Calango.Smoke.Testing" /></packageSource>
     <packageSource key="nuget.org"><package pattern="*" /></packageSource>
   </packageSourceMapping>
 </configuration>
@@ -75,6 +95,12 @@ foreach ($pass in 'VulkanVolumetricFogPass', 'VulkanVolumetricCloudPass', 'Vulka
         if ($results[$name].code[$pass].methods) { throw "$name keeps $pass" }
     }
 }
+# Test the game the way a consumer does, with the testing package only in the test project.
+$tests = Join-Path $out 'tests'
+New-Item -ItemType Directory -Force $tests | Out-Null
+foreach ($name in 'Game', 'Game.Tests') { Copy-Item -Recurse (Join-Path $PSScriptRoot $name) $tests -Exclude bin, obj }
+dotnet test "$tests/Game.Tests" -c Release --nologo "-p:SmokeVersion=$version" "-p:RestorePackagesPath=$out/packages-tests" "-p:RestoreFallbackFolders=$globalPackages"
+if ($LASTEXITCODE) { throw 'Testing the game with the packages failed' }
 if ($results.minimal.executableBytes -ge $results.default.executableBytes) { throw 'Feature switches did not reduce the executable' }
 if ($Run) {
     foreach ($name in $variants.Keys) {

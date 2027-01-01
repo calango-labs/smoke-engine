@@ -1,5 +1,5 @@
 <linker>
-  <!-- Game projects set these switches through SmokeEngine.targets. Each entry matches a build switch in Smoke.Graphics.Vulkan.csproj. -->
+  <!-- Game projects set these switches through Calango.Smoke.targets. Each entry matches a build switch in Smoke.Graphics.Vulkan.csproj. -->
   <assembly fullname="Smoke.Graphics.Vulkan" feature="Smoke.VolumetricFog" featurevalue="false">
     <resource name="Smoke.Graphics.Vulkan.Shaders.fog_inject.comp.spv" action="remove" />
     <resource name="Smoke.Graphics.Vulkan.Shaders.fog_integrate.comp.spv" action="remove" />
