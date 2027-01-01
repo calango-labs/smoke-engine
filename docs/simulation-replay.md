@@ -2,7 +2,7 @@
 
 ## Try the navigation example
 
-Run from the repository root in PowerShell. The [integration consumer](../tests/Integration/Smoke.Platform.Tests/SimulationReplayTests.cs) owns the route factory, navigation assets, comparison fields and inspection providers. Hosting the example here keeps those fixtures out of Smoke.Perf and Smoke.WorldTool.
+Run from the repository root in PowerShell. The [integration consumer](../tests/Integration/Smoke.Platform.Tests/SimulationReplayTests.cs) owns the route factory, navigation assets, comparison fields and inspection providers. Hosting the example here keeps those fixtures out of Smoke.Perf and Smoke.Cli.
 
 ```powershell
 $tests = 'tests/Integration/Smoke.Platform.Tests'

@@ -28,6 +28,7 @@
     <Project Path="tests/Integration/Smoke.Platform.Tests/Smoke.Platform.Tests.csproj" />
   </Folder>
   <Folder Name="/Tools/">
+    <Project Path="tools/Smoke.Cli/Smoke.Cli.csproj" />
     <Project Path="tools/Smoke.Clouds.Bench/Smoke.Clouds.Bench.csproj" />
     <Project Path="tools/Smoke.Modularity.Bench/Bench.OptionalGameplay/Bench.OptionalGameplay.csproj" />
     <Project Path="tools/Smoke.Generators/Smoke.Generators.csproj" />

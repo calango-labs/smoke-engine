@@ -143,16 +143,16 @@ Games and tools can reference `Smoke.Diagnostics` directly. Record CPU regions w
 
 ## GLB world authoring, streaming, and optimization
 
-Multi-region worlds authored in GLB can be generated, edited by `semanticId`, inspected, validated, cooked incrementally, diffed semantically, analyzed, optimized under quality gates, and simulated headlessly from cooked outputs using [Smoke.WorldTool](../tools/Smoke.WorldTool) (pure C#, Native AOT-compatible; also accepts GLB files authored in external tools such as Blender).
+Multi-region worlds authored in GLB can be generated, edited by `semanticId`, inspected, validated, cooked incrementally, diffed semantically, analyzed, optimized under quality gates, and simulated headlessly from cooked outputs using `smoke world` from [Smoke.Cli](../tools/Smoke.Cli) (pure C#, Native AOT-compatible; also accepts GLB files authored in external tools such as Blender).
 
 ```powershell
-dotnet run --project tools/Smoke.WorldTool -c Release -- generate --out "$run/v1-src" --seed 1337
-dotnet run --project tools/Smoke.WorldTool -c Release -- validate "$run/v1-src/world_index.glb" --require-ids --report "$run/validation.json"
-dotnet run --project tools/Smoke.WorldTool -c Release -- cook "$run/v1-src/world_index.glb" --out "$run/v1-cooked" --require-ids
-dotnet run --project tools/Smoke.WorldTool -c Release -- validate "$run/v1-cooked/world.smworld.json" --report "$run/cooked-validation.json"
-dotnet run --project tools/Smoke.WorldTool -c Release -- simulate "$run/v1-cooked/world.smworld.json" --seed 1337 --max-resident 2 --block-gate
-dotnet run --project tools/Smoke.WorldTool -c Release -- edit --input "$run/v1-src/rampway.glb" --output "$run/v2-src/rampway.glb" --ops "$run/ops.json"
-dotnet run --project tools/Smoke.WorldTool -c Release -- optimize "$run/v1-cooked/world.smworld.json" --out "$run/v1-opt" --ratio 0.5 --max-error 0.05 --max-bounds-drift 0.05 --max-loss 0.75
+dotnet run --project tools/Smoke.Cli -c Release -- world generate --out "$run/v1-src" --seed 1337
+dotnet run --project tools/Smoke.Cli -c Release -- world validate "$run/v1-src/world_index.glb" --require-ids --report "$run/validation.json"
+dotnet run --project tools/Smoke.Cli -c Release -- world cook "$run/v1-src/world_index.glb" --out "$run/v1-cooked" --require-ids
+dotnet run --project tools/Smoke.Cli -c Release -- world validate "$run/v1-cooked/world.smworld.json" --report "$run/cooked-validation.json"
+dotnet run --project tools/Smoke.Cli -c Release -- world simulate "$run/v1-cooked/world.smworld.json" --seed 1337 --max-resident 2 --block-gate
+dotnet run --project tools/Smoke.Cli -c Release -- world edit --input "$run/v1-src/rampway.glb" --output "$run/v2-src/rampway.glb" --ops "$run/ops.json"
+dotnet run --project tools/Smoke.Cli -c Release -- world optimize "$run/v1-cooked/world.smworld.json" --out "$run/v1-opt" --ratio 0.5 --max-error 0.05 --max-bounds-drift 0.05 --max-loss 0.75
 ```
 
 See [Automated 3D World Validation](world-validation.md) for validation groups (`structure`, `spatial`, `physics`, `navigation`), consumer rule configuration, deterministic CI reports, and documented exit codes (`0` passed, `1` failed/inconclusive, `2` invalid arguments/input, `3` operational failure).

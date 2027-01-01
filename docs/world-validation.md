@@ -1,11 +1,11 @@
-# Automated 3D World Validation (`Smoke.WorldTool`)
+# Automated 3D World Validation (`smoke world validate`)
 
-`Smoke.WorldTool validate` runs headless, deterministic structural, spatial, physics, and navigation validation on 3D worlds before running the game. It accepts single-region `.glb` files, multi-region `world_index.glb` files, and cooked `world.smworld.json` outputs, without requiring Vulkan, a GPU, a window, or an audio device.
+`smoke world validate` runs headless, deterministic structural, spatial, physics, and navigation validation on 3D worlds before running the game. It accepts single-region `.glb` files, multi-region `world_index.glb` files, and cooked `world.smworld.json` outputs, without requiring Vulkan, a GPU, a window, or an audio device.
 
 ## CLI Usage
 
 ```sh
-dotnet run --project tools/Smoke.WorldTool -c Release -- \
+dotnet run --project tools/Smoke.Cli -c Release -- world \
   validate <world.glb|world_index.glb|world.smworld.json> \
   [--report <validation.json>] \
   [--groups <all|structure,spatial,physics,navigation>] \
@@ -142,7 +142,7 @@ A node with `collision: true` cooks to an oriented box. Two more node extras cha
 ```yaml
 - name: Validate 3D world (headless)
   run: |
-    dotnet run --project tools/Smoke.WorldTool -c Release -- \
+    dotnet run --project tools/Smoke.Cli -c Release -- world \
       validate assets/world/world_index.glb \
       --config assets/world/validation.rules.json \
       --report work/world-validation.json \
