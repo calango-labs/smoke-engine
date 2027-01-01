@@ -125,7 +125,7 @@ public sealed class ArchitectureModularityTests
     {
         var graph = LoadEngineProjectGraph(FindRepoRoot());
         string[] allowed = ["Smoke.Extensions", "Smoke.Core", "Smoke.Mathematics", "Smoke.Generators"];
-        foreach (var root in new[] { "Smoke.Core", "Smoke.Mathematics", "Smoke.Physics", "Smoke.Navigation" })
+        foreach (var root in new[] { "Smoke.Core", "Smoke.Mathematics", "Smoke.Physics", "Smoke.Navigation", "Smoke.Networking" })
             foreach (var dependency in Dependencies(graph, root))
                 Assert.Contains(dependency, allowed, StringComparer.OrdinalIgnoreCase);
     }
@@ -155,6 +155,7 @@ public sealed class ArchitectureModularityTests
     [InlineData("Smoke.Audio")]
     [InlineData("Smoke.Animation")]
     [InlineData("Smoke.Navigation")]
+    [InlineData("Smoke.Networking")]
     public void SubsystemLibrariesRemainFreeOfGraphicsAndPlatformBackends(string projectName)
     {
         var graph = LoadEngineProjectGraph(FindRepoRoot());

@@ -72,7 +72,7 @@ foreach ($job in $jobs) {
     [xml]$map = Get-Content -Raw "$dir/obj/Release/net11.0/win-x64/native/PackageGame.map.xml"
     $nodes = @($map.ObjectNodes.ChildNodes | Where-Object { $_.Attributes['Name'] })
     $areas = [ordered]@{}
-    foreach ($area in 'Smoke_Physics', 'BepuPhysics', 'BepuUtilities', 'Smoke_Navigation', 'DotRecast', 'Smoke_Audio', 'Smoke_Animation',
+    foreach ($area in 'Smoke_Physics', 'BepuPhysics', 'BepuUtilities', 'Smoke_Navigation', 'DotRecast', 'Smoke_Audio', 'Smoke_Animation', 'Smoke_Networking',
         'Smoke_Assets', 'Smoke_GameFramework', 'Smoke_Graphics_Vulkan', 'VulkanVolumetricFogPass', 'VulkanVolumetricCloudPass', 'VulkanGrassFieldPass', 'VulkanGpuParticlePass') {
         # The assembly name starts a method symbol. Pass names can appear anywhere.
         $pattern = $area -like 'Vulkan*' ? $area : "^$area"
@@ -90,7 +90,7 @@ $results | ConvertTo-Json -Depth 5 | Tee-Object (Join-Path $out 'report.json')
 if (-not $results.default.code.Smoke_Graphics_Vulkan.methods) { throw 'Missing renderer symbols. Check the map format before trusting this test.' }
 if (-not $results.physics.code.Smoke_Physics.methods -or -not $results.physics.code.BepuPhysics.methods) { throw 'The physics control has no physics symbols' }
 foreach ($name in 'default', 'minimal') {
-    foreach ($area in 'Smoke_Physics', 'BepuPhysics', 'Smoke_Navigation', 'DotRecast', 'Smoke_Audio', 'Smoke_Animation') {
+    foreach ($area in 'Smoke_Physics', 'BepuPhysics', 'Smoke_Navigation', 'DotRecast', 'Smoke_Audio', 'Smoke_Animation', 'Smoke_Networking') {
         if ($results[$name].code[$area].methods) { throw "$name keeps unused $area code" }
     }
 }

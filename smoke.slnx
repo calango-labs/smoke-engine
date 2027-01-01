@@ -13,6 +13,7 @@
     <Project Path="src/Smoke.Graphics.Vulkan/Smoke.Graphics.Vulkan.csproj" />
     <Project Path="src/Smoke.Mathematics/Smoke.Mathematics.csproj" />
     <Project Path="src/Smoke.Navigation/Smoke.Navigation.csproj" />
+    <Project Path="src/Smoke.Networking/Smoke.Networking.csproj" />
     <Project Path="src/Smoke.Physics/Smoke.Physics.csproj" />
     <Project Path="src/Smoke.Platform/Smoke.Platform.csproj" />
     <Project Path="src/Smoke.Platform.Sdl/Smoke.Platform.Sdl.csproj" />
@@ -24,6 +25,7 @@
     <Project Path="tests/Integration/Smoke.Audio.Tests/Smoke.Audio.Tests.csproj" />
     <Project Path="tests/Integration/Smoke.Mathematics.Tests/Smoke.Mathematics.Tests.csproj" />
     <Project Path="tests/Integration/Smoke.Navigation.Tests/Smoke.Navigation.Tests.csproj" />
+    <Project Path="tests/Integration/Smoke.Networking.Tests/Smoke.Networking.Tests.csproj" />
     <Project Path="tests/Integration/Smoke.Physics.Tests/Smoke.Physics.Tests.csproj" />
     <Project Path="tests/Integration/Smoke.Platform.Tests/Smoke.Platform.Tests.csproj" />
   </Folder>
