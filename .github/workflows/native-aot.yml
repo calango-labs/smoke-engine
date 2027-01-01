@@ -68,4 +68,4 @@ jobs:
       - name: Build the cloud benchmark
         run: dotnet build tools/Benchmarks/Smoke.Clouds.Bench.cs -c Release
       - name: Publish and run the Native AOT probes and modularity benchmarks
-        run: ./tools/Benchmarks/Modularity/measure.ps1 -Label ci -OutDir work/modularity -IncludeTools
+        run: ./tools/Benchmarks/Modularity/measure.ps1 -Label ci -IncludeTools

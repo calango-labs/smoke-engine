@@ -139,12 +139,6 @@ void main() {
     }
     // Reject newly exposed sky and geometry before temporal accumulation.
     float trust = 1.0 - smoothstep(0.03, 0.10, mismatch);
-#ifdef MOTION_READBACK
-    {
-        imageStore(dstHistory, gid, vec4(max(motionPixels.x, 0.0), max(-motionPixels.x, 0.0), abs(motionPixels.y), depth) / vec4(100,100,100,1));
-        return;
-    }
-#endif
     trust *= 1.0 - 0.35 * smoothstep(2.0, 24.0, length(motionPixels));
     // Repeated reconstruction at different texel scales compounds blur. Keep the
     // history for small adjustments, but favour the new raster after larger jumps.

@@ -150,8 +150,6 @@ public sealed unsafe partial class VulkanViewportRenderer
 
     internal Format SelectHdrFormat() => _hdrEnabled ? Format.R16G16B16A16Sfloat : Format.R8G8B8A8Unorm;
 
-    internal void EnableMotionReadback(System.Reflection.Assembly assembly) => _computePost.EnableMotionReadback(assembly);
-
     private void CreateHdrSceneResources() =>
         _hdrSceneTarget.CreateImages(_hdrFormat, _depthFormat, _msaaSamples, _depthImage);
 

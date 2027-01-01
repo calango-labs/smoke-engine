@@ -8,16 +8,17 @@
     <WarningsNotAsErrors>$(WarningsNotAsErrors);CS1572;CS1574;CS1734</WarningsNotAsErrors>
   </PropertyGroup>
   <PropertyGroup>
-    <!-- src/Smoke produces Calango.Smoke, which carries the engine assemblies. src/Smoke.Testing produces Calango.Smoke.Testing. -->
     <IsPackable>false</IsPackable>
   </PropertyGroup>
-  <!-- Shared by both packages. Applies only with -p:SmokePack=true. -->
-  <PropertyGroup Condition="'$(SmokePack)' == 'true'">
+  <!-- The CLI also packs directly, without the engine's SmokePack switch. -->
+  <PropertyGroup Condition="'$(SmokePack)' == 'true' or '$(MSBuildProjectName)' == 'Smoke.Cli'">
     <Authors>Calango Labs</Authors>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageProjectUrl>https://calango-labs.github.io/smoke-site/</PackageProjectUrl>
     <RepositoryUrl>https://github.com/calango-labs/smoke-engine</RepositoryUrl>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(SmokePack)' == 'true'">
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
   </PropertyGroup>

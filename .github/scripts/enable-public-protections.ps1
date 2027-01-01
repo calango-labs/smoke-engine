@@ -3,7 +3,7 @@
 param([switch]$Apply)
 $ErrorActionPreference = 'Stop'
 $repo = 'repos/calango-labs/smoke-engine'
-$rulesFile = Join-Path $PSScriptRoot '../../.github/main-ruleset.json'
+$rulesFile = Join-Path $PSScriptRoot '../main-ruleset.json'
 $policy = Get-Content $rulesFile -Raw | ConvertFrom-Json
 # Verify the workflows during initial setup only. These checks do not gate PR merges.
 $required = @(

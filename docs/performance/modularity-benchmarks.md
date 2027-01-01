@@ -14,7 +14,9 @@
 pwsh -File tools/Benchmarks/Modularity/measure.ps1 -Label after -IncludeTools
 ```
 
-The script publishes each Native AOT benchmark from its own C# file to keep the call graphs independent. It reads the CoreMath and physics maps from `results/publish/<label>/maps/<name>/` and runs `Bench.RuntimeMetrics.cs` on the managed runtime. `-IncludeTools` also publishes and runs the four probes in `tools/Aot`. The optional gameplay probes keep a project for scenario selection and comparisons against a separate source tree.
+[Historical measurements](modularity-results/) are archived alongside this report. New reports go to `work/modularity/` by default.
+
+The script publishes each Native AOT benchmark from its own C# file to keep the call graphs independent. It reads the CoreMath and physics maps from `work/modularity/publish/<label>/maps/<name>/` and runs `Bench.RuntimeMetrics.cs` on the managed runtime. `-IncludeTools` also publishes and runs the four probes in `tools/Aot`. The optional gameplay probes keep a project for scenario selection and comparisons against a separate source tree.
 
 ## Native AOT Binary Size Comparison (bytes, `win-x64`)
 

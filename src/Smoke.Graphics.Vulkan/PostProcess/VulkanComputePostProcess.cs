@@ -51,15 +51,6 @@ internal sealed unsafe class VulkanComputePostProcess(IVulkanPassHost host, int 
     private PipelineLayout _bloomLayout;
     internal RigidMotionTracker Motion { get; } = new();
     internal bool SingleSample { get; set; }
-    private Pipeline _readbackPipeline;
-
-    // Only the validation executable embeds this shader variant.
-    internal void EnableMotionReadback(System.Reflection.Assembly assembly)
-    {
-        if (_readbackPipeline.Handle == 0)
-            _readbackPipeline = CreateComputePipeline(host.Vk, host.Device, host.PipelineCache, _taaLayout,
-                "taa.motion.comp.spv", "motion readback", assembly);
-    }
     private GpuBuffer _motionBuffer;
     private PipelineLayout _taaLayout;
 
@@ -389,7 +380,7 @@ internal sealed unsafe class VulkanComputePostProcess(IVulkanPassHost host, int 
         var bloomActive = bloomIntensity > 1e-4f;
         var fsrReady = runFsrEasu && _fsrEasuPipeline.Handle != 0 && fsrEasuImage.Handle != 0 && _fsrEasuHdrSet.Handle != 0;
         var dofReady = ctx.DepthOfField.Enabled && _dofPipeline.Handle != 0 && dofImage.Handle != 0 && _dofHdrSet.Handle != 0;
-        var motionBlurReady = ctx.MotionBlurShutter > 0f && _motionBlurPipeline.Handle != 0 && _readbackPipeline.Handle == 0;
+        var motionBlurReady = ctx.MotionBlurShutter > 0f && _motionBlurPipeline.Handle != 0;
 
         var schedule = PostProcessScheduler.Plan(new PostProcessScheduleInput(
             PostProcessingEnabled: ctx.PostProcessingEnabled,
@@ -440,7 +431,7 @@ internal sealed unsafe class VulkanComputePostProcess(IVulkanPassHost host, int 
             var dstImg = taaTargets.GetImage(target);
             TransitionColorToGeneral(vk, cmd, dstImg, 0, 1, readModifyWrite: false);
 
-            vk.CmdBindPipeline(cmd, PipelineBindPoint.Compute, _readbackPipeline.Handle != 0 ? _readbackPipeline : _taaPipeline);
+            vk.CmdBindPipeline(cmd, PipelineBindPoint.Compute, _taaPipeline);
             var taaSet = _taaSets[source];
             vk.CmdBindDescriptorSets(cmd, PipelineBindPoint.Compute, _taaLayout, 0, 1, &taaSet, 0, null);
             var taaConst = new TaaComputeConstants
@@ -655,8 +646,6 @@ internal sealed unsafe class VulkanComputePostProcess(IVulkanPassHost host, int 
         if (_ssaoPipeline.Handle != 0) vk.DestroyPipeline(device, _ssaoPipeline, null);
         if (_bloomDownsamplePipeline.Handle != 0) vk.DestroyPipeline(device, _bloomDownsamplePipeline, null);
         if (_bloomUpsamplePipeline.Handle != 0) vk.DestroyPipeline(device, _bloomUpsamplePipeline, null);
-        if (_readbackPipeline.Handle != 0) vk.DestroyPipeline(device, _readbackPipeline, null);
-        _readbackPipeline = default;
         if (_taaPipeline.Handle != 0) vk.DestroyPipeline(device, _taaPipeline, null);
         if (_fsrEasuPipeline.Handle != 0) vk.DestroyPipeline(device, _fsrEasuPipeline, null);
         if (_dofPipeline.Handle != 0) vk.DestroyPipeline(device, _dofPipeline, null);
@@ -703,9 +692,9 @@ internal sealed unsafe class VulkanComputePostProcess(IVulkanPassHost host, int 
         return layout;
     }
 
-    private static Pipeline CreateComputePipeline(Vk vk, Device device, PipelineCache cache, PipelineLayout layout, string shaderResource, string name, System.Reflection.Assembly? assembly = null, string? overrideDirectory = null)
+    private static Pipeline CreateComputePipeline(Vk vk, Device device, PipelineCache cache, PipelineLayout layout, string shaderResource, string name, string? overrideDirectory = null)
     {
-        var module = VulkanShaderLoader.CreateModule(vk, device, shaderResource, assembly, overrideDirectory);
+        var module = VulkanShaderLoader.CreateModule(vk, device, shaderResource, overrideDirectory);
         try
         {
             byte* entry = stackalloc byte[5] { (byte)'m', (byte)'a', (byte)'i', (byte)'n', 0 };

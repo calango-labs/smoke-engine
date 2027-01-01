@@ -10,16 +10,14 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+. "$PSScriptRoot/gameplay-probe.ps1"
 
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../..')).Path
-$projectDir = Join-Path $PSScriptRoot 'Bench.OptionalGameplay'
 $benchRoot = Join-Path $repoRoot 'work/scene-layers-bench'
 if ([string]::IsNullOrWhiteSpace($RunId)) {
     $RunId = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + ([guid]::NewGuid().ToString('N').Substring(0, 8))
 }
 $runRoot = Join-Path $benchRoot (Join-Path 'runs' $RunId)
-$runReportPath = Join-Path $runRoot 'report.json'
-$latestReportPath = Join-Path $benchRoot 'report.json'
 
 function Get-GitTreeInfo {
     param([string]$RootPath)
@@ -83,22 +81,10 @@ else {
 
 New-Item -ItemType Directory -Force -Path $runRoot | Out-Null
 
-function Inspect-NativeMap {
-    param(
-        [string]$MapPath,
-        [string]$ProbeLabel,
-        [datetime]$NotBeforeUtc
-    )
-    if (-not (Test-Path -LiteralPath $MapPath -PathType Leaf)) {
-        throw "Native map not found for $ProbeLabel at $MapPath"
-    }
-    $mapItem = Get-Item -LiteralPath $MapPath
-    if ($mapItem.LastWriteTimeUtc -lt $NotBeforeUtc.AddSeconds(-2)) {
-        throw "Stale native map detected for $ProbeLabel at $MapPath (LastWriteTimeUtc=$($mapItem.LastWriteTimeUtc.ToString('o')), publishStartUtc=$($NotBeforeUtc.ToString('o')))."
-    }
-
-    [xml]$doc = Get-Content -LiteralPath $MapPath -Raw
-    $nodes = $doc.ObjectNodes.ChildNodes
+function Publish-And-MeasureProbe {
+    param([string]$ProbeName, [string]$PublishOutDir, [string]$ProbeLabel, [string]$ProbeSourceOverride)
+    $probe = Invoke-GameplayProbe -ProbeName $ProbeName -OutputDir $PublishOutDir -SourceRoot $ProbeSourceOverride
+    $nodes = $probe.Nodes
     $methods = @($nodes | Where-Object { $_.LocalName -eq 'MethodCode' })
     $hasInit = @($methods.Name -match 'Smoke_Hosting_GameScene__Initialize').Count -gt 0
     $hasDraw = @($methods.Name -match 'Smoke_Hosting_GameScene__Draw').Count -gt 0
@@ -111,9 +97,12 @@ function Inspect-NativeMap {
     $layerMethodBytes = if ($layerMethods.Count -gt 0) { ($layerMethods | Measure-Object -Property Length -Sum).Sum } else { 0 }
     $layerMetadataNodes = @($layerAllNodes | Where-Object { $_.LocalName -ne 'MethodCode' })
 
-    return [ordered]@{
-        mapPath = $MapPath
-        lastWriteTimeUtc = $mapItem.LastWriteTimeUtc.ToString('o')
+    $archive = Join-Path $runRoot "$ProbeLabel.map.xml"
+    Copy-Item -LiteralPath $probe.Map.FullName -Destination $archive -Force
+    $map = [ordered]@{
+        archivedMapPath = $archive
+        mapPath = $probe.Map.FullName
+        lastWriteTimeUtc = $probe.Map.LastWriteTimeUtc.ToString('o')
         methodCount = $methods.Count
         nativeMethodBytes = ($methods | Measure-Object -Property Length -Sum).Sum
         controlSymbolsPresent = [ordered]@{
@@ -126,66 +115,16 @@ function Inspect-NativeMap {
         sceneLayerMethodNames = @($layerMethods | ForEach-Object { $_.Name })
         sceneLayerAllSymbolCount = $layerAllNodes.Count
     }
-}
-
-function Publish-And-MeasureProbe {
-    param(
-        [string]$CsprojPath,
-        [string]$ProbeName,
-        [string]$AssemblyName,
-        [string]$PublishOutDir,
-        [string]$ProbeLabel,
-        [string]$ProbeSourceOverride = ''
-    )
-    $csprojDir = Split-Path -Parent $CsprojPath
-    $nativeDir = Join-Path $csprojDir 'obj/Release/net11.0/win-x64/native'
-    $mapPath = Join-Path $nativeDir "$AssemblyName.map.xml"
-    if (Test-Path -LiteralPath $nativeDir) {
-        Get-ChildItem -LiteralPath $nativeDir -Filter "$AssemblyName.*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-    }
-
-    $publishStartUtc = [datetime]::UtcNow
-    $publishArgs = @(
-        'publish', $CsprojPath,
-        '-c', 'Release',
-        '-r', 'win-x64',
-        '--self-contained',
-        '-o', $PublishOutDir,
-        "-p:Probe=$ProbeName"
-    )
-    if (-not [string]::IsNullOrWhiteSpace($ProbeSourceOverride)) {
-        $publishArgs += "-p:ProbeSource=$ProbeSourceOverride"
-    }
-
-    & dotnet @publishArgs | Out-Host
-    if ($LASTEXITCODE) { throw "$ProbeLabel publish failed (exit=$LASTEXITCODE)" }
-
-    $exePath = Join-Path $PublishOutDir "$AssemblyName.exe"
-    $rawJson = & $exePath
-    if ($LASTEXITCODE) { throw "$ProbeLabel execution failed (exit=$LASTEXITCODE)" }
-    $metrics = $rawJson | ConvertFrom-Json
-    $exeBytes = (Get-Item -LiteralPath $exePath).Length
-    $mapInfo = Inspect-NativeMap -MapPath $mapPath -ProbeLabel $ProbeLabel -NotBeforeUtc $publishStartUtc
-
-    $safeArchivedMap = Join-Path $runRoot (($ProbeLabel -replace '[^a-zA-Z0-9_-]', '_') + '.map.xml')
-    Copy-Item -LiteralPath $mapPath -Destination $safeArchivedMap -Force
-    $mapInfo.archivedMapPath = $safeArchivedMap
-
     return [ordered]@{
-        executablePath = $exePath
-        executableBytes = $exeBytes
-        map = $mapInfo
-        metrics = $metrics
+        executableBytes = $probe.ExecutableBytes
+        map = $map
+        metrics = $probe.Metrics
     }
 }
-
-$candidateCsproj = Join-Path $projectDir 'Bench.OptionalGameplay.csproj'
 
 # 1. Publish and run ScenePlain against candidate source tree.
 $plainCand = Publish-And-MeasureProbe `
-    -CsprojPath $candidateCsproj `
     -ProbeName 'ScenePlain' `
-    -AssemblyName 'Bench.ScenePlain' `
     -PublishOutDir (Join-Path $runRoot 'plain-candidate') `
     -ProbeLabel 'ScenePlain-candidate'
 
@@ -195,9 +134,7 @@ if ($plainCand.map.sceneLayerAllSymbolCount -ne 0) {
 
 # 2. Publish and run SceneLayers against candidate source tree.
 $layersActive = Publish-And-MeasureProbe `
-    -CsprojPath $candidateCsproj `
     -ProbeName 'SceneLayers' `
-    -AssemblyName 'Bench.SceneLayers' `
     -PublishOutDir (Join-Path $runRoot 'layers-active') `
     -ProbeLabel 'SceneLayers-active'
 
@@ -214,14 +151,8 @@ $baselineTreeInfo = $null
 
 if ($useBaseline) {
     $baselineTreeInfo = Get-GitTreeInfo -RootPath $resolvedBaselineRoot
-    $refProjDir = Join-Path $runRoot 'plain-reference-project'
-    New-Item -ItemType Directory -Force -Path $refProjDir | Out-Null
-    Copy-Item "$projectDir/ScenePlainProbe.cs", "$projectDir/Bench.OptionalGameplay.csproj" -Destination $refProjDir
-
     $plainBase = Publish-And-MeasureProbe `
-        -CsprojPath (Join-Path $refProjDir 'Bench.OptionalGameplay.csproj') `
         -ProbeName 'ScenePlain' `
-        -AssemblyName 'Bench.ScenePlain' `
         -PublishOutDir (Join-Path $runRoot 'plain-baseline') `
         -ProbeLabel 'ScenePlain-baseline' `
         -ProbeSourceOverride $baselineSrc
@@ -305,10 +236,7 @@ $report = [ordered]@{
     }
 }
 
-$jsonText = $report | ConvertTo-Json -Depth 12
-Set-Content -LiteralPath $runReportPath -Value $jsonText
-Set-Content -LiteralPath $latestReportPath -Value $jsonText
-Write-Output "Wrote report to $runReportPath (and $latestReportPath)"
+Write-ProbeReport $report $runRoot $benchRoot
 
 if ($useBaseline) {
     Write-Output "Comparison status: $comparisonStatus"

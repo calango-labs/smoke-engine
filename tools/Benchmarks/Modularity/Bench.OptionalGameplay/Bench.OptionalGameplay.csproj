@@ -8,31 +8,14 @@
     <IlcGenerateMapFile>true</IlcGenerateMapFile>
     <IsAotCompatible>true</IsAotCompatible>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AssemblyName Condition="'$(Probe)' != 'EmptyHost'">Bench.$(Probe)</AssemblyName>
   </PropertyGroup>
-  <PropertyGroup Condition="'$(Probe)' == 'ScenePlain'">
-    <AssemblyName>Bench.ScenePlain</AssemblyName>
-  </PropertyGroup>
-  <PropertyGroup Condition="'$(Probe)' == 'SceneLayers'">
-    <AssemblyName>Bench.SceneLayers</AssemblyName>
-  </PropertyGroup>
-  <PropertyGroup Condition="'$(Probe)' == 'ResidencyOnly'">
-    <AssemblyName>Bench.ResidencyOnly</AssemblyName>
-  </PropertyGroup>
-  <PropertyGroup Condition="'$(Probe)' == 'EquipmentOnly'">
-    <AssemblyName>Bench.EquipmentOnly</AssemblyName>
-  </PropertyGroup>
-  <PropertyGroup Condition="'$(Probe)' == 'IntegratedLoop'">
-    <AssemblyName>Bench.IntegratedLoop</AssemblyName>
-  </PropertyGroup>
+  <Target Name="ValidateProbe" BeforeTargets="PrepareForBuild">
+    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(Probe)', '^(EmptyHost|ScenePlain|SceneLayers|ResidencyOnly|EquipmentOnly|IntegratedLoop)$'))"
+           Text="Unknown gameplay probe '$(Probe)'." />
+  </Target>
   <ItemGroup>
-    <Compile Include="Program.cs" Condition="'$(Probe)' == 'EmptyHost'" />
-    <Compile Include="ScenePlainProbe.cs" Condition="'$(Probe)' == 'ScenePlain'" />
-    <Compile Include="SceneLayersProbe.cs" Condition="'$(Probe)' == 'SceneLayers'" />
-    <Compile Include="ResidencyOnlyProbe.cs" Condition="'$(Probe)' == 'ResidencyOnly'" />
-    <Compile Include="EquipmentOnlyProbe.cs" Condition="'$(Probe)' == 'EquipmentOnly'" />
-    <Compile Include="IntegratedLoopProbe.cs" Condition="'$(Probe)' == 'IntegratedLoop'" />
-  </ItemGroup>
-  <ItemGroup>
+    <Compile Include="$(Probe)Probe.cs" />
     <ProjectReference Include="$(ProbeSource)/Smoke.GameFramework/Smoke.GameFramework.csproj" />
     <ProjectReference Include="$(ProbeSource)/Smoke.Assets/Smoke.Assets.csproj" Condition="'$(Probe)' == 'EmptyHost'" />
   </ItemGroup>
