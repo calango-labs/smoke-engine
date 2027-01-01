@@ -38,6 +38,29 @@ public sealed class RendererStartupTests
         }
     }
 
+    [Fact]
+    public void MemoryBlocksStartSmallAndGrowToTheLimit()
+    {
+        const ulong mebibyte = 1024 * 1024;
+        const ulong limit = 32 * mebibyte;
+
+        Assert.Equal(VulkanMemoryBlockPool.MinBlockSize, VulkanMemoryBlockPool.NextBlockSize(0, 256, limit));
+        // A request larger than the minimum always fits in the block created for it.
+        Assert.Equal(4 * mebibyte, VulkanMemoryBlockPool.NextBlockSize(mebibyte, 3 * mebibyte, limit));
+
+        ulong reserved = 0;
+        var blocks = 0;
+        while (VulkanMemoryBlockPool.NextBlockSize(reserved, 256, limit) < limit)
+        {
+            reserved += VulkanMemoryBlockPool.NextBlockSize(reserved, 256, limit);
+            blocks++;
+        }
+
+        // Large scenes pay for a few extra allocations, and blocks never pass the limit.
+        Assert.InRange(blocks, 1, 6);
+        Assert.Equal(limit, VulkanMemoryBlockPool.NextBlockSize(40 * limit, 256, limit));
+    }
+
     // Split-sum GGX with 64 Hammersley samples, one sample at a time.
     private static (float Scale, float Bias) IntegrateReference(float nDotV, float roughness)
     {
