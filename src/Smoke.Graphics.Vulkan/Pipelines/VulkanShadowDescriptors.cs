@@ -254,6 +254,8 @@ internal sealed unsafe class VulkanShadowDescriptors(IVulkanPassHost host, int m
     {
         Array.Clear(_lastOpaqueColor);
         Array.Clear(_lastOpaqueDepth);
+        Array.Fill(_lastShadowMap, shadowArrayView);
+        Array.Fill(_lastLocalShadowAtlas, localShadowAtlasView);
         var imageInfo = new DescriptorImageInfo { ImageView = shadowArrayView, ImageLayout = ImageLayout.ShaderReadOnlyOptimal };
         var atlasImageInfo = new DescriptorImageInfo { ImageView = localShadowAtlasView, ImageLayout = ImageLayout.ShaderReadOnlyOptimal };
         var brdfInfo = new DescriptorImageInfo { Sampler = iblResources.BrdfLutSampler, ImageView = iblResources.BrdfLutView, ImageLayout = ImageLayout.ShaderReadOnlyOptimal };
@@ -444,50 +446,39 @@ internal sealed unsafe class VulkanShadowDescriptors(IVulkanPassHost host, int m
         host.Vk.UpdateDescriptorSets(host.Device, (uint)(InitialWrites * maxFramesInFlight), writes, 0, null);
     }
 
-    public void UpdateShadowMapView(ImageView shadowArrayView)
-    {
-        Array.Clear(_lastOpaqueColor);
-        Array.Clear(_lastOpaqueDepth);
-        var imageInfo = new DescriptorImageInfo { ImageView = shadowArrayView, ImageLayout = ImageLayout.ShaderReadOnlyOptimal };
-        var writes = stackalloc WriteDescriptorSet[2 * maxFramesInFlight];
-        for (var slot = 0; slot < maxFramesInFlight; slot++)
-        {
-            for (var view = 0; view < 2; view++)
-            {
-                writes[slot * 2 + view] = new WriteDescriptorSet
-                {
-                    SType = StructureType.WriteDescriptorSet,
-                    DstSet = _sets[slot],
-                    DstBinding = view == 0 ? 0u : 10u,
-                    DescriptorCount = 1,
-                    DescriptorType = DescriptorType.CombinedImageSampler,
-                    PImageInfo = &imageInfo
-                };
-            }
-        }
-        host.Vk.UpdateDescriptorSets(host.Device, (uint)(2 * maxFramesInFlight), writes, 0, null);
-    }
-
     private readonly ImageView[] _lastOpaqueColor = new ImageView[maxFramesInFlight];
     private readonly ImageView[] _lastOpaqueDepth = new ImageView[maxFramesInFlight];
 
-    public void UpdateLocalShadowAtlasView(ImageView localShadowAtlasView)
+    private readonly ImageView[] _lastShadowMap = new ImageView[maxFramesInFlight];
+    private readonly ImageView[] _lastLocalShadowAtlas = new ImageView[maxFramesInFlight];
+
+    /// <summary>
+    /// Points the current frame's set at the shadow images when they were replaced. Only this set is free to change, because the
+    /// other one may belong to a frame in flight.
+    /// </summary>
+    public void BindShadowImages(ImageView shadowMap, ImageView localShadowAtlas)
     {
-        var imageInfo = new DescriptorImageInfo { ImageView = localShadowAtlasView, ImageLayout = ImageLayout.ShaderReadOnlyOptimal };
-        var writes = stackalloc WriteDescriptorSet[maxFramesInFlight];
-        for (var slot = 0; slot < maxFramesInFlight; slot++)
+        var slot = host.FrameIndex;
+        if (_lastShadowMap[slot].Handle == shadowMap.Handle && _lastLocalShadowAtlas[slot].Handle == localShadowAtlas.Handle)
+            return;
+        _lastShadowMap[slot] = shadowMap;
+        _lastLocalShadowAtlas[slot] = localShadowAtlas;
+        var shadowInfo = new DescriptorImageInfo { ImageView = shadowMap, ImageLayout = ImageLayout.ShaderReadOnlyOptimal };
+        var atlasInfo = new DescriptorImageInfo { ImageView = localShadowAtlas, ImageLayout = ImageLayout.ShaderReadOnlyOptimal };
+        var writes = stackalloc WriteDescriptorSet[3];
+        for (var i = 0; i < 3; i++)
         {
-            writes[slot] = new WriteDescriptorSet
+            writes[i] = new WriteDescriptorSet
             {
                 SType = StructureType.WriteDescriptorSet,
-                DstSet = _sets[slot],
-                DstBinding = 4,
+                DstSet = CurrentSet,
+                DstBinding = i switch { 0 => 0u, 1 => 10u, _ => 4u },
                 DescriptorCount = 1,
                 DescriptorType = DescriptorType.CombinedImageSampler,
-                PImageInfo = &imageInfo
+                PImageInfo = i == 2 ? &atlasInfo : &shadowInfo
             };
         }
-        host.Vk.UpdateDescriptorSets(host.Device, (uint)maxFramesInFlight, writes, 0, null);
+        host.Vk.UpdateDescriptorSets(host.Device, 3, writes, 0, null);
     }
 
     public void UpdateCloudShadowView(DescriptorImageInfo cloudShadow)

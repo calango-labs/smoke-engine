@@ -11,7 +11,7 @@ namespace Smoke.Graphics.Vulkan;
 /// rendered as one indirect strip draw per LOD via dedicated GrassFlow-inspired vertex/fragment shaders and optional LOD0
 /// directional shadow casting.
 /// </summary>
-internal sealed unsafe class VulkanGrassFieldPass(IVulkanPassHost host, int maxFramesInFlight)
+internal sealed unsafe class VulkanGrassFieldPass(IVulkanPassHost host, int maxFramesInFlight) : IDisposable
 {
     public const int LodCount = 3;
     private const int BladeBytes = 36;
@@ -93,7 +93,14 @@ internal sealed unsafe class VulkanGrassFieldPass(IVulkanPassHost host, int maxF
         _hasPrevCamera = false;
     }
 
-    /// <summary>Replaces the field. The caller has waited for the frames in flight.</summary>
+    /// <summary>An empty pass that keeps the interactors.</summary>
+    public VulkanGrassFieldPass CreateSuccessor() => new(host, maxFramesInFlight)
+    {
+        _interactors = _interactors,
+        _interactorCount = _interactorCount
+    };
+
+    /// <summary>Sets the field of a pass that no submitted frame has drawn.</summary>
     public void SetField(GrassFieldDescription? field)
     {
         DestroyResources();
@@ -232,6 +239,8 @@ internal sealed unsafe class VulkanGrassFieldPass(IVulkanPassHost host, int maxF
         _graphics = default;
         _shadow = default;
     }
+
+    void IDisposable.Dispose() => Destroy();
 
     public void Destroy()
     {
