@@ -5,6 +5,7 @@ using Smoke.Graphics.Abstractions;
 using System.Buffers.Binary;
 using System.Globalization;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -21,6 +22,7 @@ public static class GlbWorldPipeline
     private const uint JsonChunk = 0x4E4F534A;
     private const uint BinaryChunk = 0x004E4942;
     private const int VertexStrideBytes = 60; // MeshVertex layout: pos(12)+color(12)+norm(12)+uv(8)+tan(16)
+    private const string RegionHashPlaceholder = "0000000000000000";
     private const string EstimationFormulaDoc =
         "CPU bytes = sum(uniqueVertices*60 + uniqueIndices*4 + decodedRgba8Pixels); " +
         "GPU bytes = sum(uniqueVertices*60 + uniqueIndices*4 + textureBaseBytes * (1.333 when mipmaps enabled else 1.0)); " +
@@ -49,7 +51,6 @@ public static class GlbWorldPipeline
     private sealed record AnalyzedRegion(
         RegionSource Source,
         long FileBytes,
-        string RegionHash,
         CookedWorldRegion Region,
         WorldRegionStats Stats,
         CookedWorldMarkerSummary[] Portals,
@@ -154,13 +155,18 @@ public static class GlbWorldPipeline
                 cancellationToken.ThrowIfCancellationRequested();
                 var targetPath = Path.Combine(fullOutput, assetWork.RelativePath.Replace('/', Path.DirectorySeparatorChar));
                 var existed = File.Exists(targetPath);
+                var previousAsset = previousIndex?.FindSharedAsset(assetWork.AssetHash);
+                var recordedSha256 = previousAsset?.ContentSha256;
+                var contentSha256 = existed && recordedSha256 is not null
+                    ? await ComputeFileSha256Async(targetPath, cancellationToken).ConfigureAwait(false)
+                    : null;
 
-                if (existed)
+                if (contentSha256 is not null && string.Equals(contentSha256, recordedSha256, StringComparison.Ordinal))
                 {
                     reusedAssets++;
                     decisions.Add(new WorldCookAssetDecision(
                         "asset", assetWork.MeshName, assetWork.AssetHash, WorldCookAction.Reused,
-                        "Content, options, and format version hash matched existing cooked .smasset."));
+                        "Content, options, and format version hash matched and the existing .smasset is intact."));
                 }
                 else
                 {
@@ -168,16 +174,15 @@ public static class GlbWorldPipeline
                     await assetWork.Asset.WriteCookedAsync(stagedAsset, cancellationToken, options.CompressTextures).ConfigureAwait(false);
                     cancellationToken.ThrowIfCancellationRequested();
 
-                    // Move atomically into assetsDir without clobbering concurrent readers
-                    if (!File.Exists(targetPath))
-                        File.Move(stagedAsset, targetPath, overwrite: false);
-                    else
-                        File.Delete(stagedAsset);
+                    contentSha256 = await ComputeFileSha256Async(stagedAsset, cancellationToken).ConfigureAwait(false);
+                    File.Move(stagedAsset, targetPath, overwrite: true);
 
                     preparedAssets++;
-                    var reason = previousIndex is not null && previousIndex.OptionsHash != optionsHash
-                        ? "Cook options changed; invalidated and rebuilt .smasset."
-                        : "New or modified mesh/material/texture content hash.";
+                    var reason = existed || previousAsset is not null
+                        ? "Existing .smasset is missing, damaged or has no recorded content hash; rebuilt."
+                        : previousIndex is not null && previousIndex.OptionsHash != optionsHash
+                            ? "Cook options changed; invalidated and rebuilt .smasset."
+                            : "New or modified mesh/material/texture content hash.";
                     decisions.Add(new WorldCookAssetDecision(
                         "asset", assetWork.MeshName, assetWork.AssetHash, WorldCookAction.Prepared, reason));
                 }
@@ -194,7 +199,8 @@ public static class GlbWorldPipeline
                     assetWork.TextureCount,
                     compressedBytes,
                     assetWork.EstimatedCpuBytes,
-                    assetWork.EstimatedGpuBytes));
+                    assetWork.EstimatedGpuBytes,
+                    contentSha256));
             }
 
             var regionEntries = new List<CookedWorldRegionEntry>(analyzedRegions.Count);
@@ -204,44 +210,50 @@ public static class GlbWorldPipeline
             foreach (var region in analyzedRegions.OrderBy(static r => r.Source.RegionId, StringComparer.Ordinal))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var payloadRelPath = $"regions/{SanitizeFileToken(region.Source.RegionId)}-{region.RegionHash}.smregion.json";
+                // Hashed here because only a world without errors is sure to be serializable.
+                var regionHash = ComputeSha256Hex16(region.Region.ToUtf8Bytes());
+                var payload = region.Region with { RegionHash = regionHash };
+                var payloadRelPath = $"regions/{SanitizeFileToken(region.Source.RegionId)}-{regionHash}.smregion.json";
                 var targetRegionPath = Path.Combine(fullOutput, payloadRelPath.Replace('/', Path.DirectorySeparatorChar));
                 var prevRegion = previousIndex?.FindRegion(region.Source.RegionId);
 
-                if (File.Exists(targetRegionPath) &&
-                    prevRegion is not null &&
-                    string.Equals(prevRegion.RegionHash, region.RegionHash, StringComparison.Ordinal) &&
-                    string.Equals(previousIndex?.OptionsHash, optionsHash, StringComparison.Ordinal))
+                var existed = File.Exists(targetRegionPath);
+                var unchanged = prevRegion is not null &&
+                    string.Equals(prevRegion.RegionHash, regionHash, StringComparison.Ordinal) &&
+                    string.Equals(previousIndex?.OptionsHash, optionsHash, StringComparison.Ordinal);
+
+                if (unchanged && existed &&
+                    (await File.ReadAllBytesAsync(targetRegionPath, cancellationToken).ConfigureAwait(false))
+                        .AsSpan().SequenceEqual(payload.ToUtf8Bytes()))
                 {
                     reusedRegions++;
                     decisions.Add(new WorldCookAssetDecision(
-                        "region", region.Source.RegionId, region.RegionHash, WorldCookAction.Reused,
+                        "region", region.Source.RegionId, regionHash, WorldCookAction.Reused,
                         "Region content, shared asset hashes, and cook options unchanged."));
                 }
                 else
                 {
-                    var stagedRegion = Path.Combine(stagingDir, $"{SanitizeFileToken(region.Source.RegionId)}-{region.RegionHash}.smregion.json");
-                    await region.Region.SaveAsync(stagedRegion, cancellationToken).ConfigureAwait(false);
+                    var stagedRegion = Path.Combine(stagingDir, $"{SanitizeFileToken(region.Source.RegionId)}-{regionHash}.smregion.json");
+                    await payload.SaveAsync(stagedRegion, cancellationToken).ConfigureAwait(false);
                     cancellationToken.ThrowIfCancellationRequested();
-                    if (!File.Exists(targetRegionPath))
-                        File.Move(stagedRegion, targetRegionPath, overwrite: false);
-                    else
-                        File.Delete(stagedRegion);
+                    File.Move(stagedRegion, targetRegionPath, overwrite: true);
 
                     preparedRegions++;
-                    var reason = prevRegion is null
-                        ? "Region prepared for the first time."
-                        : previousIndex?.OptionsHash != optionsHash
-                            ? "Cook options changed; region invalidated and rebuilt."
-                            : "Localized entity/transform/resource change detected in region.";
+                    var reason = unchanged
+                        ? "Existing region payload is missing or damaged; rebuilt."
+                        : prevRegion is null
+                            ? "Region prepared for the first time."
+                            : previousIndex?.OptionsHash != optionsHash
+                                ? "Cook options changed; region invalidated and rebuilt."
+                                : "Localized entity/transform/resource change detected in region.";
                     decisions.Add(new WorldCookAssetDecision(
-                        "region", region.Source.RegionId, region.RegionHash, WorldCookAction.Prepared, reason));
+                        "region", region.Source.RegionId, regionHash, WorldCookAction.Prepared, reason));
                 }
 
                 var regionPayloadBytes = new FileInfo(targetRegionPath).Length;
                 regionEntries.Add(new CookedWorldRegionEntry(
                     region.Source.RegionId,
-                    region.RegionHash,
+                    regionHash,
                     payloadRelPath,
                     region.Region.BoundsMin,
                     region.Region.BoundsMax,
@@ -254,7 +266,7 @@ public static class GlbWorldPipeline
                     region.Stats.EstimatedGpuBytes,
                     region.Portals));
 
-                worldHashBuilder.Append(region.Source.RegionId).Append(':').Append(region.RegionHash).Append('|');
+                worldHashBuilder.Append(region.Source.RegionId).Append(':').Append(regionHash).Append('|');
             }
 
             var worldHash = ComputeSha256Hex16(worldHashBuilder.ToString());
@@ -689,12 +701,10 @@ public static class GlbWorldPipeline
                 Field: "images"));
             return null;
         }
-        var imageHashes = new string[images.Length];
         var seenImageHashes = new Dictionary<string, int>(StringComparer.Ordinal);
         for (var i = 0; i < images.Length; i++)
         {
             var imgHash = ComputeSha256Hex16(images[i].Bytes.Span);
-            imageHashes[i] = imgHash;
             globalTextureHashes.Add(imgHash);
             if (seenImageHashes.TryGetValue(imgHash, out var firstIndex))
             {
@@ -732,6 +742,10 @@ public static class GlbWorldPipeline
                     RelativeFile: source.RelativePath, RegionId: source.RegionId, Field: "textures", ObservedValue: t.ToString(CultureInfo.InvariantCulture)));
             }
         }
+
+        var decodedImageHashes = new string[decodedImages.Length];
+        for (var i = 0; i < decodedImages.Length; i++)
+            decodedImageHashes[i] = StaticModelAsset.ComputeImageHash(in decodedImages[i]);
 
         // Validate each unique mesh once (never duplicate shared mesh diagnostics per instance)
         var meshAssetWork = new PreparedAssetWork[meshes.Length];
@@ -799,7 +813,7 @@ public static class GlbWorldPipeline
             }
 
             // Build self-contained StaticModelAsset for this unique mesh so shared assets deduplicate across regions!
-            var assetWork = BuildStandaloneMeshAsset(mesh, materials, textures, decodedImages, imageHashes, options);
+            var assetWork = BuildStandaloneMeshAsset(mesh, materials, textures, decodedImages, decodedImageHashes, options);
             meshAssetWork[m] = assetWork;
             uniqueVertices += assetWork.VertexCount;
             uniqueTriangles += assetWork.TriangleCount;
@@ -1097,24 +1111,10 @@ public static class GlbWorldPipeline
         var finalMin = source.IndexBoundsMin ?? regionMin;
         var finalMax = source.IndexBoundsMax ?? regionMax;
 
-        // Deterministic region hash reflecting content, entities, and shared asset hashes
-        var regionHashInput = new StringBuilder();
-        regionHashInput.Append(source.RegionId).Append('|').Append(ComputeSha256Hex16(bytes)).Append('|');
-        foreach (var h in regionSharedHashes.OrderBy(static x => x, StringComparer.Ordinal))
-            regionHashInput.Append(h).Append(',');
-        // Only regions that use these features change hash, so earlier cooks of other regions stay valid.
-        for (var i = 0; i < entities.Length; i++)
-        {
-            if (entities[i].HasMeshCollider || entities[i].SurfaceTag != 0)
-                regionHashInput.Append('|').Append(i).Append(':').Append(entities[i].HasMeshCollider ? 'm' : 'b')
-                    .Append(entities[i].SurfaceTag);
-        }
-        var regionHash = ComputeSha256Hex16(regionHashInput.ToString());
-
         var cookedRegion = new CookedWorldRegion(
             CookedWorldRegion.CurrentVersion,
             source.RegionId,
-            regionHash,
+            RegionHashPlaceholder,
             finalMin,
             finalMax,
             entities);
@@ -1143,7 +1143,6 @@ public static class GlbWorldPipeline
         return new AnalyzedRegion(
             source,
             bytes.Length,
-            regionHash,
             cookedRegion,
             stats,
             [.. portals],
@@ -1255,7 +1254,8 @@ public static class GlbWorldPipeline
             [.. localMaterials]);
 
         var staticModel = new StaticModelAsset(meshData, [.. localImages], [.. localTextures]);
-        var assetHash = ComputeMeshAssetHash(meshData, localImageHashes, options);
+        var recipe = $"smasset-v{StaticModelAsset.CookedVersion}{StaticModelAsset.CookedLayoutTag}|c={options.CompressTextures}|m={options.GenerateMipmaps}|";
+        var assetHash = staticModel.ComputeCookedContentHash(recipe, CollectionsMarshal.AsSpan(localImageHashes));
         var relPath = $"assets/{assetHash}{StaticModelAsset.CookedExtension}";
 
         var vertBytes = (long)mesh.Vertices.Length * VertexStrideBytes;
@@ -1639,32 +1639,6 @@ public static class GlbWorldPipeline
         return ComputeSha256Hex16(raw);
     }
 
-    private static string ComputeMeshAssetHash(MeshData mesh, List<string> imageHashes, WorldCookOptions options)
-    {
-        using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        var header = $"smasset-v{StaticModelAsset.CookedVersion}{StaticModelAsset.CookedLayoutTag}|c={options.CompressTextures}|m={options.GenerateMipmaps}|";
-        hasher.AppendData(Encoding.UTF8.GetBytes(header));
-
-        var verts = System.Runtime.InteropServices.MemoryMarshal.AsBytes(mesh.Vertices.Span);
-        hasher.AppendData(verts);
-        var indices = System.Runtime.InteropServices.MemoryMarshal.AsBytes(mesh.Indices.Span);
-        hasher.AppendData(indices);
-
-        foreach (var mat in mesh.Materials.Span)
-        {
-            var ms = string.Create(CultureInfo.InvariantCulture,
-                $"{mat.Red:R},{mat.Green:R},{mat.Blue:R},{mat.Alpha:R},{mat.Metallic:R},{mat.Roughness:R},{mat.DoubleSided},{mat.AlphaMode}|");
-            hasher.AppendData(Encoding.UTF8.GetBytes(ms));
-        }
-
-        foreach (var ih in imageHashes)
-            hasher.AppendData(Encoding.UTF8.GetBytes(ih));
-
-        Span<byte> hash = stackalloc byte[32];
-        hasher.GetHashAndReset(hash);
-        return Convert.ToHexString(hash[..8]).ToLowerInvariant();
-    }
-
     private static string ComputeSha256Hex16(string text) => ComputeSha256Hex16(Encoding.UTF8.GetBytes(text));
 
     private static string ComputeSha256Hex16(ReadOnlySpan<byte> data)
@@ -1672,6 +1646,14 @@ public static class GlbWorldPipeline
         Span<byte> hash = stackalloc byte[32];
         SHA256.HashData(data, hash);
         return Convert.ToHexString(hash[..8]).ToLowerInvariant();
+    }
+
+    /// <summary>SHA-256 of a file's bytes, as recorded in <see cref="CookedSharedAssetEntry.ContentSha256"/>.</summary>
+    internal static async Task<string> ComputeFileSha256Async(string path, CancellationToken cancellationToken)
+    {
+        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.Asynchronous);
+        var hash = await SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false);
+        return Convert.ToHexString(hash).ToLowerInvariant();
     }
 
     private static string SanitizeFileToken(string value)

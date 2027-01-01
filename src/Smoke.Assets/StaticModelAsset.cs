@@ -6,6 +6,8 @@ using System.IO.Compression;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 namespace Smoke.Assets;
@@ -23,6 +25,10 @@ public sealed record StaticModelAsset(MeshData Mesh, RgbaTextureImage[] Images, 
     private const int MaximumColliders = 4096;
     private const int MaximumMetadataBytes = 16 * 1024 * 1024;
     private const int MaximumTextureBytes = 256 * 1024 * 1024;
+
+    // Zip entries default to the current time, which would make identical cooks differ. 1980 is the zip minimum, and
+    // the format stores these clock fields as given, without a time zone conversion.
+    private static readonly DateTimeOffset CookedEntryTime = new(1980, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     /// <summary>Optional mid-distance LOD1 mesh when authored with explicit <c>_LOD1</c> suffixes.</summary>
     public MeshData? Lod1Mesh { get; init; }
@@ -311,12 +317,8 @@ public sealed record StaticModelAsset(MeshData Mesh, RgbaTextureImage[] Images, 
         return AtomicFile.ReplaceAsync(path, (stream, token) =>
         {
             using var archive = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true);
-            using (var metadata = archive.CreateEntry("model.json", CompressionLevel.Fastest).Open())
-                JsonSerializer.Serialize(metadata, new CookedModelMetadata(CookedVersion, Mesh.Name,
-                    Mesh.Primitives.ToArray(), Mesh.Materials.ToArray(), Textures, Images.Length,
-                    Lod1Mesh?.Primitives.ToArray(), Lod2Mesh?.Primitives.ToArray(),
-                    Sockets.IsEmpty ? null : CookedSocketEntry.FromSockets(Sockets.Span)),
-                    AssetJsonContext.Default.CookedModelMetadata);
+            using (var metadata = CreateEntry(archive, "model.json", CompressionLevel.Fastest))
+                JsonSerializer.Serialize(metadata, CreateCookedMetadata(Mesh.Name), AssetJsonContext.Default.CookedModelMetadata);
             WriteArray(archive, "vertices.bin", Mesh.Vertices.Span);
             WriteArray(archive, "indices.bin", Mesh.Indices.Span);
             if (!Colliders.IsEmpty)
@@ -334,7 +336,7 @@ public sealed record StaticModelAsset(MeshData Mesh, RgbaTextureImage[] Images, 
             for (var index = 0; index < Images.Length; index++)
             {
                 token.ThrowIfCancellationRequested();
-                using var texture = archive.CreateEntry($"textures/{index}.smkt", CompressionLevel.NoCompression).Open();
+                using var texture = CreateEntry(archive, $"textures/{index}.smkt", CompressionLevel.NoCompression);
                 var format = compressTextures
                     ? SelectGpuTextureFormat(index, Mesh.Materials.Span, Textures, Images[index])
                     : TexturePixelFormat.Rgba8;
@@ -360,12 +362,8 @@ public sealed record StaticModelAsset(MeshData Mesh, RgbaTextureImage[] Images, 
             using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536))
             using (var archive = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: false))
             {
-                using (var metadata = archive.CreateEntry("model.json", CompressionLevel.Fastest).Open())
-                    JsonSerializer.Serialize(metadata, new CookedModelMetadata(CookedVersion, Mesh.Name,
-                        Mesh.Primitives.ToArray(), Mesh.Materials.ToArray(), Textures, Images.Length,
-                        Lod1Mesh?.Primitives.ToArray(), Lod2Mesh?.Primitives.ToArray(),
-                        Sockets.IsEmpty ? null : CookedSocketEntry.FromSockets(Sockets.Span)),
-                        AssetJsonContext.Default.CookedModelMetadata);
+                using (var metadata = CreateEntry(archive, "model.json", CompressionLevel.Fastest))
+                    JsonSerializer.Serialize(metadata, CreateCookedMetadata(Mesh.Name), AssetJsonContext.Default.CookedModelMetadata);
                 WriteArray(archive, "vertices.bin", Mesh.Vertices.Span);
                 WriteArray(archive, "indices.bin", Mesh.Indices.Span);
                 if (!Colliders.IsEmpty)
@@ -382,7 +380,7 @@ public sealed record StaticModelAsset(MeshData Mesh, RgbaTextureImage[] Images, 
                 }
                 for (var index = 0; index < Images.Length; index++)
                 {
-                    using var texture = archive.CreateEntry($"textures/{index}.smkt", CompressionLevel.NoCompression).Open();
+                    using var texture = CreateEntry(archive, $"textures/{index}.smkt", CompressionLevel.NoCompression);
                     CookedTexture.FromGpuImage(in Images[index]).Write(texture);
                 }
             }
@@ -393,6 +391,86 @@ public sealed record StaticModelAsset(MeshData Mesh, RgbaTextureImage[] Images, 
             try { File.Delete(tempPath); } catch { }
             throw;
         }
+    }
+
+    /// <summary>Hashes everything of a decoded image that reaches its cooked texture.</summary>
+    internal static string ComputeImageHash(in RgbaTextureImage image)
+    {
+        using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        Span<byte> header = stackalloc byte[6 * sizeof(int)];
+        BinaryPrimitives.WriteInt32LittleEndian(header, image.Width);
+        BinaryPrimitives.WriteInt32LittleEndian(header[4..], image.Height);
+        BinaryPrimitives.WriteInt32LittleEndian(header[8..], (int)image.ColorSpace);
+        BinaryPrimitives.WriteInt32LittleEndian(header[12..], (int)image.PixelFormat);
+        BinaryPrimitives.WriteInt32LittleEndian(header[16..], image.MipCount);
+        BinaryPrimitives.WriteInt32LittleEndian(header[20..], image.LayerCount);
+        hasher.AppendData(header);
+        hasher.AppendData(image.Pixels.Span);
+        return Convert.ToHexString(hasher.GetHashAndReset()).ToLowerInvariant();
+    }
+
+    /// <summary>
+    /// Name of the cooked file for this model under <paramref name="recipe"/>. It hashes the same metadata the file
+    /// stores, so a new field cannot be forgotten. The mesh name is excluded so that renames keep deduplication.
+    /// </summary>
+    internal string ComputeCookedContentHash(string recipe, ReadOnlySpan<string> imageHashes)
+    {
+        if (imageHashes.Length != Images.Length)
+            throw new ArgumentException("One hash per image is required.", nameof(imageHashes));
+
+        using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        AppendSection(hasher, Encoding.UTF8.GetBytes(recipe));
+        AppendSection(hasher, JsonSerializer.SerializeToUtf8Bytes(CreateCookedMetadata(string.Empty),
+            AssetJsonContext.Default.CookedModelMetadata));
+        AppendSection(hasher, MemoryMarshal.AsBytes(Mesh.Vertices.Span));
+        AppendSection(hasher, MemoryMarshal.AsBytes(Mesh.Indices.Span));
+        AppendSection(hasher, MemoryMarshal.AsBytes(Colliders.Span));
+        AppendMesh(hasher, Lod1Mesh);
+        AppendMesh(hasher, Lod2Mesh);
+        foreach (var imageHash in imageHashes)
+            AppendSection(hasher, Encoding.UTF8.GetBytes(imageHash));
+
+        Span<byte> hash = stackalloc byte[32];
+        hasher.GetHashAndReset(hash);
+        return Convert.ToHexString(hash[..8]).ToLowerInvariant();
+
+        static void AppendMesh(IncrementalHash hasher, MeshData? mesh)
+        {
+            if (mesh is null)
+            {
+                // A length no real section has, so an absent LOD differs from an empty one.
+                AppendLength(hasher, -1);
+                AppendLength(hasher, -1);
+                return;
+            }
+            AppendSection(hasher, MemoryMarshal.AsBytes(mesh.Vertices.Span));
+            AppendSection(hasher, MemoryMarshal.AsBytes(mesh.Indices.Span));
+        }
+
+        static void AppendSection(IncrementalHash hasher, ReadOnlySpan<byte> data)
+        {
+            AppendLength(hasher, data.Length);
+            hasher.AppendData(data);
+        }
+
+        static void AppendLength(IncrementalHash hasher, int length)
+        {
+            Span<byte> bytes = stackalloc byte[sizeof(int)];
+            BinaryPrimitives.WriteInt32LittleEndian(bytes, length);
+            hasher.AppendData(bytes);
+        }
+    }
+
+    private CookedModelMetadata CreateCookedMetadata(string name) => new(CookedVersion, name,
+        Mesh.Primitives.ToArray(), Mesh.Materials.ToArray(), Textures, Images.Length,
+        Lod1Mesh?.Primitives.ToArray(), Lod2Mesh?.Primitives.ToArray(),
+        Sockets.IsEmpty ? null : CookedSocketEntry.FromSockets(Sockets.Span));
+
+    private static Stream CreateEntry(ZipArchive archive, string name, CompressionLevel compressionLevel)
+    {
+        var entry = archive.CreateEntry(name, compressionLevel);
+        entry.LastWriteTime = CookedEntryTime;
+        return entry.Open();
     }
 
     private static StaticModelAsset ReadCooked(string path)
@@ -479,7 +557,7 @@ public sealed record StaticModelAsset(MeshData Mesh, RgbaTextureImage[] Images, 
         Span<byte> header = stackalloc byte[ArrayFrameHeaderSize];
         BinaryPrimitives.WriteInt32LittleEndian(header[1..], rawBytes.Length);
 
-        using var stream = archive.CreateEntry(name, CompressionLevel.NoCompression).Open();
+        using var stream = CreateEntry(archive, name, CompressionLevel.NoCompression);
         if (rawBytes.Length > 0)
         {
             var maxLength = checked((int)ZstandardEncoder.GetMaxCompressedLength(rawBytes.Length));
