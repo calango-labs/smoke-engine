@@ -37,8 +37,10 @@ public sealed class SkinnedMeshData
 {
     /// <summary>Upper bound on palette entries per skinned mesh.</summary>
     public const int MaximumJoints = 256;
+    public const int MaximumLods = 8;
 
     private readonly MeshSkinWeights[] _weights;
+    private readonly SkinnedMeshLod[] _lods = [];
 
     public SkinnedMeshData(MeshData mesh, MeshSkinWeights[] weights, int jointCount)
         : this(mesh, weights, jointCount, takeOwnership: false)
@@ -73,7 +75,44 @@ public sealed class SkinnedMeshData
         _weights = takeOwnership ? weights : (MeshSkinWeights[])weights.Clone();
     }
 
+    private SkinnedMeshData(SkinnedMeshData source, SkinnedMeshLod[] lods)
+    {
+        Mesh = source.Mesh;
+        JointCount = source.JointCount;
+        _weights = source._weights;
+        _lods = lods;
+    }
+
+    /// <summary>Returns a mesh that shares this geometry and has the given levels of detail in place of any it had.</summary>
+    /// <remarks>Meshes built from this one, such as merged or masked meshes, do not keep the levels. Add them to the final mesh.</remarks>
+    /// <param name="lods">The levels, from the largest screen size to the smallest.</param>
+    /// <exception cref="ArgumentException">A level does not fit this mesh, or the screen sizes do not decrease.</exception>
+    public SkinnedMeshData WithLods(params ReadOnlySpan<SkinnedMeshLod> lods)
+    {
+        if (lods.Length > MaximumLods)
+            throw new ArgumentException($"A skinned mesh has at most {MaximumLods} levels of detail.", nameof(lods));
+        for (var i = 0; i < lods.Length; i++)
+        {
+            ArgumentNullException.ThrowIfNull(lods[i], nameof(lods));
+            if (i > 0 && lods[i].ScreenSize >= lods[i - 1].ScreenSize)
+                throw new ArgumentException("Each level of detail needs a smaller screen size than the one before it.", nameof(lods));
+            foreach (var index in lods[i].Indices.Span)
+            {
+                if (index >= Mesh.Vertices.Length)
+                    throw new ArgumentException($"Level of detail {i} uses vertex {index}, but the mesh has {Mesh.Vertices.Length}.", nameof(lods));
+            }
+            foreach (ref readonly var primitive in lods[i].Primitives.Span)
+            {
+                if (primitive.MaterialIndex >= Mesh.Materials.Length)
+                    throw new ArgumentException($"Level of detail {i} uses material {primitive.MaterialIndex}, but the mesh has {Mesh.Materials.Length}.", nameof(lods));
+            }
+        }
+        return new SkinnedMeshData(this, lods.ToArray());
+    }
+
     public MeshData Mesh { get; }
+    /// <summary>Simpler triangle lists for instances that are small on screen. Empty unless <see cref="WithLods"/> added them.</summary>
+    public ReadOnlyMemory<SkinnedMeshLod> Lods => _lods;
     public int JointCount { get; }
     public ReadOnlyMemory<MeshSkinWeights> Weights => _weights;
 

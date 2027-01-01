@@ -5,9 +5,11 @@ namespace Smoke.Platform.Tests;
 
 public sealed partial class VisualVulkanCaptureTests
 {
-    [Fact]
+    [Theory]
+    [InlineData("render-characters")]
+    [InlineData("render-characters-lod")]
     [Trait("Category", "VisualVulkan")]
-    public async Task AnimatedCharactersDrawWithoutAllocating()
+    public async Task AnimatedCharactersDrawWithoutAllocating(string scenario)
     {
         EnsureVulkanOrSkipOrFail();
         var root = Directory.CreateTempSubdirectory("smoke-perf-");
@@ -15,7 +17,7 @@ public sealed partial class VisualVulkanCaptureTests
         {
             var output = Path.Combine(root.FullName, "run");
             Assert.Equal(0, await Smoke.Perf.Program.Main([
-                "measure", "--scenario", "render-characters", "--entities", "6", "--warmup", "20",
+                "measure", "--scenario", scenario, "--entities", "6", "--warmup", "20",
                 "--frames", "60", "--runs", "1", "--width", "320", "--height", "180", "--output", output]));
             var report = PerformanceReportSerializer.ReadFromFile(Path.Combine(output, "measurement.json"));
             var run = Assert.Single(report.Runs);

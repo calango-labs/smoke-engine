@@ -27,6 +27,9 @@ public readonly record struct MeshSimplificationOptions()
     /// <summary>Runs post-transform vertex cache optimization and sequential compaction on the simplified output.</summary>
     public bool OptimizeVertexCache { get; init; } = true;
 
+    /// <summary>Collapses edges onto one of their ends and returns the input vertices, so the output indices also work with the input mesh.</summary>
+    internal bool KeepVertices { get; init; }
+
     internal void Validate()
     {
         if (!float.IsFinite(TargetRatio) || TargetRatio is <= 0f or > 1f)
@@ -346,11 +349,14 @@ public static class MeshSimplifier
 
             var kept = v0;
             var removed = v1;
+            if (options.KeepVertices && candidate.EdgeT > 0.5)
+                (kept, removed) = (removed, kept);
 
             // Update surviving vertex position and attributes.
             var aVert = workVerts[kept];
             var bVert = workVerts[removed];
-            workVerts[kept] = InterpolateVertex(aVert, bVert, candidate.TargetX, candidate.TargetY, candidate.TargetZ, (float)candidate.EdgeT);
+            if (!options.KeepVertices)
+                workVerts[kept] = InterpolateVertex(aVert, bVert, candidate.TargetX, candidate.TargetY, candidate.TargetZ, (float)candidate.EdgeT);
             quadrics[kept] = SymMatrix4.Add(quadrics[kept], quadrics[removed]);
             locked[kept] |= locked[removed];
             isSeam[kept] |= isSeam[removed];
@@ -477,13 +483,17 @@ public static class MeshSimplifier
             cursor += (uint)bucket.Count;
         }
 
-        var compactedVertices = new MeshVertex[vertexCount];
-        var usedVertexCount = MeshVertexCacheOptimizer.CompactVertices<MeshVertex>(workVerts, newIndices, compactedVertices);
-        Array.Resize(ref compactedVertices, usedVertexCount);
+        var outputVertices = workVerts;
+        if (!options.KeepVertices)
+        {
+            outputVertices = new MeshVertex[vertexCount];
+            var usedVertexCount = MeshVertexCacheOptimizer.CompactVertices<MeshVertex>(workVerts, newIndices, outputVertices);
+            Array.Resize(ref outputVertices, usedVertexCount);
+        }
 
         var resultMesh = MeshData.CreateFromOwnedArrays(
             mesh.Name,
-            compactedVertices,
+            outputVertices,
             newIndices,
             newPrimitives.ToArray(),
             inputMaterials.ToArray(),
@@ -680,6 +690,15 @@ public static class MeshSimplifier
             tx = p1.X; ty = p1.Y; tz = p1.Z;
             error = Math.Max(0.0, q.Evaluate(tx, ty, tz));
             forcedEdgeT = 1.0;
+        }
+        else if (options.KeepVertices)
+        {
+            var e0 = Math.Max(0.0, q.Evaluate(p0.X, p0.Y, p0.Z));
+            var e1 = Math.Max(0.0, q.Evaluate(p1.X, p1.Y, p1.Z));
+            forcedEdgeT = e0 <= e1 ? 0.0 : 1.0;
+            ref readonly var end = ref e0 <= e1 ? ref p0 : ref p1;
+            tx = end.X; ty = end.Y; tz = end.Z;
+            error = Math.Min(e0, e1);
         }
         else if (q.TrySolveOptimal(out var ox, out var oy, out var oz))
         {

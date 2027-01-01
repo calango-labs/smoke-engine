@@ -17,12 +17,14 @@ internal static class RenderedScenarios
 {
     public const string RenderShadowsScene = "render-shadows-scene";
     public const string RenderCharacters = "render-characters";
+    public const string RenderCharactersLod = "render-characters-lod";
     public const string RenderCloudsOff = "render-clouds-off";
     public const string RenderCloudsOn = "render-clouds-on";
 
     public static bool IsRenderedScenario(string id) =>
         string.Equals(id, RenderShadowsScene, StringComparison.OrdinalIgnoreCase) ||
         string.Equals(id, RenderCharacters, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(id, RenderCharactersLod, StringComparison.OrdinalIgnoreCase) ||
         string.Equals(id, RenderCloudsOff, StringComparison.OrdinalIgnoreCase) ||
         string.Equals(id, RenderCloudsOn, StringComparison.OrdinalIgnoreCase);
 
@@ -123,7 +125,9 @@ internal static class RenderedScenarios
     }
 
     /// <summary>Whether the scenario draws --entities objects on a shadowed ground, instead of a single box.</summary>
-    private static bool HasCrowd(string scenarioId) => scenarioId is RenderShadowsScene or RenderCharacters;
+    private static bool HasCrowd(string scenarioId) => scenarioId == RenderShadowsScene || HasCharacters(scenarioId);
+
+    private static bool HasCharacters(string scenarioId) => scenarioId is RenderCharacters or RenderCharactersLod;
 
     private static GraphicsQualityLevel ParseQualityPreset(string preset) =>
         Enum.TryParse<GraphicsQualityLevel>(preset, ignoreCase: true, out var parsed)
@@ -220,10 +224,10 @@ internal static class RenderedScenarios
                 }
                 _objectCount = entityCount + 1;
             }
-            else if (scenarioId == RenderCharacters)
+            else if (HasCharacters(scenarioId))
             {
                 Scene.Add(Primitives.Box(new Vector3(80f, 0.4f, 80f)), new Vector3(0f, -0.2f, 0f), new Vector3(0.08f, 0.10f, 0.14f));
-                _crowd = new CharacterCrowd(Scene, entityCount, seed);
+                _crowd = new CharacterCrowd(Scene, entityCount, seed, levelsOfDetail: scenarioId == RenderCharactersLod);
                 _objectCount = entityCount + 1;
             }
             else
@@ -385,7 +389,7 @@ internal static class RenderedScenarios
             _wallFrameSamples = new double[measureOptions.MeasuredFrames];
             if (measureOptions.EnableRegions)
             {
-                string[] characterRegions = measureOptions.ScenarioId == RenderCharacters ? ["game.animate", "render.skin_pack"] : [];
+                string[] characterRegions = HasCharacters(measureOptions.ScenarioId) ? ["game.animate", "render.skin_pack"] : [];
                 _regionRecorder = new PerformanceRegionRecorder(
                     [
                         "runtime.update",
@@ -497,7 +501,7 @@ internal static class RenderedScenarios
                         _regionRecorder.RecordMilliseconds(6, Stopwatch.GetElapsedTime(0, stats.FenceWaitTicks).TotalMilliseconds);
                         _regionRecorder.RecordMilliseconds(7, Stopwatch.GetElapsedTime(0, stats.ImageAcquireTicks).TotalMilliseconds);
                         _regionRecorder.RecordMilliseconds(8, Stopwatch.GetElapsedTime(0, stats.QueuePresentTicks).TotalMilliseconds);
-                        if (_options.ScenarioId == RenderCharacters)
+                        if (HasCharacters(_options.ScenarioId))
                         {
                             _regionRecorder.RecordMilliseconds(9, Stopwatch.GetElapsedTime(0, animateTicks).TotalMilliseconds);
                             _regionRecorder.RecordMilliseconds(10, Stopwatch.GetElapsedTime(0,
