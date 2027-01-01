@@ -703,6 +703,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         if (Atmosphere is { } iblAtmo && iblAtmo.HasHemisphereAmbient)
         {
             _iblResources.PrepareSkyCubemap(
+                _frameIndex,
                 iblAtmo.HorizonColor,
                 iblAtmo.ZenithColor,
                 iblAtmo.SkyAmbientColor,

@@ -378,4 +378,40 @@ public sealed class GlbWorldPipelineTests
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
     }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void InspectAndValidate_EmbeddedJpegImage_ReportsUnsupportedDiagnosticInsteadOfThrowing(int imageCount)
+    {
+        var root = CreateTempDir("jpeg-diag");
+        try
+        {
+            var glbPath = Path.Combine(root, "jpeg_scene.glb");
+            var vertices = new MeshVertex[]
+            {
+                new(0, 0, 0, 0, 0, 1, 0, 0, 1, 1, 1),
+                new(1, 0, 0, 0, 0, 1, 1, 0, 1, 1, 1),
+                new(0, 1, 0, 0, 0, 1, 0, 1, 1, 1, 1)
+            };
+            var mat = new MeshMaterial("JpegMat", 1, 1, 1, 1, 0, 0.5f) { BaseColorTextureIndex = 0 };
+            var mesh = new MeshData("Tri", vertices, [0u, 1u, 2u], [new MeshPrimitive(0u, 3u, 0u)], [mat]);
+            var fakeJpeg = new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01 };
+            var images = Enumerable.Range(0, imageCount)
+                .Select(i => new ImportedImage($"img_{i}", ImportedImageFormat.Jpeg, fakeJpeg))
+                .ToArray();
+            var textures = Enumerable.Range(0, imageCount)
+                .Select(i => new MeshTexture(i, default))
+                .ToArray();
+            GlbWriter.Write(glbPath, mesh, images, textures);
+
+            var report = GlbWorldPipeline.InspectAndValidate(glbPath, cancellationToken: TestContext.Current.CancellationToken);
+            Assert.True(report.HasErrors);
+            Assert.Contains(report.Findings, d => d.Code == "GLB_UNSUPPORTED_FEATURE" && d.Field == "images");
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
 }

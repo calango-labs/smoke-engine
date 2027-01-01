@@ -469,4 +469,85 @@ public sealed class PhysicalAnimationPlatformAllocationTests
 
         Assert.Equal(0, allocated);
     }
+
+    [Fact]
+    public void FootIkSolverTiltsFootTowardSlopeNormalAndLeavesFlatGroundUnchanged()
+    {
+        string[] names = ["Hips", "Thigh", "Shin", "Foot"];
+        int[] parents = [-1, 0, 1, 2];
+        JointTransform[] rest =
+        [
+            new(new Vector3(0f, 1.0f, 0f), Quaternion.Identity, Vector3.One),
+            new(new Vector3(0f, -0.1f, 0f), Quaternion.Identity, Vector3.One),
+            new(new Vector3(0f, -0.45f, 0f), Quaternion.Identity, Vector3.One),
+            new(new Vector3(0f, -0.45f, 0f), Quaternion.Identity, Vector3.One)
+        ];
+        Matrix4x4[] invBind = [Matrix4x4.Identity, Matrix4x4.Identity, Matrix4x4.Identity, Matrix4x4.Identity];
+        var skeleton = new Skeleton(names, parents, rest, invBind);
+        var leg = new FootIkChain(1, 2, 3, new Vector3(0f, 0f, 0.5f));
+
+        var zeroPose = skeleton.RestPose.ToArray();
+        var zeroModel = new Matrix4x4[4];
+        var zeroTarget = new FootIkGroundTarget(true, 0f, Vector3.Zero, FootSoleHeightOffset: 0.08f, Weight: 1f);
+        FootIkSolver.SolveBiped(skeleton, zeroPose, zeroModel, 0, in leg, in zeroTarget, in leg, default);
+
+        var flatPose = skeleton.RestPose.ToArray();
+        var flatModel = new Matrix4x4[4];
+        var flatTarget = new FootIkGroundTarget(true, 0f, Vector3.UnitY, FootSoleHeightOffset: 0.08f, Weight: 1f);
+        FootIkSolver.SolveBiped(skeleton, flatPose, flatModel, 0, in leg, in flatTarget, in leg, default);
+        var flatFootUp = Vector3.TransformNormal(Vector3.UnitY, flatModel[3]);
+
+        var slopedNormal = Vector3.Normalize(new Vector3(0f, MathF.Cos(0.35f), MathF.Sin(0.35f)));
+        var slopePose = skeleton.RestPose.ToArray();
+        var slopeModel = new Matrix4x4[4];
+        var slopeTarget = new FootIkGroundTarget(true, 0f, slopedNormal, FootSoleHeightOffset: 0.08f, Weight: 1f);
+        FootIkSolver.SolveBiped(skeleton, slopePose, slopeModel, 0, in leg, in slopeTarget, in leg, default);
+        var slopeFootUp = Vector3.TransformNormal(Vector3.UnitY, slopeModel[3]);
+
+        Assert.Equal(zeroPose[3].Rotation, flatPose[3].Rotation);
+        Assert.True(slopeFootUp.Z > flatFootUp.Z + 0.15f, $"Expected foot up vector to tilt toward slope normal, flat={flatFootUp}, slope={slopeFootUp}.");
+    }
+
+    [Fact]
+    public void PoseInertializerDecaysScaleDiscontinuityWithZeroSteadyAllocations()
+    {
+        var inertializer = new PoseInertializer(1);
+        JointTransform[] source = [new(Vector3.Zero, Quaternion.Identity, new Vector3(2f, 0.5f, 1.5f))];
+        JointTransform[] prevSource = [new(Vector3.Zero, Quaternion.Identity, new Vector3(1.9f, 0.55f, 1.45f))];
+        JointTransform[] target = [new(Vector3.Zero, Quaternion.Identity, Vector3.One)];
+        JointTransform[] pose = [target[0]];
+
+        inertializer.Begin(source, prevSource, target, target, stepSeconds: 1f / 60f, durationSeconds: 0.25f);
+        inertializer.Apply(pose, 0f);
+        Assert.InRange(pose[0].Scale.X, 1.999f, 2.001f);
+        Assert.InRange(pose[0].Scale.Y, 0.499f, 0.501f);
+
+        pose[0] = target[0];
+        inertializer.Apply(pose, 0.1f);
+        Assert.Equal(1f + PoseInertializer.Decay(1f, 6f, 0.1f, 0.25f), pose[0].Scale.X, 4);
+        Assert.Equal(1f + PoseInertializer.Decay(-0.5f, -3f, 0.1f, 0.25f), pose[0].Scale.Y, 4);
+        Assert.Equal(1f + PoseInertializer.Decay(0.5f, 3f, 0.1f, 0.25f), pose[0].Scale.Z, 4);
+
+        pose[0] = target[0];
+        inertializer.Apply(pose, 0.2f);
+        Assert.False(inertializer.IsActive);
+        Assert.Equal(Vector3.One, pose[0].Scale);
+
+        // Rest-velocity overload decays monotonically toward target scale.
+        inertializer.Begin(source, target, 0.25f);
+        pose[0] = target[0];
+        inertializer.Apply(pose, 0.1f);
+        Assert.InRange(pose[0].Scale.X, 1.05f, 1.95f);
+        Assert.InRange(pose[0].Scale.Y, 0.55f, 0.95f);
+
+        // Zero allocations during Apply.
+        inertializer.Begin(source, target, 0.5f);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 64; i++)
+        {
+            pose[0] = target[0];
+            inertializer.Apply(pose, 0.005f);
+        }
+        Assert.Equal(0L, GC.GetAllocatedBytesForCurrentThread() - before);
+    }
 }

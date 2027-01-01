@@ -319,4 +319,37 @@ public sealed class PhysicsTests
         Assert.True(vehicle.State.Position.Z > -20f,
             $"Vehicle tunneled past thin wall at Z=-20 m; ended at Z={vehicle.State.Position.Z:F2} m.");
     }
+
+    [Fact]
+    public void ResolveFrictionIsSymmetricAcrossAllSurfaceMaterials()
+    {
+        var materials = Enum.GetValues<PhysicsSurfaceMaterial>();
+        foreach (var a in materials)
+        {
+            Assert.Equal(CollisionFilter.ResolveFriction(a, a), CollisionFilter.ResolveFriction(PhysicsSurfaceMaterial.Default, a));
+            Assert.Equal(CollisionFilter.ResolveFriction(a, a), CollisionFilter.ResolveFriction(a, PhysicsSurfaceMaterial.Default));
+            foreach (var b in materials)
+                Assert.Equal(CollisionFilter.ResolveFriction(a, b), CollisionFilter.ResolveFriction(b, a));
+        }
+    }
+
+    [Fact]
+    public void OverlapChecksIgnoreOnlyCharactersFromTheSamePhysicsWorld()
+    {
+        using var worldA = new PhysicsWorld(Vector3.Zero, workerThreadCount: 1);
+        using var worldB = new PhysicsWorld(Vector3.Zero, workerThreadCount: 1);
+        var settings = new CharacterControllerSettings { Radius = 0.35f, Height = 1.8f, EnableCharacterContacts = true };
+
+        using var charA = new CharacterController(worldA, settings, Vector3.Zero);
+        using var charB = new CharacterController(worldB, settings, Vector3.Zero);
+
+        var center = new Vector3(0f, 0.9f, 0f);
+        Assert.True(worldB.CheckCapsuleOverlap(center, 0.3f, 0.4f, CollisionLayer.Character, ignoredCharacter: charA));
+        Assert.True(worldB.CheckBoxOverlap(center, new Vector3(0.3f, 0.4f, 0.3f), Quaternion.Identity, CollisionLayer.Character, ignoredCharacter: charA));
+        Assert.True(worldB.CheckSphereOverlap(center, 0.3f, CollisionLayer.Character, ignoredCharacter: charA));
+
+        Assert.False(worldB.CheckCapsuleOverlap(center, 0.3f, 0.4f, CollisionLayer.Character, ignoredCharacter: charB));
+        Assert.False(worldB.CheckBoxOverlap(center, new Vector3(0.3f, 0.4f, 0.3f), Quaternion.Identity, CollisionLayer.Character, ignoredCharacter: charB));
+        Assert.False(worldB.CheckSphereOverlap(center, 0.3f, CollisionLayer.Character, ignoredCharacter: charB));
+    }
 }

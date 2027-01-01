@@ -2,7 +2,7 @@ using Smoke.Graphics.Abstractions;
 using Smoke.UI;
 using Xunit;
 
-namespace Smoke.Platform.Tests;
+namespace Smoke.GameFramework.Tests;
 
 public sealed class UIScreenTests
 {
@@ -415,5 +415,28 @@ public sealed class UIScreenTests
             menu.MoveFocus(1);
             menu.Layout(Viewport);
         }
+    }
+
+    [Fact]
+    public void TruncateToFitUsesMappedAsciiEllipsisAndHandlesTinyBuffers()
+    {
+        var metrics = MsdfFontMetricsTable.CreateMonospaceFallback(advanceEm: 0.6f);
+        Span<char> scratch = stackalloc char[32];
+        const float fontSize = 10f;
+        const float maxWidth = 48f; // 8 monospace chars * 6px = 48px
+
+        var truncated = UITextMetrics.TruncateToFit("Long menu item label", maxWidth, fontSize, metrics, scratch);
+        Assert.EndsWith("...", truncated.ToString());
+        Assert.True(UITextMetrics.Measure(truncated, fontSize, metrics) <= maxWidth + 1e-4f);
+        foreach (var ch in truncated)
+            Assert.True(ch < MsdfFontMetricsTable.CodepointTableSize, $"Unmapped character U+{(int)ch:X4} in truncated text.");
+
+        Span<char> tiny = stackalloc char[3];
+        var tinyResult = UITextMetrics.TruncateToFit("abcdef", maxWidth: 20f, fontSize, metrics, tiny);
+        Assert.Equal("...", tinyResult.ToString());
+
+        Span<char> single = stackalloc char[2];
+        var singleResult = UITextMetrics.TruncateToFit("abcdef", maxWidth: 10f, fontSize, metrics, single);
+        Assert.Equal("a", singleResult.ToString());
     }
 }

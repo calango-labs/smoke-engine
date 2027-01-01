@@ -1,3 +1,4 @@
+using Smoke.Core;
 using System.IO.Compression;
 using System.Text;
 

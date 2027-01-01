@@ -432,7 +432,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         ref bool hasTranslucent, ref long submittedTriangles,
         in BoundingBox3 bounds, ReadOnlySpan<ViewFrustum.TransformedBox> transformedBounds, MeshDistanceRange? grassCardCullRange,
         in InstanceOpacityContext opacityContext, int gpuCullCmdStart = -1, int gpuCullBatchIndex = -1, int gpuCullCmdCount = 0,
-        OpaqueShader minimumShader = OpaqueShader.Full)
+        OpaqueShader minimumShader = OpaqueShader.Full, bool reverseInstances = false)
     {
         var draws = 0;
         var buffersBound = false;
@@ -544,7 +544,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             draws += RecordPrimitiveInstances(
                 in primitive, instances, visibleInstances, ref sceneConstants, instanced, firstInstance,
                 useIndirect, gpuCullCmdStart, ref indirectSlot, in bounds, transformedBounds,
-                grassCardCullRange, in opacityContext, pushStages);
+                grassCardCullRange, in opacityContext, pushStages, reverseInstances);
         }
         return draws;
     }
@@ -681,7 +681,8 @@ public sealed unsafe partial class VulkanViewportRenderer
         ReadOnlySpan<ViewFrustum.TransformedBox> transformedBounds,
         MeshDistanceRange? grassCardCullRange,
         in InstanceOpacityContext opacityContext,
-        ShaderStageFlags pushStages)
+        ShaderStageFlags pushStages,
+        bool reverseInstances = false)
     {
         if (instanced)
         {
@@ -689,17 +690,26 @@ public sealed unsafe partial class VulkanViewportRenderer
             fixed (SceneConstants* constantsPtr = &sceneConstants)
                 _vk!.CmdPushConstants(_commandBuffer, _pipelineLayout, pushStages, 0, (uint)sizeof(SceneConstants), constantsPtr);
             if (useIndirect)
+            {
                 _gpuCuller.RecordIndirectDraw(_commandBuffer, gpuCullCmdStart + indirectSlot++);
-            else
-                _vk!.CmdDrawIndexed(_commandBuffer, primitive.IndexCount, (uint)visibleInstances.Length, primitive.FirstIndex, 0, (uint)firstInstance);
+                return 1;
+            }
+            if (reverseInstances && visibleInstances.Length > 1)
+            {
+                for (var k = visibleInstances.Length - 1; k >= 0; k--)
+                    _vk!.CmdDrawIndexed(_commandBuffer, primitive.IndexCount, 1u, primitive.FirstIndex, 0, (uint)(firstInstance + k));
+                return visibleInstances.Length;
+            }
+            _vk!.CmdDrawIndexed(_commandBuffer, primitive.IndexCount, (uint)visibleInstances.Length, primitive.FirstIndex, 0, (uint)firstInstance);
             return 1;
         }
 
         var draws = 0;
         var opacityActive = opacityContext.IsActive;
         var hasTransformedBounds = !transformedBounds.IsEmpty;
-        foreach (var index in visibleInstances)
+        for (var step = 0; step < visibleInstances.Length; step++)
         {
+            var index = visibleInstances[reverseInstances ? visibleInstances.Length - 1 - step : step];
             ref readonly var instance = ref instances[index];
             var orientation = instance.Orientation;
             var effectiveOpacity = opacityActive

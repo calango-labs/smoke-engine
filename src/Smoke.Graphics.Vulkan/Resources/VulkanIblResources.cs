@@ -49,10 +49,12 @@ internal sealed unsafe class VulkanIblResources(IVulkanPassHost host, int maxFra
 
     private GpuBuffer _skyCubeStagingBuffer = new() { ExcludeFromMeshUsage = true };
     private void* _skyCubeStagingMapped;
+    private ulong _skyCubeByteSize;
     private readonly Half[] _skyCubeHalfScratch = new Half[PrefilteredSkyCubemapBuilder.TotalHalfCount];
 
     private bool _hasBakedSky;
     private bool _pendingSkyCopy;
+    private int _pendingSkyCopySlot = -1;
     private Vector3 _bakedHorizon;
     private Vector3 _bakedZenith;
     private Vector3 _bakedSkyAmbient;
@@ -84,6 +86,7 @@ internal sealed unsafe class VulkanIblResources(IVulkanPassHost host, int maxFra
     /// Call <see cref="RecordPendingSkyCopy"/> inside the active command buffer before the scene render pass.
     /// </summary>
     public void PrepareSkyCubemap(
+        int frameSlot,
         Vector3 horizonColor,
         Vector3 zenithColor,
         Vector3 skyAmbient,
@@ -119,17 +122,21 @@ internal sealed unsafe class VulkanIblResources(IVulkanPassHost host, int maxFra
             sunDirection,
             sunColor);
 
-        var bytes = _skyCubeHalfScratch.Length * sizeof(Half);
+        var bytes = _skyCubeByteSize;
+        var slotOffset = (ulong)frameSlot * bytes;
         fixed (Half* src = _skyCubeHalfScratch)
-            System.Buffer.MemoryCopy(src, _skyCubeStagingMapped, bytes, bytes);
+            System.Buffer.MemoryCopy(src, (byte*)_skyCubeStagingMapped + slotOffset, bytes, bytes);
+        _pendingSkyCopySlot = frameSlot;
         _pendingSkyCopy = true;
     }
 
     public void RecordPendingSkyCopy(CommandBuffer commandBuffer)
     {
-        if (!_pendingSkyCopy)
+        if (!_pendingSkyCopy || _pendingSkyCopySlot < 0)
             return;
+        var slot = _pendingSkyCopySlot;
         _pendingSkyCopy = false;
+        _pendingSkyCopySlot = -1;
 
         var vk = host.Vk;
         VulkanDynamicRendering.TransitionImageLayout2(
@@ -140,7 +147,7 @@ internal sealed unsafe class VulkanIblResources(IVulkanPassHost host, int maxFra
             baseMipLevel: 0, levelCount: PrefilteredSkyCubemapBuilder.MipLevels,
             baseArrayLayer: 0, layerCount: 6);
 
-        CopyAllCubemapMips(vk, commandBuffer, _skyCubeStagingBuffer.Handle, _skyCubeImage);
+        CopyAllCubemapMips(vk, commandBuffer, _skyCubeStagingBuffer.Handle, _skyCubeImage, (ulong)slot * _skyCubeByteSize);
 
         VulkanDynamicRendering.TransitionImageLayout2(
             vk, commandBuffer, _skyCubeImage, ImageAspectFlags.ColorBit,
@@ -188,6 +195,8 @@ internal sealed unsafe class VulkanIblResources(IVulkanPassHost host, int maxFra
         _brdfLutMemory = default;
         _hasBakedSky = false;
         _pendingSkyCopy = false;
+        _pendingSkyCopySlot = -1;
+        _skyCubeByteSize = 0;
     }
 
     private void CreateBrdfLut()
@@ -346,11 +355,12 @@ internal sealed unsafe class VulkanIblResources(IVulkanPassHost host, int maxFra
         };
         VulkanResult.EnsureSuccess(vk.CreateSampler(device, &samplerInfo, null, out _skyCubeSampler), "vkCreateSampler(sky cubemap)");
 
-        var byteSize = (ulong)(_skyCubeHalfScratch.Length * sizeof(Half));
-        host.CreateBuffer(byteSize, BufferUsageFlags.TransferSrcBit,
+        _skyCubeByteSize = (ulong)(_skyCubeHalfScratch.Length * sizeof(Half));
+        var totalStagingBytes = _skyCubeByteSize * (ulong)maxFramesInFlight;
+        host.CreateBuffer(totalStagingBytes, BufferUsageFlags.TransferSrcBit,
             MemoryPropertyFlags.HostVisibleBit | MemoryPropertyFlags.HostCoherentBit, ref _skyCubeStagingBuffer);
         void* mapped = null;
-        VulkanResult.EnsureSuccess(vk.MapMemory(device, _skyCubeStagingBuffer.Memory, 0, byteSize, 0, &mapped), "vkMapMemory(sky cubemap staging)");
+        VulkanResult.EnsureSuccess(vk.MapMemory(device, _skyCubeStagingBuffer.Memory, 0, totalStagingBytes, 0, &mapped), "vkMapMemory(sky cubemap staging)");
         _skyCubeStagingMapped = mapped;
 
         PrefilteredSkyCubemapBuilder.BuildR16G16B16A16Sfloat(
@@ -362,7 +372,7 @@ internal sealed unsafe class VulkanIblResources(IVulkanPassHost host, int maxFra
             Vector3.Normalize(new Vector3(0.4f, 0.8f, 0.3f)),
             Vector3.One);
         fixed (Half* src = _skyCubeHalfScratch)
-            System.Buffer.MemoryCopy(src, _skyCubeStagingMapped, byteSize, byteSize);
+            System.Buffer.MemoryCopy(src, _skyCubeStagingMapped, _skyCubeByteSize, _skyCubeByteSize);
 
         ExecuteOneTimeTransfer(cmd =>
         {
@@ -374,7 +384,7 @@ internal sealed unsafe class VulkanIblResources(IVulkanPassHost host, int maxFra
                 baseMipLevel: 0, levelCount: mips,
                 baseArrayLayer: 0, layerCount: 6);
 
-            CopyAllCubemapMips(vk, cmd, _skyCubeStagingBuffer.Handle, _skyCubeImage);
+            CopyAllCubemapMips(vk, cmd, _skyCubeStagingBuffer.Handle, _skyCubeImage, baseOffset: 0);
 
             VulkanDynamicRendering.TransitionImageLayout2(
                 vk, cmd, _skyCubeImage, ImageAspectFlags.ColorBit,
@@ -386,11 +396,11 @@ internal sealed unsafe class VulkanIblResources(IVulkanPassHost host, int maxFra
         }, "sky cubemap");
     }
 
-    private static void CopyAllCubemapMips(Vk vk, CommandBuffer commandBuffer, Silk.NET.Vulkan.Buffer stagingBuffer, Image dstImage)
+    private static void CopyAllCubemapMips(Vk vk, CommandBuffer commandBuffer, Silk.NET.Vulkan.Buffer stagingBuffer, Image dstImage, ulong baseOffset)
     {
         const int mipLevels = PrefilteredSkyCubemapBuilder.MipLevels;
         var regions = stackalloc BufferImageCopy[mipLevels];
-        var offset = 0UL;
+        var offset = baseOffset;
         var size = PrefilteredSkyCubemapBuilder.BaseResolution;
         for (uint mip = 0; mip < mipLevels; mip++)
         {

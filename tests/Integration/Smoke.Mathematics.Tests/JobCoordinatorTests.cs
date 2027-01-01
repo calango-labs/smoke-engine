@@ -106,4 +106,21 @@ public sealed class JobCoordinatorTests
         for (var i = 0; i < itemCount; i++)
             Assert.Equal(10, counts[i]);
     }
+
+    [Fact]
+    public void BackgroundWorkerExceptionPropagatesToCallerAndLeavesCoordinatorReusable()
+    {
+        using var jobs = new JobCoordinator(workerCount: 2);
+        var thrown = Assert.Throws<InvalidOperationException>(() => jobs.DispatchWorkers(2, worker =>
+        {
+            if (worker == 1)
+                throw new InvalidOperationException("worker boom");
+        }));
+        Assert.Equal("worker boom", thrown.Message);
+
+        var counts = new int[64];
+        jobs.ParallelFor(counts.Length, minBatchSize: 8, new CountingJob(counts));
+        for (var i = 0; i < counts.Length; i++)
+            Assert.Equal(1, counts[i]);
+    }
 }

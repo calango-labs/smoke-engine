@@ -212,7 +212,7 @@ public sealed partial class PhysicsWorld
             World = this,
             LayerMask = layerMask,
             IgnoreTriggers = ignoreTriggers,
-            Character = ignoredCharacter?.ContactProxy,
+            Character = ignoredCharacter?.GetActiveContactProxy(this),
             IncludeOtherCharacters = (layerMask & CollisionLayer.Character) != 0,
             HasIgnoredBody = hasIgnoredBody,
             IgnoredBodyHandle = ignoredHandle
@@ -335,7 +335,7 @@ public sealed partial class PhysicsWorld
             World = this,
             LayerMask = layerMask,
             IgnoreTriggers = ignoreTriggers,
-            Character = ignoredCharacter?.ContactProxy,
+            Character = ignoredCharacter?.GetActiveContactProxy(this),
             IncludeOtherCharacters = (layerMask & CollisionLayer.Character) != 0,
             HasIgnoredBody = hasIgnoredBody,
             IgnoredBodyHandle = ignoredHandle
@@ -370,7 +370,7 @@ public sealed partial class PhysicsWorld
             World = this,
             LayerMask = layerMask,
             IgnoreTriggers = ignoreTriggers,
-            Character = ignoredCharacter?.ContactProxy,
+            Character = ignoredCharacter?.GetActiveContactProxy(this),
             IncludeOtherCharacters = (layerMask & CollisionLayer.Character) != 0,
             HasIgnoredBody = hasIgnoredBody,
             IgnoredBodyHandle = ignoredHandle

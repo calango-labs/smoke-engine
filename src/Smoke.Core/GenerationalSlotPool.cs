@@ -1,4 +1,4 @@
-namespace Smoke.World;
+namespace Smoke.Core;
 
 /// <summary>Generational handle identifying a live slot in a <see cref="GenerationalSlotPool"/>.</summary>
 public readonly record struct SlotHandle(int Index, uint Generation)

@@ -20,6 +20,8 @@ public sealed class PoseInertializer
     private readonly Vector3[] _translationVelocity;
     private readonly Vector3[] _rotation;
     private readonly Vector3[] _rotationVelocity;
+    private readonly Vector3[] _scale;
+    private readonly Vector3[] _scaleVelocity;
     private float _duration;
     private float _elapsed;
 
@@ -30,6 +32,8 @@ public sealed class PoseInertializer
         _translationVelocity = new Vector3[jointCount];
         _rotation = new Vector3[jointCount];
         _rotationVelocity = new Vector3[jointCount];
+        _scale = new Vector3[jointCount];
+        _scaleVelocity = new Vector3[jointCount];
     }
 
     public int JointCount => _translation.Length;
@@ -46,6 +50,7 @@ public sealed class PoseInertializer
         BeginCore(source, target, durationSeconds);
         Array.Clear(_translationVelocity);
         Array.Clear(_rotationVelocity);
+        Array.Clear(_scaleVelocity);
     }
 
     /// <summary>
@@ -68,6 +73,8 @@ public sealed class PoseInertializer
             _translationVelocity[j] = (_translation[j] - before) * inverseStep;
             var rotationBefore = RotationVector(previousSource[j].Rotation * Quaternion.Inverse(previousTarget[j].Rotation));
             _rotationVelocity[j] = (_rotation[j] - rotationBefore) * inverseStep;
+            var scaleBefore = previousSource[j].Scale - previousTarget[j].Scale;
+            _scaleVelocity[j] = (_scale[j] - scaleBefore) * inverseStep;
         }
     }
 
@@ -80,6 +87,7 @@ public sealed class PoseInertializer
         {
             _translation[j] = source[j].Translation - target[j].Translation;
             _rotation[j] = RotationVector(source[j].Rotation * Quaternion.Inverse(target[j].Rotation));
+            _scale[j] = source[j].Scale - target[j].Scale;
         }
 
         _duration = durationSeconds;
@@ -115,10 +123,12 @@ public sealed class PoseInertializer
         {
             var translation = Decay(_translation[j], _translationVelocity[j], t, big);
             var rotation = Decay(_rotation[j], _rotationVelocity[j], t, big);
+            var scale = Decay(_scale[j], _scaleVelocity[j], t, big);
             pose[j] = pose[j] with
             {
                 Translation = pose[j].Translation + translation,
-                Rotation = Quaternion.Normalize(FromRotationVector(rotation) * pose[j].Rotation)
+                Rotation = Quaternion.Normalize(FromRotationVector(rotation) * pose[j].Rotation),
+                Scale = pose[j].Scale + scale
             };
         }
     }

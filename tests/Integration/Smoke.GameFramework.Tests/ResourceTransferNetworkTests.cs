@@ -1,7 +1,7 @@
 using Smoke.Simulation;
 using Xunit;
 
-namespace Smoke.Platform.Tests;
+namespace Smoke.GameFramework.Tests;
 
 public sealed class ResourceTransferNetworkTests
 {

@@ -1,7 +1,7 @@
 using Smoke.Extensions;
 using System.Numerics;
 
-namespace Smoke;
+namespace Smoke.Perception;
 
 /// <summary>Range and horizontal field-of-view checks for a sight query. The caller tests occlusion.</summary>
 public readonly struct SightCone

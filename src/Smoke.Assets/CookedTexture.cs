@@ -261,8 +261,9 @@ public sealed partial class CookedTexture
         var width = BinaryPrimitives.ReadInt32LittleEndian(bytes[8..]);
         var height = BinaryPrimitives.ReadInt32LittleEndian(bytes[12..]);
         var mipCount = BinaryPrimitives.ReadInt32LittleEndian(bytes[16..]);
-        if (width is <= 0 or > PngImageDecoder.MaximumDimension ||
-            height is <= 0 or > PngImageDecoder.MaximumDimension ||
+        if (width is <= 0 or > PngImageDecoder.MaximumStripLength ||
+            height is <= 0 or > PngImageDecoder.MaximumStripLength ||
+            (long)width * height > (long)PngImageDecoder.MaximumDimension * PngImageDecoder.MaximumDimension ||
             mipCount <= 0 || mipCount > 16)
             throw new InvalidDataException("Cooked texture dimensions or mip count are invalid.");
 

@@ -26,14 +26,17 @@ public sealed partial class NavMeshWorld
 
     private readonly DtNavMesh _navMesh;
     private readonly DtTileCache? _tileCache;
+    private readonly SmokeTileCacheMeshProcess? _meshProcess;
     private readonly int _vertsPerPoly;
 
     private NavMeshWorld(
         DtNavMesh navMesh, DtTileCache? tileCache, bool isEmpty, int vertsPerPoly = 6,
-        List<NavMeshGeometryBuilder.OffMeshLink>? streamingLinks = null)
+        List<NavMeshGeometryBuilder.OffMeshLink>? streamingLinks = null,
+        SmokeTileCacheMeshProcess? meshProcess = null)
     {
         _navMesh = navMesh;
         _tileCache = tileCache;
+        _meshProcess = meshProcess;
         IsEmpty = isEmpty;
         _vertsPerPoly = vertsPerPoly;
         _streamingLinks = streamingLinks ?? [];
@@ -194,12 +197,13 @@ public sealed partial class NavMeshWorld
         for (var i = 0; i < geometry.OffMeshLinks.Count; i++)
             offMeshLinks.Add(geometry.OffMeshLinks[i]);
 
+        var meshProcess = new SmokeTileCacheMeshProcess(offMeshLinks);
         var tileCache = new DtTileCache(
             in tcParams,
             storageParams,
             navMesh,
             DtTileCacheFastLzCompressor.Shared,
-            new SmokeTileCacheMeshProcess(offMeshLinks));
+            meshProcess);
 
         var hasAnyLayer = false;
         foreach (var result in layerResults)
@@ -215,7 +219,7 @@ public sealed partial class NavMeshWorld
             }
         }
 
-        return new NavMeshWorld(navMesh, tileCache, isEmpty: !hasAnyLayer, vertsPerPoly: settings.VertsPerPoly, streamingLinks: offMeshLinks);
+        return new NavMeshWorld(navMesh, tileCache, isEmpty: !hasAnyLayer, vertsPerPoly: settings.VertsPerPoly, streamingLinks: offMeshLinks, meshProcess: meshProcess);
     }
 
     /// <summary>
@@ -399,12 +403,13 @@ public sealed partial class NavMeshWorld
             throw new InvalidOperationException($"Failed to initialize loaded DtNavMesh (status {initStatus.Value}).");
 
         var storageParams = new DtTileCacheStorageParams(RcByteOrder.LITTLE_ENDIAN, true);
+        var meshProcess = new SmokeTileCacheMeshProcess(loadedLinks);
         var tileCache = new DtTileCache(
             in tcParams,
             storageParams,
             navMesh,
             DtTileCacheFastLzCompressor.Shared,
-            new SmokeTileCacheMeshProcess(loadedLinks));
+            meshProcess);
 
         var hasAnyLayer = false;
         for (var i = 0; i < tileCount; i++)
@@ -424,7 +429,7 @@ public sealed partial class NavMeshWorld
             }
         }
 
-        return new NavMeshWorld(navMesh, tileCache, isEmpty: !hasAnyLayer, vertsPerPoly: vertsPerPoly, streamingLinks: loadedLinks);
+        return new NavMeshWorld(navMesh, tileCache, isEmpty: !hasAnyLayer, vertsPerPoly: vertsPerPoly, streamingLinks: loadedLinks, meshProcess: meshProcess);
     }
 
     /// <summary>Registers a vertical cylinder obstacle that cuts walkable surface when updated.</summary>
@@ -476,7 +481,7 @@ public sealed partial class NavMeshWorld
     public NavMeshQuery CreateQuery(int maxNodes = 2048)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxNodes);
-        return new NavMeshQuery(this);
+        return new NavMeshQuery(this, maxNodes);
     }
 
     private DtTileCache RequireTileCache() =>
@@ -533,6 +538,7 @@ public sealed partial class NavMeshWorld
 
     private sealed class SmokeTileCacheMeshProcess(IReadOnlyList<NavMeshGeometryBuilder.OffMeshLink> links) : IDtTileCacheMeshProcess
     {
+        private bool _dirty = true;
         private int _cachedCount;
         private float[]? _offMeshConVerts;
         private float[]? _offMeshConRad;
@@ -541,12 +547,15 @@ public sealed partial class NavMeshWorld
         private int[]? _offMeshConFlags;
         private int[]? _offMeshConUserID;
 
+        public void Invalidate() => Volatile.Write(ref _dirty, true);
+
         private void EnsureCache()
         {
             var count = links.Count;
-            if (count == _cachedCount)
+            if (!Volatile.Read(ref _dirty) && count == _cachedCount)
                 return;
 
+            Volatile.Write(ref _dirty, false);
             _cachedCount = count;
             if (count == 0)
             {

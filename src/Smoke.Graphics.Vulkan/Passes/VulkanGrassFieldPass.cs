@@ -127,8 +127,10 @@ internal sealed unsafe class VulkanGrassFieldPass(IVulkanPassHost host, int maxF
     public void Prepare(Format colorFormat, Format depthFormat, SampleCountFlags samples, Format shadowDepthFormat,
         DescriptorSetLayout sceneSetLayout, uint sceneConstantsSize)
     {
+        if (_blades.Handle.Handle == 0)
+            CreateComputeResources(sceneSetLayout, sceneConstantsSize);
         if (_compute.Handle == 0)
-            CreateCompute(sceneSetLayout, sceneConstantsSize);
+            CreateComputePipeline();
         if (_graphics.Handle == 0)
             CreateGraphics(colorFormat, depthFormat, samples);
         if (_shadow.Handle == 0 && shadowDepthFormat != Format.Undefined)
@@ -232,12 +234,20 @@ internal sealed unsafe class VulkanGrassFieldPass(IVulkanPassHost host, int maxF
 
     public void DestroyPipelines()
     {
-        if (_graphics.Handle != 0)
-            host.Vk.DestroyPipeline(host.Device, _graphics, null);
-        if (_shadow.Handle != 0)
-            host.Vk.DestroyPipeline(host.Device, _shadow, null);
+        var vk = host.Vk;
+        var device = host.Device;
+        if (device.Handle != 0)
+        {
+            if (_graphics.Handle != 0)
+                vk.DestroyPipeline(device, _graphics, null);
+            if (_shadow.Handle != 0)
+                vk.DestroyPipeline(device, _shadow, null);
+            if (_compute.Handle != 0)
+                vk.DestroyPipeline(device, _compute, null);
+        }
         _graphics = default;
         _shadow = default;
+        _compute = default;
     }
 
     void IDisposable.Dispose() => Destroy();
@@ -255,16 +265,19 @@ internal sealed unsafe class VulkanGrassFieldPass(IVulkanPassHost host, int maxF
         _heights.DestroyAll();
         _cover.DestroyAll();
         InvalidateHiZDescriptors();
-        if (_compute.Handle == 0)
+        if (_blades.Handle.Handle == 0 && _pool.Handle == 0 && _computeLayout.Handle == 0 && _compute.Handle == 0)
             return;
         var vk = host.Vk;
         var device = host.Device;
-        vk.DestroyPipeline(device, _compute, null);
-        vk.DestroyDescriptorPool(device, _pool, null);
-        vk.DestroyPipelineLayout(device, _computeLayout, null);
-        vk.DestroyPipelineLayout(device, _graphicsLayout, null);
-        vk.DestroyDescriptorSetLayout(device, _computeSetLayout, null);
-        vk.DestroyDescriptorSetLayout(device, _graphicsSetLayout, null);
+        if (device.Handle != 0)
+        {
+            if (_compute.Handle != 0) vk.DestroyPipeline(device, _compute, null);
+            if (_pool.Handle != 0) vk.DestroyDescriptorPool(device, _pool, null);
+            if (_computeLayout.Handle != 0) vk.DestroyPipelineLayout(device, _computeLayout, null);
+            if (_graphicsLayout.Handle != 0) vk.DestroyPipelineLayout(device, _graphicsLayout, null);
+            if (_computeSetLayout.Handle != 0) vk.DestroyDescriptorSetLayout(device, _computeSetLayout, null);
+            if (_graphicsSetLayout.Handle != 0) vk.DestroyDescriptorSetLayout(device, _graphicsSetLayout, null);
+        }
         _uniforms.Destroy();
         host.DestroyBuffer(in _blades);
         host.DestroyBuffer(in _arguments);
@@ -298,7 +311,7 @@ internal sealed unsafe class VulkanGrassFieldPass(IVulkanPassHost host, int maxF
         host.Vk.UpdateDescriptorSets(host.Device, 1, &write, 0, null);
     }
 
-    private void CreateCompute(DescriptorSetLayout sceneSetLayout, uint sceneConstantsSize)
+    private void CreateComputeResources(DescriptorSetLayout sceneSetLayout, uint sceneConstantsSize)
     {
         var vk = host.Vk;
         var device = host.Device;
@@ -458,7 +471,12 @@ internal sealed unsafe class VulkanGrassFieldPass(IVulkanPassHost host, int maxF
             };
             vk.UpdateDescriptorSets(device, 6, writes, 0, null);
         }
+    }
 
+    private void CreateComputePipeline()
+    {
+        var vk = host.Vk;
+        var device = host.Device;
         var module = host.CreateShaderModule("Smoke.Graphics.Vulkan.Shaders.grass_field.comp.spv");
         try
         {

@@ -434,4 +434,62 @@ public sealed class TextureMipStreamingTests
         // Disabled settings do not throw even with non-default fields.
         new TextureMipStreamingSettings { Enabled = false, DriverBudgetHeadroomFraction = 0f }.Validate();
     }
+
+    [Fact]
+    public void CookedTextureReadSupportsTallStripsWithinPixelBudgetAndRejectsOversizedDimensions()
+    {
+        const int stripW = 64;
+        const int stripH = 8192;
+        var pixels = new byte[stripW * stripH * 4];
+        var cooked = CookedTexture.CookFromRgba(
+            new RgbaTextureImage(stripW, stripH, pixels, TextureColorSpace.Srgb),
+            generateMipmaps: false,
+            format: TexturePixelFormat.Bc1Rgba);
+
+        using var ms = new MemoryStream();
+        cooked.Write(ms);
+        var roundTripped = CookedTexture.Read(ms.ToArray());
+        Assert.Equal(stripW, roundTripped.Width);
+        Assert.Equal(stripH, roundTripped.Height);
+        Assert.Equal(1, roundTripped.MipCount);
+
+        // Exceeding pixel budget (8192x8192 > 4096x4096) or strip limit (1x32768 > 16384) must fail.
+        var badHeader = ms.ToArray();
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(badHeader.AsSpan(8), 8192);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(badHeader.AsSpan(12), 8192);
+        Assert.Throws<InvalidDataException>(() => CookedTexture.Read(badHeader));
+
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(badHeader.AsSpan(8), 1);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(badHeader.AsSpan(12), 32768);
+        Assert.Throws<InvalidDataException>(() => CookedTexture.Read(badHeader));
+    }
+
+    [Fact]
+    public void DepthSortDescendingOrdersKeysWithoutAllocations()
+    {
+        const int count = 96; // Crosses InsertionSortThreshold = 24.
+        var keys = new float[count];
+        var values = new int[count];
+        var rng = new Random(42);
+        for (var i = 0; i < count; i++)
+        {
+            keys[i] = i % 7 == 0 ? 12.5f : (float)(rng.NextDouble() * 200.0 - 50.0);
+            values[i] = i;
+        }
+
+        var warmupKeys = (float[])keys.Clone();
+        var warmupValues = (int[])values.Clone();
+        DepthSort.SortDescending(warmupKeys, warmupValues);
+
+        var runKeys = (float[])keys.Clone();
+        var runValues = (int[])values.Clone();
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        DepthSort.SortDescending(runKeys, runValues);
+        Assert.Equal(0L, GC.GetAllocatedBytesForCurrentThread() - before);
+
+        for (var i = 1; i < count; i++)
+            Assert.True(runKeys[i - 1] >= runKeys[i], $"Out of descending order at index {i}: {runKeys[i - 1]} < {runKeys[i]}.");
+        for (var i = 0; i < count; i++)
+            Assert.Equal(keys[runValues[i]], runKeys[i]);
+    }
 }

@@ -5,7 +5,7 @@ using Smoke.Persistence;
 using Smoke.World;
 using Xunit;
 
-namespace Smoke.Platform.Tests;
+namespace Smoke.GameFramework.Tests;
 
 public sealed class RegionalPopulationTests
 {

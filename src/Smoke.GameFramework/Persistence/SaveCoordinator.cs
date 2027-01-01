@@ -1,4 +1,4 @@
-namespace Smoke;
+namespace Smoke.Persistence;
 
 /// <summary>
 /// Coordinates ordered off-thread save writes to a single exclusively owned file path.

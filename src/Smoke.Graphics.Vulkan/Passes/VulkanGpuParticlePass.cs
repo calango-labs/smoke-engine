@@ -134,6 +134,45 @@ internal sealed unsafe class VulkanGpuParticlePass(IVulkanPassHost host, int max
         var dt = _pendingDeltaSeconds;
         _pendingDeltaSeconds = 0f;
 
+        // Previous frame's indirect draw and vertex shader may still be reading these shared buffers.
+        var preBarriers = stackalloc BufferMemoryBarrier[3];
+        preBarriers[0] = new BufferMemoryBarrier
+        {
+            SType = StructureType.BufferMemoryBarrier,
+            SrcAccessMask = AccessFlags.None,
+            DstAccessMask = AccessFlags.TransferWriteBit | AccessFlags.ShaderWriteBit,
+            SrcQueueFamilyIndex = Vk.QueueFamilyIgnored,
+            DstQueueFamilyIndex = Vk.QueueFamilyIgnored,
+            Buffer = _particleState.Handle,
+            Offset = 0,
+            Size = Vk.WholeSize
+        };
+        preBarriers[1] = new BufferMemoryBarrier
+        {
+            SType = StructureType.BufferMemoryBarrier,
+            SrcAccessMask = AccessFlags.None,
+            DstAccessMask = AccessFlags.TransferWriteBit | AccessFlags.ShaderWriteBit,
+            SrcQueueFamilyIndex = Vk.QueueFamilyIgnored,
+            DstQueueFamilyIndex = Vk.QueueFamilyIgnored,
+            Buffer = _aliveIndices.Handle,
+            Offset = 0,
+            Size = Vk.WholeSize
+        };
+        preBarriers[2] = new BufferMemoryBarrier
+        {
+            SType = StructureType.BufferMemoryBarrier,
+            SrcAccessMask = AccessFlags.None,
+            DstAccessMask = AccessFlags.TransferWriteBit | AccessFlags.ShaderWriteBit,
+            SrcQueueFamilyIndex = Vk.QueueFamilyIgnored,
+            DstQueueFamilyIndex = Vk.QueueFamilyIgnored,
+            Buffer = _indirectDraw.Handle,
+            Offset = 0,
+            Size = IndirectBytes
+        };
+        vk.CmdPipelineBarrier(cmd, PipelineStageFlags.DrawIndirectBit | PipelineStageFlags.VertexShaderBit,
+            PipelineStageFlags.TransferBit | PipelineStageFlags.ComputeShaderBit,
+            0, 0, null, 3, preBarriers, 0, null);
+
         if (_needsStateClear)
         {
             vk.CmdFillBuffer(cmd, _particleState.Handle, 0, Vk.WholeSize, 0u);
@@ -281,6 +320,11 @@ internal sealed unsafe class VulkanGpuParticlePass(IVulkanPassHost host, int max
         {
             vk.DestroyPipeline(device, _graphicsPipeline, null);
             _graphicsPipeline = default;
+        }
+        if (_computePipeline.Handle != 0)
+        {
+            vk.DestroyPipeline(device, _computePipeline, null);
+            _computePipeline = default;
         }
     }
 

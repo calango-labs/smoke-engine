@@ -40,22 +40,29 @@ public readonly record struct CollisionFilter(CollisionLayer Layer, CollisionLay
 
     public static float ResolveFriction(PhysicsSurfaceMaterial a, PhysicsSurfaceMaterial b)
     {
-        var material = a != PhysicsSurfaceMaterial.Default ? a : b;
-        return material switch
-        {
-            PhysicsSurfaceMaterial.Asphalt => 1.05f,
-            PhysicsSurfaceMaterial.Dirt => 0.80f,
-            PhysicsSurfaceMaterial.Mud => 0.48f,
-            PhysicsSurfaceMaterial.Grass => 0.70f,
-            PhysicsSurfaceMaterial.Wood => 0.72f,
-            PhysicsSurfaceMaterial.Metal => 0.45f,
-            PhysicsSurfaceMaterial.Concrete => 0.95f,
-            PhysicsSurfaceMaterial.Glass => 0.35f,
-            PhysicsSurfaceMaterial.Flesh => 0.65f,
-            PhysicsSurfaceMaterial.Water => 0.15f,
-            _ => 1f
-        };
+        if (a == PhysicsSurfaceMaterial.Default)
+            return GetSurfaceFriction(b);
+        if (b == PhysicsSurfaceMaterial.Default)
+            return GetSurfaceFriction(a);
+        if (a == b)
+            return GetSurfaceFriction(a);
+        return MathF.Sqrt(GetSurfaceFriction(a) * GetSurfaceFriction(b));
     }
+
+    private static float GetSurfaceFriction(PhysicsSurfaceMaterial material) => material switch
+    {
+        PhysicsSurfaceMaterial.Asphalt => 1.05f,
+        PhysicsSurfaceMaterial.Dirt => 0.80f,
+        PhysicsSurfaceMaterial.Mud => 0.48f,
+        PhysicsSurfaceMaterial.Grass => 0.70f,
+        PhysicsSurfaceMaterial.Wood => 0.72f,
+        PhysicsSurfaceMaterial.Metal => 0.45f,
+        PhysicsSurfaceMaterial.Concrete => 0.95f,
+        PhysicsSurfaceMaterial.Glass => 0.35f,
+        PhysicsSurfaceMaterial.Flesh => 0.65f,
+        PhysicsSurfaceMaterial.Water => 0.15f,
+        _ => 1f
+    };
 
     public static CollisionFilter DefaultStatic { get; } = new(CollisionLayer.WorldStatic, CollisionLayer.All);
     public static CollisionFilter DefaultDynamic { get; } = new(CollisionLayer.WorldDynamic, CollisionLayer.All);

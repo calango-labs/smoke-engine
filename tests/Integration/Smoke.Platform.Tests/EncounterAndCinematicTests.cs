@@ -233,4 +233,64 @@ public sealed class EncounterAndCinematicTests
             return string.Join(",", firedEvents);
         }
     }
+
+    [Fact]
+    public void CinematicSequencerSeekBackwardResetsCuesAndRestoresSpanningSubtitles()
+    {
+        var def = new CinematicSequenceDefinition(
+            sequenceId: 7,
+            durationMicroseconds: 1_000_000,
+            cameraKeys:
+            [
+                new CinematicCameraKey(0, new(0, 1, 5), Vector3.Zero),
+                new CinematicCameraKey(1_000_000, new(0, 1, 10), Vector3.Zero)
+            ],
+            clipCues: [new CinematicClipCue(300_000, ClipId: 1, ActorId: 2)],
+            audioCues: [new CinematicAudioCue(600_000, AudioCueId: 99)],
+            subtitleCues:
+            [
+                new CinematicSubtitleCue(100_000, DurationMicroseconds: 400_000, SubtitleId: 5),
+                new CinematicSubtitleCue(650_000, DurationMicroseconds: 200_000, SubtitleId: 6)
+            ],
+            eventCues: [new CinematicEventCue(400_000, EventId: 42)]);
+
+        var clips = new List<int>();
+        var playedAudio = new List<int>();
+        var stoppedAudio = new List<int>();
+        var shownSubs = new List<int>();
+        var clearedSubs = new List<int>();
+        var events = new List<int>();
+        var sinks = new CinematicSinks(
+            PlayAuthoredClip: (c, _) => clips.Add(c),
+            PlayCinematicAudio: id => playedAudio.Add(id),
+            StopCinematicAudio: id => stoppedAudio.Add(id),
+            ShowSubtitle: id => shownSubs.Add(id),
+            ClearSubtitle: id => clearedSubs.Add(id),
+            DispatchEvent: id => events.Add(id));
+
+        var player = new CinematicSequencer();
+        var cam = new Camera3D(new(0, 1, 5), Vector3.Zero, Vector3.UnitY, MathF.PI / 3f, 0.1f, 100f);
+        player.Play(def, in cam, in sinks);
+        player.Step(800_000, in sinks);
+        Assert.Single(clips);
+        Assert.Single(playedAudio);
+        Assert.Single(events);
+
+        // Seek back into subtitle 5's active window [100ms, 500ms).
+        shownSubs.Clear();
+        clearedSubs.Clear();
+        stoppedAudio.Clear();
+        player.Seek(200_000, in sinks);
+
+        Assert.Contains(99, stoppedAudio);
+        Assert.Contains(6, clearedSubs);
+        Assert.Equal([5], shownSubs);
+
+        // Stepping forward again must re-fire clip 1, event 42, audio 99, and subtitle 6.
+        player.Step(600_000, in sinks);
+        Assert.Equal(2, clips.Count);
+        Assert.Equal(2, events.Count);
+        Assert.Equal(2, playedAudio.Count);
+        Assert.Contains(6, shownSubs);
+    }
 }

@@ -14,6 +14,8 @@ public readonly record struct AvoidanceSettings(
     float VelocityObstacleWeight,
     float MaxAcceleration)
 {
+    public float VerticalSeparation { get; init; } = 2f;
+
     /// <summary>Default crowd avoidance tuning.</summary>
     public static AvoidanceSettings Default => new();
 
@@ -57,6 +59,9 @@ public static class LocalAvoidanceSolver
 
             ref readonly var other = ref neighbors[i];
             ValidateAgent(in other);
+
+            if (MathF.Abs(other.Position.Y - self.Position.Y) > settings.VerticalSeparation)
+                continue;
 
             var combinedRadius = self.Radius + other.Radius;
             var maxRange = settings.NeighborDistance + combinedRadius;
@@ -170,5 +175,7 @@ public static class LocalAvoidanceSolver
         ArgumentOutOfRangeException.ThrowIfNotFiniteNonNegative(settings.SeparationWeight);
         ArgumentOutOfRangeException.ThrowIfNotFiniteNonNegative(settings.VelocityObstacleWeight);
         ArgumentOutOfRangeException.ThrowIfNotFinitePositive(settings.MaxAcceleration);
+        if (float.IsNaN(settings.VerticalSeparation) || settings.VerticalSeparation < 0f)
+            throw new ArgumentOutOfRangeException(nameof(settings), settings.VerticalSeparation, "VerticalSeparation must be non-negative or positive infinity.");
     }
 }

@@ -1,7 +1,7 @@
 using Smoke.Core;
-using Smoke.World;
+using Smoke.Persistence;
 
-namespace Smoke.Persistence;
+namespace Smoke.World;
 
 /// <summary>
 /// Durable serialized representation of a logical entity without temporary <see cref="SlotHandle"/>

@@ -69,6 +69,7 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
     }
 
     private bool _primaryHasSoftParticles;
+    private bool _primaryIsPureTranslucent;
     private int _softParticleBatchCount;
 
     private void AddResidentBatch(MeshBatchHandle handle, MeshBatch batch)

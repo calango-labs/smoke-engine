@@ -1,4 +1,5 @@
 using Smoke.Characters;
+using Smoke.Core;
 using Smoke.Graphics.Abstractions;
 using Smoke.Hosting;
 using Smoke.Inspection.Visual;

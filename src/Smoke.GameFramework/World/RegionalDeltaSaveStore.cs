@@ -2,9 +2,9 @@ using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using Smoke.Core;
-using Smoke.World;
+using Smoke.Persistence;
 
-namespace Smoke.Persistence;
+namespace Smoke.World;
 
 /// <summary>Summary returned after committing a <see cref="RegionalDeltaSnapshot{TRegionKey, TEntityPayload, TEventPayload}"/>.</summary>
 public sealed class RegionalSaveCommitResult<TRegionKey>
