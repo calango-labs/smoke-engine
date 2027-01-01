@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsAotCompatible>true</IsAotCompatible>
+    <PublishAot Condition="'$(EnableAotPublish)' == 'true'">true</PublishAot>
+    <!-- The assembly cannot be named smoke because Smoke.dll is the engine. -->
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>smoke</ToolCommandName>
+    <PackageId>Calango.Smoke.Cli</PackageId>
+    <Version>0.1.0</Version>
+    <Authors>Calango Labs</Authors>
+    <Description>Command line for the Smoke engine. Validates, cooks and inspects game worlds without a GPU.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/calango-labs/smoke-engine</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/calango-labs/smoke-engine</RepositoryUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="" />
+    <PackageReference Include="System.CommandLine" />
+    <ProjectReference Include="../../src/Smoke.Assets.Authoring/Smoke.Assets.Authoring.csproj" />
+    <ProjectReference Include="../Smoke.WorldTool/Smoke.WorldTool.csproj" />
+  </ItemGroup>
+</Project>

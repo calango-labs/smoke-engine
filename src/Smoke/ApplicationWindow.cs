@@ -1,3 +1,4 @@
+using Smoke.Extensions;
 using Smoke.Platform;
 
 namespace Smoke;
@@ -16,6 +17,8 @@ public sealed class ApplicationWindow
     private volatile bool _deferNativeMutations;
     private bool _hasPendingResize;
     private bool _closeForwarded;
+    private CursorMode _cursorMode;
+    private CursorMode _appliedCursorMode;
     private bool _disposed;
 
     internal ApplicationWindow(WindowConfiguration configuration)
@@ -62,6 +65,44 @@ public sealed class ApplicationWindow
                 _appliedTitle = value;
             }
         }
+    }
+
+    /// <summary>How the pointer behaves over the window. Lock it for mouse look.
+    /// Set it from the thread that created the window. A mode set during loading is applied when loading ends.</summary>
+    public CursorMode CursorMode
+    {
+        get => _cursorMode;
+        set
+        {
+            ThrowIfDisposed();
+            if (!Enum.IsDefined(value))
+                throw new ArgumentOutOfRangeException(nameof(value), value, "Unknown cursor mode.");
+            if (_deferNativeMutations)
+            {
+                lock (_sync)
+                {
+                    if (_deferNativeMutations)
+                    {
+                        _cursorMode = value;
+                        return;
+                    }
+                }
+            }
+            ThrowIfWrongThread();
+            _cursorMode = value;
+            ApplyCursorMode();
+        }
+    }
+
+    /// <summary>Sets the strength of both gamepad motors, from 0 to 1, until the next call. Does nothing without a window or gamepad.
+    /// Call it from the thread that created the window.</summary>
+    public void SetGamepadVibration(float leftMotor, float rightMotor)
+    {
+        ArgumentOutOfRangeException.ThrowIfNotInRange(leftMotor, 0f, 1f);
+        ArgumentOutOfRangeException.ThrowIfNotInRange(rightMotor, 0f, 1f);
+        ThrowIfDisposed();
+        ThrowIfWrongThread();
+        _nativeWindow?.SetGamepadVibration(leftMotor, rightMotor);
     }
 
     /// <summary>Current logical window width in window units/points (cached).</summary>
@@ -229,6 +270,7 @@ public sealed class ApplicationWindow
         }
         if (hasResize)
             nativeWindow.Resize(resizeWidth, resizeHeight);
+        ApplyCursorMode();
         if (closeToApply)
             nativeWindow.Close();
     }
@@ -251,6 +293,7 @@ public sealed class ApplicationWindow
             nativeWindow.Resize(RequestedWidth, RequestedHeight);
             _hasPendingResize = false;
         }
+        ApplyCursorMode();
 
         var windowSize = nativeWindow.GetWindowSize();
         if (windowSize.Width > 0 && windowSize.Height > 0)
@@ -311,6 +354,14 @@ public sealed class ApplicationWindow
             nativeWindow.SetTitle(_title);
             _appliedTitle = _title;
         }
+    }
+
+    private void ApplyCursorMode()
+    {
+        if (_nativeWindow is null || _cursorMode == _appliedCursorMode)
+            return;
+        _nativeWindow.SetCursorMode(_cursorMode);
+        _appliedCursorMode = _cursorMode;
     }
 
     internal void Detach()

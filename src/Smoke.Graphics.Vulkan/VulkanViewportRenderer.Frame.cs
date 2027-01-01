@@ -3,6 +3,7 @@ using Smoke.Graphics.Abstractions;
 using Smoke.Mathematics;
 using System.Diagnostics;
 using System.Numerics;
+using Semaphore = Silk.NET.Vulkan.Semaphore;
 using VkBuffer = Silk.NET.Vulkan.Buffer;
 
 namespace Smoke.Graphics.Vulkan;
@@ -44,6 +45,8 @@ public sealed unsafe partial class VulkanViewportRenderer
         _loadingFrame = DeferSceneUploads && (_externalLoading || _loadIndex < _loadQueue.Count);
         if (_loadingFrame)
             AdvanceSceneLoading();
+        else if (ValidationEnabled)
+            ReportIgnoredSettings();
         DrawFrame();
         if (_loadingFrame && !_externalLoading && _loadIndex >= _loadQueue.Count)
             FinishSceneLoading();
@@ -106,191 +109,33 @@ public sealed unsafe partial class VulkanViewportRenderer
 
         // The loading screen shows the sky and a progress bar only.
         ReadOnlySpan<ViewportMeshInstance> instances = _primaryMeshEnabled && !_loadingFrame ? _meshInstances ?? IdentityMeshInstances : [];
-        var customCamera = _customCamera;
-        var followCamera = _followCamera;
-        var yaw = followCamera?.Yaw ?? _previewCamera.Yaw;
-        var pitch = followCamera?.Pitch ?? _previewCamera.Pitch;
-        var distance = followCamera?.Distance ?? _previewCamera.Distance;
-        var aspect = (float)_extent.Width / _extent.Height;
-        float focalLength;
-        float nearPlane;
-        float farPlane;
-        Vector3 eye;
-        Vector3 modelCenter;
-        float modelScale;
-        if (customCamera is { } camera)
-        {
-            eye = camera.Eye - camera.Target;
-            modelCenter = camera.Target;
-            modelScale = 1f;
-            focalLength = 1f / MathF.Tan(camera.VerticalFovRadians * 0.5f);
-            nearPlane = camera.NearPlane;
-            farPlane = camera.FarPlane;
-            distance = eye.Length();
-        }
-        else
-        {
-            eye = Camera3D.ComputeOrbitOffset(yaw, pitch, distance);
-            modelCenter = followCamera?.Target ?? _previewCamera.ModelCenter;
-            modelScale = followCamera.HasValue ? 1f : _previewCamera.ModelScale;
-            focalLength = 1.65f;
-            nearPlane = 0.1f;
-            farPlane = 100f;
-        }
-        var sceneConstants = new SceneConstants
-        {
-            Angle = _sceneTime,
-            EyeX = eye.X,
-            EyeY = eye.Y,
-            EyeZ = eye.Z,
-            ModelScale = modelScale,
-            ModelCenter = modelCenter,
-            InstanceEnabled = _meshInstances is null ? 0f : 1f,
-            Projection = new Vector4(focalLength / aspect, focalLength, farPlane / (farPlane - nearPlane),
-                -nearPlane * farPlane / (farPlane - nearPlane))
-        };
-        var selectionStart = Stopwatch.GetTimestamp();
-        var worldEye = sceneConstants.ModelCenter + eye / sceneConstants.ModelScale;
-        var hasGeometry = _meshInstances is not null || _meshBatches.Count != 0 || _skinnedBatches.Count != 0;
-        var instancingEnabled = GpuInstancingEnabled;
-        var useGpuCull = GpuDrivenCullingEnabled && instancingEnabled && !_loadingFrame && hasGeometry;
         var hasDebugLines = !_loadingFrame && (debugDepthVerts > 0 || debugOverlayVerts > 0);
         var hasWorldSpaceUI = !_loadingFrame && worldSpaceUIQuadCount > 0;
-        var worldToClip = (hasGeometry && (FrustumCullingEnabled || (OcclusionCullingEnabled && _occluderCount > 0) || useGpuCull || IsGrassActive)) || hasDebugLines || hasWorldSpaceUI
-            ? CreateWorldToClip(sceneConstants, eye)
-            : default;
-        ViewFrustum? frustum = FrustumCullingEnabled && hasGeometry ? new ViewFrustum(worldToClip) : null;
-        var occlusionBuffer = hasGeometry ? BuildOcclusionBuffer(in worldToClip) : null;
-        var collectShadowCandidates = ShadowsEnabled;
-        var opacityContext = new InstanceOpacityContext(
-            worldEye, focalLength, _renderExtent.Height, _screenSizeCulling, _universalDitherFadeMeters);
-        var visibleCount = SelectVisibleInstances(instances, in _meshBounds,
-            _meshInstances is null || useGpuCull ? null : frustum,
-            worldEye, _visibleInstances, collectShadowCandidates ? _primaryShadowCandidates : default,
-            out var candidates, out var primaryShadowCandidateCount, _primaryInstanceBounds,
-            simdBounds: _meshInstances is null ? null : _primarySimdBounds,
-            occlusionBuffer: _meshInstances is null || useGpuCull ? null : occlusionBuffer, worldToClip: worldToClip,
-            opacityContext: _meshInstances is null ? default : opacityContext);
-        var sortFrontToBack = FrontToBackSortingEnabled;
-        if (visibleCount > 0)
-        {
-            SortSelectionAndAnalyze(
-                instances,
-                in _meshBounds,
-                _meshInstances is null ? default : _primaryInstanceBounds,
-                _visibleInstances.AsSpan(0, visibleCount),
-                _primarySortDistances,
-                worldEye,
-                sortFrontToBack,
-                out _,
-                out _primaryHasPartialOpacity,
-                opacityContext: _meshInstances is null ? default : opacityContext);
-        }
-        else
-        {
-            _primaryHasPartialOpacity = false;
-        }
-        var visibleInstances = _visibleInstances.AsSpan(0, visibleCount);
-        var instanced = instancingEnabled && _meshInstances is not null;
-        var packedCount = instanced ? visibleCount : 0;
-        var totalVisible = visibleCount;
-        if (_orderedBatches.Length < _meshBatches.Count)
-        {
-            _orderedBatches = new MeshBatch[_meshBatches.Count];
-            _orderedBatchDistances = new float[_meshBatches.Count];
-        }
-        var visibleTransmission = visibleCount > 0 && _geometry?.HasTransmissiveMaterials == true;
-        var visibleWater = visibleCount > 0 && _geometry?.HasWaterMaterials == true;
-        _orderedBatchCount = 0;
-        foreach (var batch in _meshBatches.Values)
-        {
-            batch.GpuCullCommandIndex = -1;
-            batch.GpuCullBatchIndex = -1;
-            batch.GpuCullCommandCount = 0;
-            if (batch.SimdBounds is null && batch.Instances.Length >= Vector<float>.Count)
-                batch.SimdBounds = new BatchSimdBounds(batch.TransformedBounds);
-            var batchCullRange = CullUnexpandedGrassCards ? batch.GrassCardCullRange : null;
-            batch.VisibleCount = SelectVisibleInstances(batch.Instances, in batch.Bounds, useGpuCull ? null : frustum, worldEye,
-                batch.Selection, collectShadowCandidates ? batch.ShadowCandidates : default,
-                out var batchCandidates, out batch.ShadowCandidateCount, batch.TransformedBounds, batch.SimdBounds,
-                batchCullRange, useGpuCull ? null : occlusionBuffer, worldToClip, opacityContext);
-            candidates += batchCandidates;
-            totalVisible += batch.VisibleCount;
-            if (batch.VisibleCount > 0)
-            {
-                SortSelectionAndAnalyze(
-                    batch.Instances,
-                    in batch.Bounds,
-                    batch.TransformedBounds,
-                    batch.Selection.AsSpan(0, batch.VisibleCount),
-                    batch.SortDistances,
-                    worldEye,
-                    sortFrontToBack,
-                    out var nearestDistSq,
-                    out batch.HasPartialOpacity,
-                    batchCullRange,
-                    opacityContext);
-                visibleTransmission |= batch.Geometry?.HasTransmissiveMaterials == true;
-                visibleWater |= batch.Geometry?.HasWaterMaterials == true;
-                _orderedBatches[_orderedBatchCount] = batch;
-                _orderedBatchDistances[_orderedBatchCount] = nearestDistSq;
-                _orderedBatchCount++;
-                if (instancingEnabled)
-                    packedCount += batch.VisibleCount;
-            }
-            else
-            {
-                batch.HasPartialOpacity = false;
-            }
-        }
-        if (sortFrontToBack && _orderedBatchCount > 1)
-            DepthSort.SortAscending(_orderedBatchDistances.AsSpan(0, _orderedBatchCount), _orderedBatches.AsSpan(0, _orderedBatchCount));
-        var skinnedVisible = SelectSkinnedInstances(frustum, worldEye, collectShadowCandidates, ref candidates, ref visibleTransmission, occlusionBuffer, in worldToClip, in opacityContext);
-        totalVisible += skinnedVisible;
-        var selectionTicks = Stopwatch.GetTimestamp() - selectionStart;
+        var view = CreateFrameView(needsWorldToClip: hasDebugLines || hasWorldSpaceUI);
+        var sceneConstants = view.Scene;
+        var eye = view.Eye;
+        var worldEye = view.WorldEye;
+        var worldToClip = view.WorldToClip;
+        var modelScale = sceneConstants.ModelScale;
+        var useGpuCull = view.UseGpuCull;
 
-        var primaryGpuCmdStart = -1;
-        var primaryGpuBatchIndex = -1;
-        var primaryGpuCmdCount = 0;
+        var selectionStart = Stopwatch.GetTimestamp();
+        var selection = SelectFrameInstances(instances, in view);
+        var selectionTicks = Stopwatch.GetTimestamp() - selectionStart;
+        var visibleCount = selection.VisibleCount;
+        var visibleInstances = _visibleInstances.AsSpan(0, visibleCount);
+        var skinnedVisible = selection.SkinnedVisible;
+        var packedCount = selection.PackedCount;
+        var opacityContext = selection.OpacityContext;
+        var instancingEnabled = GpuInstancingEnabled;
+        var instanced = instancingEnabled && _meshInstances is not null;
+
         if (useGpuCull || IsGrassActive)
             EnsureHiZAndGpuCuller();
         if (skinnedVisible != 0 || _skinnedBatches.Count > 0)
             EnsureSkinnedPipelines();
         if (useGpuCull)
-        {
-            var maxGpuInstances = (instanced && !_primaryHasPartialOpacity ? visibleCount : 0);
-            var maxGpuCommands = (instanced && !_primaryHasPartialOpacity && visibleCount != 0 ? _meshPrimitives.Length : 0);
-            for (var i = 0; i < _orderedBatchCount; i++)
-            {
-                var batch = _orderedBatches[i];
-                if (!batch.HasPartialOpacity && batch.VisibleCount != 0)
-                {
-                    maxGpuInstances += batch.VisibleCount;
-                    maxGpuCommands += batch.Primitives.Length;
-                }
-            }
-            _gpuCuller.BeginFrame(frameSlot, maxGpuInstances, maxGpuCommands, in worldToClip, _hiZPyramid, _renderExtent, _maxRenderExtent);
-            if (instanced && !_primaryHasPartialOpacity && visibleCount != 0 && _geometry is not null)
-            {
-                primaryGpuCmdStart = _gpuCuller.EnqueueBatch(
-                    instances, visibleInstances, _primaryInstanceBounds, in _meshBounds,
-                    _meshPrimitives.Span, _meshMaterials.Span, out _, out primaryGpuBatchIndex, out primaryGpuCmdCount);
-                if (primaryGpuCmdStart >= 0 && _bindlessTable.IsReady && _geometry.AllOpaqueBindlessReady)
-                    WriteBindlessIndirectCommandMap(frameSlot, primaryGpuCmdStart, _meshPrimitives.Span, _meshMaterials.Span, _geometry);
-            }
-            for (var i = 0; i < _orderedBatchCount; i++)
-            {
-                var batch = _orderedBatches[i];
-                if (!batch.HasPartialOpacity && batch.VisibleCount != 0 && batch.Geometry is not null)
-                {
-                    batch.GpuCullCommandIndex = _gpuCuller.EnqueueBatch(
-                        batch.Instances, batch.Selection.AsSpan(0, batch.VisibleCount), batch.TransformedBounds, in batch.Bounds,
-                        batch.Primitives.Span, batch.Materials.Span, out _, out batch.GpuCullBatchIndex, out batch.GpuCullCommandCount);
-                    if (batch.GpuCullCommandIndex >= 0 && _bindlessTable.IsReady && batch.Geometry.AllOpaqueBindlessReady)
-                        WriteBindlessIndirectCommandMap(frameSlot, batch.GpuCullCommandIndex, batch.Primitives.Span, batch.Materials.Span, batch.Geometry);
-                }
-            }
-        }
+            EnqueueGpuCulling(frameSlot, instances, in view, ref selection);
 
         // Shadow casters keep the color pass's visibility flags and draw distances but use each cascade's light volume
         // instead of the camera frustum, so off-screen poses still cast onto visible receivers.
@@ -317,11 +162,11 @@ public sealed unsafe partial class VulkanViewportRenderer
         var hasGpuParticles = gpuParticlesActive && !_loadingFrame;
         bool refract = NeedsOpaqueSceneSnapshot(
             Swell.Refraction,
-            visibleWater,
+            selection.VisibleWater,
             _customMaterialPipelines?.HasOpaqueSceneReader == true,
             hasGpuParticles && gpuParticlesNeedOpaqueDepth,
             _primaryHasSoftParticles || _softParticleBatchCount != 0,
-            visibleTransmission);
+            selection.VisibleTransmission);
         bool newSnapshot = refract && _hdrSceneTarget.EnsureOpaqueScene(_hdrFormat, _depthFormat);
         _shadowDescriptors.BindOpaqueScene(
             refract ? _hdrSceneTarget.OpaqueColorView : _defaultTextures.BlackView,
@@ -331,48 +176,9 @@ public sealed unsafe partial class VulkanViewportRenderer
         uniforms.PreviousWind = _taa.Active && _computePost.SingleSample ? _previousWind : new Vector4(0, 0, 0, -1);
         uniforms.Jitter = new Vector4(_taa.Jitter, SkyIrradianceEnabled ? 1f : 0f, SimplifyDistantTerrain ? 1f : 0f);
         if (atmosphere is { } atmo)
-        {
-            uniforms.FogColor = new Vector4(atmo.HorizonColor, atmo.SunGlowIntensity);
-            // w: 0 without an atmosphere, otherwise 1 plus the aerial haze.
-            uniforms.FogDistances = new Vector4(atmo.FogStart, atmo.FogEnd, 1f / sceneConstants.ModelScale, 1f + AerialHaze);
-            uniforms.LightColor.W = atmo.ToneMappingEnabled ? atmo.Exposure : 0f;
-            var heightFogBaseScene = (atmo.HeightFogBase - sceneConstants.ModelCenter.Y) * sceneConstants.ModelScale;
-            uniforms.SkyAmbient = new Vector4(atmo.SkyAmbientColor, atmo.HasHemisphereAmbient ? 1f : 0f);
-            uniforms.GroundAmbient = new Vector4(atmo.GroundAmbientColor, heightFogBaseScene);
-            uniforms.AtmosphereParams = new Vector4(atmo.HeightFogDensity, atmo.MicroBumpStrength,
-                atmo.VignetteIntensity, atmo.DangerPulse);
-            uniforms.CloudShadow = new Vector4(Math.Clamp(CloudShadowStrength, 0f, 1f), CloudShadowDrift.X, CloudShadowDrift.Y,
-                atmo.CloudCoverage);
-            // The sky reads a set cloud shadow map as the sign that the volumetric layer draws the clouds: it then leaves out its
-            // painted clouds, and the rain falls from the floor of the layer.
-            var rainCellBase = _rainCellCloudBaseAltitude;
-            FillCloudShadowUniforms(worldEye, ref uniforms.CloudShadowMap, ref rainCloud, ref rainCellBase);
-            if (rainCloud is { IsActive: true } rain)
-            {
-                uniforms.RainRegion = new Vector4(rain.Center.X, rain.Center.Y, rain.Radii.X, rain.Radii.Y);
-                uniforms.RainWeather = new Vector4(rain.Intensity, rain.BaseAltitude, rain.HazeLuminance, TerrainReliefMeters);
-            }
-            if (_rainCellCount > 0)
-            {
-                uniforms.RainCellMeta = new Vector4(
-                    _rainCellCount,
-                    rainCellBase - worldEye.Y,
-                    _rainCellHazeLuminance,
-                    rainCellBase);
-                for (var c = 0; c < _rainCellCount; c++)
-                    uniforms.RainCells[c] = _rainCells[c];
-            }
-            if (SkyIrradianceEnabled && atmo.HasHemisphereAmbient)
-            {
-                Span<Vector3> sky = stackalloc Vector3[SkyIrradiance.CoefficientCount];
-                var skyLight = Light;
-                SkyIrradiance.Compute(atmo, in skyLight, sky);
-                for (var k = 0; k < SkyIrradiance.CoefficientCount; k++)
-                    uniforms.SkySh[k] = new Vector4(sky[k], 0f);
-            }
-        }
+            WriteAtmosphereUniforms(in atmo, in sceneConstants, worldEye, ref rainCloud, ref uniforms);
         _shadowSceneConstants = sceneConstants;
-        var activeCascades = UpdateShadowFit(sceneConstants, eye, aspect, focalLength, nearPlane, farPlane, ref uniforms, _lightVolumes);
+        var activeCascades = UpdateShadowFit(sceneConstants, eye, view.Aspect, view.FocalLength, view.NearPlane, view.FarPlane, ref uniforms, _lightVolumes);
         var localShadowCount = _activeLocalShadowCount;
         var shadowsActive = activeCascades != 0 || localShadowCount != 0;
         WriteSurfaceWetness(ref uniforms);
@@ -380,134 +186,25 @@ public sealed unsafe partial class VulkanViewportRenderer
         WriteLightProbeVolume();
         WriteReflectionHistory(ref uniforms);
         WriteSceneUniforms(in uniforms);
-        var primaryCasters = 0;
-        var shadowPacked = 0;
-        var skinnedCasters = 0;
-        var localSkinnedCasters = 0;
-        if (shadowsActive)
-        {
-            var dirtyMask = _activeShadowDirtyMask;
-            var primaryCandidates = _primaryShadowCandidates.AsSpan(0, primaryShadowCandidateCount);
-            if (activeCascades != 0)
-            {
-                for (var cascade = 0; cascade < activeCascades; cascade++)
-                {
-                    if ((dirtyMask & (1u << cascade)) == 0u)
-                    {
-                        _primaryCasterCounts[cascade] = 0;
-                        continue;
-                    }
-                    var count = SelectShadowCasters(instances, in _meshBounds, _meshInstances is null ? null : _lightVolumes[cascade],
-                        primaryCandidates, GetPrimaryCascadeCasters(cascade), _primaryInstanceBounds);
-                    _primaryCasterCounts[cascade] = count;
-                    primaryCasters += count;
-                    if (instanced)
-                        shadowPacked += count;
-                }
-            }
-            for (var cascade = activeCascades; cascade < MaxShadowCascades; cascade++)
-                _primaryCasterCounts[cascade] = 0;
-
-            if (localShadowCount != 0)
-            {
-                EnsurePrimaryLocalShadowCasterCapacity(instances.Length);
-                for (var slot = 0; slot < localShadowCount; slot++)
-                {
-                    var count = SelectShadowCasters(instances, in _meshBounds, _meshInstances is null ? null : _localLightVolumes[slot],
-                        primaryCandidates, GetPrimaryLocalCascadeCasters(slot), _primaryInstanceBounds);
-                    _localShadowCasterCounts[slot] = count;
-                    primaryCasters += count;
-                    if (instanced)
-                        shadowPacked += count;
-                }
-            }
-            for (var slot = localShadowCount; slot < LocalShadowAtlasLayout.MaxShadowLights; slot++)
-                _localShadowCasterCounts[slot] = 0;
-
-            var batchCasters = 0;
-            foreach (var batch in _meshBatches.Values)
-            {
-                var batchRadius = (batch.Bounds.Max - batch.Bounds.Min).Length() * 0.5f;
-                var batchTotal = 0;
-                var casterCandidates = batch.ShadowCandidates.AsSpan(0, batch.ShadowCandidateCount);
-                for (var cascade = 0; cascade < activeCascades; cascade++)
-                {
-                    if ((dirtyMask & (1u << cascade)) == 0u || (cascade > 0 && batchRadius < 0.75f))
-                    {
-                        batch.CasterCounts[cascade] = 0;
-                        continue;
-                    }
-                    var count = SelectShadowCasters(batch.Instances, in batch.Bounds, _lightVolumes[cascade],
-                        casterCandidates, batch.GetCascadeCasters(cascade), batch.TransformedBounds, batch.SimdBounds);
-                    batch.CasterCounts[cascade] = count;
-                    batchTotal += count;
-                }
-                for (var cascade = activeCascades; cascade < MaxShadowCascades; cascade++)
-                    batch.CasterCounts[cascade] = 0;
-                batch.CasterCount = batchTotal;
-                batchCasters += batchTotal;
-
-                var batchLocalTotal = 0;
-                for (var slot = 0; slot < localShadowCount; slot++)
-                {
-                    var count = SelectShadowCasters(batch.Instances, in batch.Bounds, _localLightVolumes[slot],
-                        casterCandidates, batch.GetLocalCascadeCasters(slot), batch.TransformedBounds, batch.SimdBounds);
-                    batch.LocalShadowCasterCounts[slot] = count;
-                    batchLocalTotal += count;
-                }
-                for (var slot = localShadowCount; slot < LocalShadowAtlasLayout.MaxShadowLights; slot++)
-                    batch.LocalShadowCasterCounts[slot] = 0;
-                batch.LocalCasterCount = batchLocalTotal;
-                batchCasters += batchLocalTotal;
-            }
-            if (instancingEnabled)
-                shadowPacked += batchCasters;
-            skinnedCasters = activeCascades != 0 ? SelectSkinnedCasters(_lightVolumes.AsSpan(0, activeCascades), dirtyMask) : 0;
-            localSkinnedCasters = localShadowCount != 0 ? SelectSkinnedLocalCasters(_localLightVolumes.AsSpan(0, localShadowCount)) : 0;
-        }
-        else
-        {
-            _primaryCasterCounts.AsSpan().Clear();
-            _localShadowCasterCounts.AsSpan().Clear();
-            foreach (var batch in _meshBatches.Values)
-            {
-                batch.CasterCount = 0;
-                batch.CasterCounts.AsSpan().Clear();
-                batch.LocalCasterCount = 0;
-                batch.LocalShadowCasterCounts.AsSpan().Clear();
-            }
-            ClearSkinnedCasters();
-        }
+        var casters = SelectFrameShadowCasters(instances, selection.PrimaryShadowCandidateCount, activeCascades, localShadowCount);
         var shadowSelectionTicks = Stopwatch.GetTimestamp() - shadowStart;
         long preparationTicks = 0, uploadTicks = 0;
         var instanceBytes = 0;
-        if (packedCount + shadowPacked != 0)
+        if (packedCount + casters.Packed != 0)
             UploadInstances(instances, instanced ? visibleInstances : default, packedCount,
-                instanced, activeCascades, localShadowCount, shadowPacked,
+                instanced, activeCascades, localShadowCount, casters.Packed,
                 in opacityContext,
                 out preparationTicks, out uploadTicks, out instanceBytes);
-        var totalSkinnedCasters = skinnedCasters + localSkinnedCasters;
+        var totalSkinnedCasters = casters.Skinned + casters.LocalSkinned;
         var skinning = skinnedVisible + totalSkinnedCasters != 0
             ? UploadSkinnedInstances(skinnedVisible, totalSkinnedCasters, activeCascades, localShadowCount, in opacityContext)
             : default;
 
+        EnsureShadowImages(cascades: activeCascades != 0, localShadows: localShadowCount != 0);
         var clouds = false;
         PrepareVolumetricClouds(frameSlot, eye, worldEye, modelScale, sceneConstants.Projection, ref clouds);
         var fog = false;
         PrepareVolumetricFog(frameSlot, eye, worldEye, modelScale, sceneConstants.Projection, ref fog);
-
-        if (activeCascades != 0 && _shadowMap.CurrentMapSize < _shadowMapSize)
-        {
-            _shadowMap.RecreateImage(_shadowMapSize);
-            _shadowMap.TransitionForSampling();
-            _shadowDescriptors.UpdateShadowMapView(_shadowMap.ArrayView);
-        }
-        if (localShadowCount != 0 && _localShadowAtlas.CurrentResolution < LocalShadowAtlasLayout.AtlasResolution)
-        {
-            _localShadowAtlas.Recreate(LocalShadowAtlasLayout.AtlasResolution);
-            _localShadowAtlas.TransitionForSampling();
-            _shadowDescriptors.UpdateLocalShadowAtlasView(_localShadowAtlas.View);
-        }
 
         var needPostAtmo = atmosphere.HasValue && PostProcessingEnabled;
         var isUpscaling = _renderExtent.Width < _extent.Width || _renderExtent.Height < _extent.Height;
@@ -525,8 +222,10 @@ public sealed unsafe partial class VulkanViewportRenderer
         EnsureSuccess(_vk.ResetCommandBuffer(_commandBuffer, 0), "vkResetCommandBuffer");
         var beginInfo = new CommandBufferBeginInfo { SType = StructureType.CommandBufferBeginInfo, Flags = CommandBufferUsageFlags.OneTimeSubmitBit };
         EnsureSuccess(_vk.BeginCommandBuffer(_commandBuffer, &beginInfo), "vkBeginCommandBuffer");
+        _shadowMap.RecordPendingLayout(_commandBuffer);
+        _localShadowAtlas.RecordPendingLayout(_commandBuffer);
         if (_mipStreaming.Enabled && _mipStreamingOrchestrator is { TrackedCount: > 0 })
-            UpdateMipStreaming(worldEye, 2f * MathF.Atan(1f / focalLength));
+            UpdateMipStreaming(worldEye, 2f * MathF.Atan(1f / view.FocalLength));
         _iblResources.RecordPendingSkyCopy(_commandBuffer);
         _bindlessTable.FlushMaterialUploads(_commandBuffer);
         if (recordGpuTiming)
@@ -543,10 +242,10 @@ public sealed unsafe partial class VulkanViewportRenderer
         var shadowSkinnedFirstInstance = skinnedVisible;
         if (activeCascades != 0)
             shadowDraws += RecordShadowPass(_geometry, instances, activeCascades, instanced, instancingEnabled,
-                ref shadowFirstInstance, ref shadowSkinnedFirstInstance, skinnedCasters != 0, frameSlot, hasGrass);
+                ref shadowFirstInstance, ref shadowSkinnedFirstInstance, casters.Skinned != 0, frameSlot, hasGrass);
         if (localShadowCount != 0)
             shadowDraws += RecordLocalShadowAtlasPass(_geometry, instances, localShadowCount, instanced, instancingEnabled,
-                ref shadowFirstInstance, ref shadowSkinnedFirstInstance, localSkinnedCasters != 0);
+                ref shadowFirstInstance, ref shadowSkinnedFirstInstance, casters.LocalSkinned != 0);
         if (recordGpuTiming)
             _gpuTimer.MarkShadowEnd(_vk, _commandBuffer, frameSlot);
 
@@ -555,289 +254,34 @@ public sealed unsafe partial class VulkanViewportRenderer
         if (fog)
             RecordFogVolume();
 
-        var viewport = new Viewport(0, 0, _renderExtent.Width, _renderExtent.Height, 0, 1);
-        var scissor = new Rect2D { Offset = new Offset2D(0, 0), Extent = _renderExtent };
-        var colorShadowSet = _shadowSet;
-        var orderedBatches = _orderedBatches.AsSpan(0, _orderedBatchCount);
-        var primarySceneConstants = sceneConstants;
-        var useDepthPrePass = DepthPrePassEnabled && AreDepthPrePassPipelinesReady;
-        var depthAspect = VulkanDynamicRendering.GetDepthAspect(_depthFormat);
-        var depthHasStencil = VulkanDynamicRendering.HasStencil(_depthFormat);
-        var msaa = _msaaSamples != SampleCountFlags.Count1Bit;
-
+        var passes = new FramePasses
+        {
+            FrameSlot = frameSlot,
+            InstancingEnabled = instancingEnabled,
+            Instanced = instanced,
+            DepthPrePass = DepthPrePassEnabled && AreDepthPrePassPipelinesReady,
+            Clouds = clouds,
+            Fog = fog,
+            OpaqueSnapshot = refract,
+            NewOpaqueSnapshot = newSnapshot,
+            Grass = hasGrass,
+            GpuParticles = hasGpuParticles,
+            WorldSpaceUI = hasWorldSpaceUI,
+            DebugLines = hasDebugLines,
+            DebugDepthVertices = debugDepthVerts,
+            DebugOverlayVertices = debugOverlayVerts
+        };
         _renderGraph.BeginFrame();
-        var snapshotColor = RenderGraphImageHandle.Invalid;
-        var snapshotDepth = RenderGraphImageHandle.Invalid;
-        if (refract)
-        {
-            var initial = newSnapshot ? RenderGraphImageUsage.Undefined : RenderGraphImageUsage.ShaderRead;
-            snapshotColor = _renderGraph.RegisterImage(_hdrSceneTarget.OpaqueColor, ImageAspectFlags.ColorBit, initial);
-            snapshotDepth = _renderGraph.RegisterImage(_hdrSceneTarget.OpaqueDepth, depthAspect, initial);
-            // The same material pipeline is also bound for opaque draws.
-            _renderGraph.DeclareUsage(snapshotColor, RenderGraphImageUsage.ShaderRead);
-            _renderGraph.DeclareUsage(snapshotDepth, RenderGraphImageUsage.ShaderRead);
-        }
-        var depthGraphHandle = _renderGraph.RegisterImage(
-            _depthImage, depthAspect, RenderGraphImageUsage.Undefined);
-        var hdrGraphHandle = _renderGraph.RegisterImage(
-            _hdrSceneTarget.HdrColorImage, ImageAspectFlags.ColorBit, RenderGraphImageUsage.Undefined);
-        var msaaColorHandle = msaa
-            ? _renderGraph.RegisterImage(_msaaColorTarget.Image, ImageAspectFlags.ColorBit, RenderGraphImageUsage.Undefined)
-            : RenderGraphImageHandle.Invalid;
-        var resolvedDepthHandle = msaa
-            ? _renderGraph.RegisterImage(_hdrSceneTarget.ResolvedDepthImage, depthAspect, RenderGraphImageUsage.Undefined)
-            : RenderGraphImageHandle.Invalid;
-
-        if (useDepthPrePass)
-        {
-            _renderGraph.DeclareUsage(depthGraphHandle, RenderGraphImageUsage.DepthStencilWrite);
-            _renderGraph.FlushBarriers(_vk, _commandBuffer);
-            VulkanDynamicRendering.BeginDepthRendering(
-                _vk, _commandBuffer, _depthImageView, _renderExtent,
-                AttachmentLoadOp.Clear, clearDepth: 1f, includeStencil: depthHasStencil);
-            _vk.CmdSetViewport(_commandBuffer, 0, 1, &viewport);
-            _vk.CmdSetScissor(_commandBuffer, 0, 1, &scissor);
-            _vk.CmdBindDescriptorSets(_commandBuffer, PipelineBindPoint.Graphics, _pipelineLayout, 1, 1, &colorShadowSet, 0, null);
-            var depthBindlessSet = _bindlessTable.DescriptorSet;
-            _vk.CmdBindDescriptorSets(_commandBuffer, PipelineBindPoint.Graphics, _pipelineLayout, 3, 1, &depthBindlessSet, 0, null);
-            var primaryOpacityContext = _meshInstances is null ? default : opacityContext;
-            if (visibleCount != 0)
-            {
-                RecordMeshDepthCommands(_geometry!, _meshPrimitives.Span, _meshMaterials.Span,
-                    instances, visibleInstances, primarySceneConstants, instanced, 0, _primaryHasPartialOpacity,
-                    in _meshBounds, _meshInstances is null ? default : _primaryInstanceBounds, grassCardCullRange: null,
-                    in primaryOpacityContext, primaryGpuCmdStart, primaryGpuBatchIndex, primaryGpuCmdCount);
-            }
-            var depthFirstInstance = instanced ? visibleCount : 0;
-            sceneConstants.InstanceEnabled = 1f;
-            foreach (var batch in orderedBatches)
-            {
-                RecordMeshDepthCommands(batch.Geometry!, batch.Primitives.Span, batch.Materials.Span,
-                    batch.Instances, batch.Selection.AsSpan(0, batch.VisibleCount), sceneConstants, instancingEnabled,
-                    depthFirstInstance, batch.HasPartialOpacity,
-                    in batch.Bounds, batch.TransformedBounds, CullUnexpandedGrassCards ? batch.GrassCardCullRange : null,
-                    in opacityContext, batch.GpuCullCommandIndex, batch.GpuCullBatchIndex, batch.GpuCullCommandCount);
-                depthFirstInstance += batch.VisibleCount;
-            }
-            if (skinnedVisible != 0)
-                RecordSkinnedDepthCommands(sceneConstants);
-            _vk.CmdEndRendering(_commandBuffer);
-
-            _renderGraph.DeclareUsage(depthGraphHandle, RenderGraphImageUsage.DepthStencilWrite);
-        }
-
-        _renderGraph.DeclareUsage(msaa ? msaaColorHandle : hdrGraphHandle, RenderGraphImageUsage.ColorAttachmentWrite);
-        if (msaa)
-        {
-            _renderGraph.DeclareUsage(hdrGraphHandle, RenderGraphImageUsage.ColorAttachmentWrite);
-            _renderGraph.DeclareUsage(resolvedDepthHandle, RenderGraphImageUsage.DepthStencilWrite);
-        }
-        if (!useDepthPrePass)
-            _renderGraph.DeclareUsage(depthGraphHandle, RenderGraphImageUsage.DepthStencilWrite);
-        _renderGraph.FlushBarriers(_vk, _commandBuffer);
-
-        var colorClear = new ClearValue { Color = new ClearColorValue(0.055f, 0.067f, 0.085f, 1f) };
-        var depthClear = new ClearValue { DepthStencil = new ClearDepthStencilValue(1f, 0) };
-        var colorAttachment = new RenderingAttachmentInfo
-        {
-            SType = StructureType.RenderingAttachmentInfo,
-            ImageView = msaa ? _msaaColorImageView : _hdrColorView,
-            ImageLayout = ImageLayout.ColorAttachmentOptimal,
-            ResolveMode = msaa ? ResolveModeFlags.AverageBit : ResolveModeFlags.None,
-            ResolveImageView = msaa ? _hdrColorView : default,
-            ResolveImageLayout = msaa ? ImageLayout.ColorAttachmentOptimal : ImageLayout.Undefined,
-            LoadOp = AttachmentLoadOp.Clear,
-            StoreOp = msaa ? AttachmentStoreOp.DontCare : AttachmentStoreOp.Store,
-            ClearValue = colorClear
-        };
-        var depthAttachment = new RenderingAttachmentInfo
-        {
-            SType = StructureType.RenderingAttachmentInfo,
-            ImageView = _depthImageView,
-            ImageLayout = ImageLayout.DepthStencilAttachmentOptimal,
-            ResolveMode = msaa ? ResolveModeFlags.SampleZeroBit : ResolveModeFlags.None,
-            ResolveImageView = msaa ? _hdrSceneTarget.ResolvedDepthAttachmentView : default,
-            ResolveImageLayout = msaa ? ImageLayout.DepthStencilAttachmentOptimal : ImageLayout.Undefined,
-            LoadOp = useDepthPrePass ? AttachmentLoadOp.Load : AttachmentLoadOp.Clear,
-            StoreOp = msaa ? AttachmentStoreOp.DontCare : AttachmentStoreOp.Store,
-            ClearValue = depthClear
-        };
-        var sceneRendering = new RenderingInfo
-        {
-            SType = StructureType.RenderingInfo,
-            RenderArea = new Rect2D { Offset = new Offset2D(0, 0), Extent = _renderExtent },
-            LayerCount = 1,
-            ColorAttachmentCount = 1,
-            PColorAttachments = &colorAttachment,
-            PDepthAttachment = &depthAttachment,
-            PStencilAttachment = depthHasStencil ? &depthAttachment : null
-        };
-        if ((clouds || fog || refract) && msaa)
-        {
-            // Preserve samples across the pass break. Refraction also needs an opaque resolve.
-            if (!refract) colorAttachment.ResolveMode = ResolveModeFlags.None;
-            colorAttachment.StoreOp = AttachmentStoreOp.Store;
-            depthAttachment.StoreOp = AttachmentStoreOp.Store;
-        }
-        _vk.CmdBeginRendering(_commandBuffer, &sceneRendering);
-        _vk.CmdSetViewport(_commandBuffer, 0, 1, &viewport);
-        _vk.CmdSetScissor(_commandBuffer, 0, 1, &scissor);
-        _vk.CmdBindDescriptorSets(_commandBuffer, PipelineBindPoint.Graphics, _pipelineLayout, 1, 1, &colorShadowSet, 0, null);
-        var colorBindlessSet = _bindlessTable.DescriptorSet;
-        _vk.CmdBindDescriptorSets(_commandBuffer, PipelineBindPoint.Graphics, _pipelineLayout, 3, 1, &colorBindlessSet, 0, null);
-        var drawnBatches = visibleCount == 0 ? 0 : 1;
-        long submittedTriangles = 0;
-        var hasTranslucent = false;
-        sceneConstants.InstanceEnabled = 1f;
-        var minimumShader = MinimumOpaqueShader(uniforms.RainWeather.X, _rainCellCount,
-            uniforms.SurfaceWetness.X, SpecularLightingEnabled && uniforms.SkyAmbient.W > 0.5f && uniforms.ReflectionCenter.W >= 0f,
-            _hasLightProbeVolume);
-        var primaryRenderOpacityContext = _meshInstances is null ? default : opacityContext;
-        var drawCount = visibleCount == 0 ? 0 : RecordMeshCommands(_geometry!, _meshPrimitives.Span, _meshMaterials.Span,
-            instances, visibleInstances, primarySceneConstants, instanced, 0, translucentPass: false, useDepthEqual: useDepthPrePass,
-            ref hasTranslucent, ref submittedTriangles,
-            in _meshBounds, _meshInstances is null ? default : _primaryInstanceBounds, grassCardCullRange: null,
-            in primaryRenderOpacityContext, primaryGpuCmdStart, primaryGpuBatchIndex, primaryGpuCmdCount, minimumShader);
-        var firstInstance = instanced ? visibleCount : 0;
-        foreach (var batch in orderedBatches)
-        {
-            drawCount += RecordMeshCommands(batch.Geometry!, batch.Primitives.Span, batch.Materials.Span,
-                batch.Instances, batch.Selection.AsSpan(0, batch.VisibleCount), sceneConstants, instancingEnabled, firstInstance,
-                translucentPass: false, useDepthEqual: useDepthPrePass, ref hasTranslucent, ref submittedTriangles,
-                in batch.Bounds, batch.TransformedBounds, CullUnexpandedGrassCards ? batch.GrassCardCullRange : null,
-                in opacityContext, batch.GpuCullCommandIndex, batch.GpuCullBatchIndex, batch.GpuCullCommandCount, minimumShader);
-            firstInstance += batch.VisibleCount;
-            drawnBatches++;
-        }
-        var hasSkinnedTranslucent = false;
-        if (skinnedVisible != 0)
-            drawCount += RecordSkinnedCommands(sceneConstants, translucentPass: false, useDepthEqual: useDepthPrePass,
-                ref hasSkinnedTranslucent, ref drawnBatches, ref submittedTriangles);
-        if (hasGrass)
-            RecordGrassPass(frameSlot, in sceneConstants, ref drawCount);
-        if (atmosphere is { } skyAtmo)
-        {
-            EnsureSkyPipeline();
-            _skyPass.Record(in skyAtmo, _light, eye, worldEye, CloudShadowDrift, sceneConstants.Projection, _atmosphereTime, rainCloud);
-        }
-        if (refract)
-        {
-            _vk.CmdEndRendering(_commandBuffer);
-            var depthSource = msaa ? resolvedDepthHandle : depthGraphHandle;
-            _renderGraph.DeclareUsage(hdrGraphHandle, RenderGraphImageUsage.TransferSrc);
-            _renderGraph.DeclareUsage(depthSource, RenderGraphImageUsage.TransferSrc);
-            _renderGraph.DeclareUsage(snapshotColor, RenderGraphImageUsage.TransferDst);
-            _renderGraph.DeclareUsage(snapshotDepth, RenderGraphImageUsage.TransferDst);
-            _renderGraph.FlushBarriers(_vk, _commandBuffer);
-            CopyOpaqueImage(_hdrSceneTarget.HdrColorImage, _hdrSceneTarget.OpaqueColor, ImageAspectFlags.ColorBit);
-            CopyOpaqueImage(msaa ? _hdrSceneTarget.ResolvedDepthImage : _depthImage,
-                _hdrSceneTarget.OpaqueDepth, ImageAspectFlags.DepthBit);
-            _renderGraph.DeclareUsage(hdrGraphHandle, RenderGraphImageUsage.ColorAttachmentWrite);
-            _renderGraph.DeclareUsage(depthSource, RenderGraphImageUsage.DepthStencilWrite);
-            _renderGraph.DeclareUsage(snapshotColor, RenderGraphImageUsage.ShaderRead);
-            _renderGraph.DeclareUsage(snapshotDepth, RenderGraphImageUsage.ShaderRead);
-            if (msaa)
-            {
-                _renderGraph.DeclareUsage(msaaColorHandle, RenderGraphImageUsage.ColorAttachmentWrite);
-                _renderGraph.DeclareUsage(depthGraphHandle, RenderGraphImageUsage.DepthStencilWrite);
-            }
-            _renderGraph.FlushBarriers(_vk, _commandBuffer);
-            colorAttachment.LoadOp = depthAttachment.LoadOp = AttachmentLoadOp.Load;
-            if (!clouds && !fog) _vk.CmdBeginRendering(_commandBuffer, &sceneRendering);
-        }
-        if (clouds || fog)
-        {
-            // Clouds and fog need the opaque depth, and translucent geometry blends over them.
-            var colorHandle = msaa ? msaaColorHandle : hdrGraphHandle;
-            var readableDepthHandle = msaa ? resolvedDepthHandle : depthGraphHandle;
-            if (!refract) _vk.CmdEndRendering(_commandBuffer);
-            _renderGraph.DeclareUsage(readableDepthHandle, RenderGraphImageUsage.ShaderRead);
-            _renderGraph.DeclareUsage(colorHandle, RenderGraphImageUsage.ColorAttachmentWrite);
-            _renderGraph.FlushBarriers(_vk, _commandBuffer);
-            if (clouds)
-                RecordCloudMarch();
-            VulkanDynamicRendering.BeginColorRendering(
-                _vk, _commandBuffer, colorAttachment.ImageView, _renderExtent, AttachmentLoadOp.Load);
-            _vk.CmdSetViewport(_commandBuffer, 0, 1, &viewport);
-            _vk.CmdSetScissor(_commandBuffer, 0, 1, &scissor);
-            if (clouds)
-                RecordCloudComposite();
-            if (fog)
-                RecordFogComposite();
-            _vk.CmdEndRendering(_commandBuffer);
-
-            _renderGraph.DeclareUsage(readableDepthHandle, RenderGraphImageUsage.DepthStencilWrite);
-            _renderGraph.DeclareUsage(colorHandle, RenderGraphImageUsage.ColorAttachmentWrite);
-            _renderGraph.FlushBarriers(_vk, _commandBuffer);
-            colorAttachment.LoadOp = AttachmentLoadOp.Load;
-            depthAttachment.LoadOp = AttachmentLoadOp.Load;
-            if (msaa)
-            {
-                colorAttachment.ResolveMode = ResolveModeFlags.AverageBit;
-                colorAttachment.StoreOp = AttachmentStoreOp.DontCare;
-                depthAttachment.StoreOp = AttachmentStoreOp.DontCare;
-            }
-            _vk.CmdBeginRendering(_commandBuffer, &sceneRendering);
-            _vk.CmdBindDescriptorSets(_commandBuffer, PipelineBindPoint.Graphics, _pipelineLayout, 1, 1, &colorShadowSet, 0, null);
-            _vk.CmdBindDescriptorSets(_commandBuffer, PipelineBindPoint.Graphics, _pipelineLayout, 3, 1, &colorBindlessSet, 0, null);
-        }
-        // Alpha-blended primitives draw last, over opaque geometry and sky, with the same instance ranges.
-        if (hasTranslucent)
-        {
-            _vk.CmdBindDescriptorSets(_commandBuffer, PipelineBindPoint.Graphics, _pipelineLayout, 1, 1, &colorShadowSet, 0, null);
-            _vk.CmdBindDescriptorSets(_commandBuffer, PipelineBindPoint.Graphics, _pipelineLayout, 3, 1, &colorBindlessSet, 0, null);
-            var unusedTranslucent = false;
-            if (visibleCount != 0)
-            {
-                drawCount += RecordMeshCommands(_geometry!, _meshPrimitives.Span, _meshMaterials.Span,
-                    instances, visibleInstances, primarySceneConstants, instanced, 0,
-                    translucentPass: true, useDepthEqual: false, ref unusedTranslucent, ref submittedTriangles,
-                    in _meshBounds, _meshInstances is null ? default : _primaryInstanceBounds, grassCardCullRange: null,
-                    in primaryRenderOpacityContext);
-            }
-            var blendFirstInstance = instanced ? visibleCount : 0;
-            foreach (var batch in orderedBatches)
-            {
-                if (batch.HasBlendMaterial)
-                {
-                    drawCount += RecordMeshCommands(batch.Geometry!, batch.Primitives.Span, batch.Materials.Span,
-                        batch.Instances, batch.Selection.AsSpan(0, batch.VisibleCount), sceneConstants, instancingEnabled,
-                        blendFirstInstance, translucentPass: true, useDepthEqual: false, ref unusedTranslucent, ref submittedTriangles,
-                        in batch.Bounds, batch.TransformedBounds, CullUnexpandedGrassCards ? batch.GrassCardCullRange : null,
-                        in opacityContext);
-                }
-                blendFirstInstance += batch.VisibleCount;
-            }
-        }
-        if (hasSkinnedTranslucent && skinnedVisible != 0)
-        {
-            var unusedSkinnedTranslucent = false;
-            drawCount += RecordSkinnedCommands(sceneConstants, translucentPass: true, useDepthEqual: false,
-                ref unusedSkinnedTranslucent, ref drawnBatches, ref submittedTriangles);
-        }
-        if (hasGpuParticles)
-            RecordGpuParticlesPass(frameSlot, in sceneConstants, ref drawCount);
-        if (hasWorldSpaceUI)
-        {
-            EnsureWorldSpaceUIPipelines();
-            var cameraUp = customCamera is { } activeCamera ? activeCamera.Up : Vector3.UnitY;
-            _worldSpaceUIPass!.Record(in worldToClip, worldEye, cameraUp);
-        }
-        if (hasDebugLines)
-        {
-            EnsureDebugDrawPipelines();
-            _debugDrawPass.Record(worldToClip, debugDepthVerts, debugOverlayVerts);
-        }
-        _vk.CmdEndRendering(_commandBuffer);
-        _renderGraph.DeclareUsage(hdrGraphHandle, RenderGraphImageUsage.ShaderRead);
-        _renderGraph.DeclareUsage(msaa ? resolvedDepthHandle : depthGraphHandle, RenderGraphImageUsage.ShaderRead);
-        _renderGraph.FlushBarriers(_vk, _commandBuffer);
+        var sceneImages = RegisterSceneImages(in passes);
+        if (passes.DepthPrePass)
+            RecordDepthPrePass(instances, in view, in selection, in passes, in sceneImages);
+        var drawn = RecordScenePass(instances, in view, in selection, in passes, in sceneImages, in uniforms, atmosphere, rainCloud);
         if (recordGpuTiming)
             _gpuTimer.MarkSceneEnd(_vk, _commandBuffer, frameSlot);
         if (useGpuCull || hasGrass)
             _hiZPyramid.RecordBuild(_commandBuffer, _renderExtent);
-        RecordPostProcessing(atmosphere, eye, sceneConstants.Projection, modelScale, farPlane, imageIndex, overlayRectangleCount,
-            uiQuadCount, yaw, pitch, distance, elapsed, drawCount);
+        RecordPostProcessing(atmosphere, eye, sceneConstants.Projection, modelScale, view.FarPlane, imageIndex, overlayRectangleCount,
+            uiQuadCount, view.Yaw, view.Pitch, view.Distance, elapsed, drawn.Draws);
         if (recordGpuTiming)
             _gpuTimer.MarkFrameEnd(_vk, _commandBuffer, frameSlot);
         if (!_loadingFrame && _frameReadback.IsRequested)
@@ -845,41 +289,12 @@ public sealed unsafe partial class VulkanViewportRenderer
         EnsureSuccess(_vk.EndCommandBuffer(_commandBuffer), "vkEndCommandBuffer");
         var recordingTicks = Stopwatch.GetTimestamp() - recordingStart;
 
-        // Wait for swapchain acquisition only at color attachment output so shadow/compute/scene work overlaps with presentation.
-        var waitStages = PipelineStageFlags.ColorAttachmentOutputBit;
-        var imageAvailable = imageAvailableSemaphore;
-        var commandBuffer = _commandBuffer;
-        var renderFinished = _renderFinishedByImage[imageIndex];
-        var swapchain = _swapchain;
-        var submitInfo = new SubmitInfo
-        {
-            SType = StructureType.SubmitInfo,
-            WaitSemaphoreCount = 1,
-            PWaitSemaphores = &imageAvailable,
-            PWaitDstStageMask = &waitStages,
-            CommandBufferCount = 1,
-            PCommandBuffers = &commandBuffer,
-            SignalSemaphoreCount = 1,
-            PSignalSemaphores = &renderFinished
-        };
-        EnsureSuccess(_vk.ResetFences(_device, 1, &inFlightFence), "vkResetFences");
-        var submitStart = Stopwatch.GetTimestamp();
-        EnsureSuccess(_vk.QueueSubmit(_graphicsQueue, 1, &submitInfo, inFlightFence), "vkQueueSubmit");
-        var submitTicks = Stopwatch.GetTimestamp() - submitStart;
+        var submitTicks = SubmitFrame(imageAvailableSemaphore, _renderFinishedByImage[imageIndex], inFlightFence);
         _previousWind = uniforms.Wind;
         _computePost.Motion.EndFrame();
         _submittedFrameCounter++;
-        var presentInfo = new PresentInfoKHR
-        {
-            SType = StructureType.PresentInfoKhr,
-            WaitSemaphoreCount = 1,
-            PWaitSemaphores = &renderFinished,
-            SwapchainCount = 1,
-            PSwapchains = &swapchain,
-            PImageIndices = &imageIndex
-        };
         var presentStart = timeFrameWaits ? Stopwatch.GetTimestamp() : 0;
-        var presentResult = _swapchainApi.QueuePresent(_presentQueue, &presentInfo);
+        var presentResult = PresentImage(imageIndex);
         var presentTicks = timeFrameWaits ? Stopwatch.GetTimestamp() - presentStart : 0;
         if (presentResult == Result.ErrorOutOfDateKhr)
         {
@@ -892,10 +307,10 @@ public sealed unsafe partial class VulkanViewportRenderer
             EnsureSuccess(presentResult, "vkQueuePresentKHR");
         _swapchainNeedsRecreation = presentResult == Result.SuboptimalKhr || acquireResult == Result.SuboptimalKhr;
         LastPresentedMesh = _uploadedMesh;
-        LastPresentedMeshBatchCount = drawnBatches;
-        LastPresentedVisibility = new VulkanViewportVisibility(candidates, candidates - totalVisible, drawCount, selectionTicks)
+        LastPresentedMeshBatchCount = drawn.Batches;
+        LastPresentedVisibility = new VulkanViewportVisibility(selection.Candidates, selection.Candidates - selection.TotalVisible, drawn.Draws, selectionTicks)
         {
-            SubmittedTriangles = submittedTriangles
+            SubmittedTriangles = drawn.Triangles
         };
         LastPresentedSubmission = new VulkanViewportSubmission(preparationTicks, uploadTicks, recordingTicks, submitTicks, instanceBytes)
         {
@@ -904,8 +319,8 @@ public sealed unsafe partial class VulkanViewportRenderer
             QueuePresentTicks = presentTicks
         };
         LastPresentedSkinning = skinning;
-        LastPresentedShadows = new VulkanShadowSubmission(shadowsActive, primaryCasters + SumCasters() + totalSkinnedCasters, shadowDraws,
-            shadowPacked * sizeof(GpuInstance), shadowSelectionTicks)
+        LastPresentedShadows = new VulkanShadowSubmission(shadowsActive, casters.Primary + SumCasters() + totalSkinnedCasters, shadowDraws,
+            casters.Packed * sizeof(GpuInstance), shadowSelectionTicks)
         {
             CascadeCount = activeCascades,
             RenderedCascadeMask = shadowsActive ? _activeShadowDirtyMask : 0u,
@@ -920,6 +335,44 @@ public sealed unsafe partial class VulkanViewportRenderer
         if (recordGpuTiming)
             _gpuTimer.RecordSubmittedPresent(frameSlot, _presentedFrameCount);
         _frameIndex = (frameSlot + 1) % MaxFramesInFlight;
+    }
+
+    private long SubmitFrame(Semaphore imageAvailable, Semaphore renderFinished, Fence inFlightFence)
+    {
+        // Wait for swapchain acquisition only at color attachment output so shadow/compute/scene work overlaps with presentation.
+        var waitStages = PipelineStageFlags.ColorAttachmentOutputBit;
+        var commandBuffer = _commandBuffer;
+        var submitInfo = new SubmitInfo
+        {
+            SType = StructureType.SubmitInfo,
+            WaitSemaphoreCount = 1,
+            PWaitSemaphores = &imageAvailable,
+            PWaitDstStageMask = &waitStages,
+            CommandBufferCount = 1,
+            PCommandBuffers = &commandBuffer,
+            SignalSemaphoreCount = 1,
+            PSignalSemaphores = &renderFinished
+        };
+        EnsureSuccess(_vk!.ResetFences(_device, 1, &inFlightFence), "vkResetFences");
+        var submitStart = Stopwatch.GetTimestamp();
+        EnsureSuccess(_vk.QueueSubmit(_graphicsQueue, 1, &submitInfo, inFlightFence), "vkQueueSubmit");
+        return Stopwatch.GetTimestamp() - submitStart;
+    }
+
+    private Result PresentImage(uint imageIndex)
+    {
+        var renderFinished = _renderFinishedByImage[imageIndex];
+        var swapchain = _swapchain;
+        var presentInfo = new PresentInfoKHR
+        {
+            SType = StructureType.PresentInfoKhr,
+            WaitSemaphoreCount = 1,
+            PWaitSemaphores = &renderFinished,
+            SwapchainCount = 1,
+            PSwapchains = &swapchain,
+            PImageIndices = &imageIndex
+        };
+        return _swapchainApi!.QueuePresent(_presentQueue, &presentInfo);
     }
 
     private int SumCasters()

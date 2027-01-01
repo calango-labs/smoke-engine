@@ -18,6 +18,7 @@
     <ProjectReference Include="../../../tools/Smoke.Perf/Smoke.Perf.csproj" />
     <ProjectReference Include="../../../tools/Smoke.Inspection.Vulkan/Smoke.Inspection.Vulkan.csproj" />
     <ProjectReference Include="../../../tools/Smoke.ShaderTool/Smoke.ShaderTool.csproj" />
+    <ProjectReference Include="../../../tools/Smoke.Cli/Smoke.Cli.csproj" />
     <ProjectReference Include="../../../tools/Smoke.WorldTool/Smoke.WorldTool.csproj" />
     <ProjectReference Include="../../../src/Smoke.Testing/Smoke.Testing.csproj" />
   </ItemGroup>

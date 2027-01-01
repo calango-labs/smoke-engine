@@ -44,7 +44,9 @@ public class GameWindow : IRuntimeApplication<IViewportRenderer>, IDisposable, I
         game.AttachWindow(Window);
         game.AttachGraphics(configuration.Graphics);
         using var builder = new GameHostBuilder();
+        builder.AddSubsystem(new StepBoundary(game));
         builder.AddSubsystem(game);
+        game.ConfigureHost(builder);
         configureHost?.Invoke(builder);
         _host = builder.Build();
         if (initialize)
@@ -156,9 +158,10 @@ public class GameWindow : IRuntimeApplication<IViewportRenderer>, IDisposable, I
             StepFrame(elapsed, pauseOverride: true);
             return;
         }
-        StepFrame(elapsed);
-        _game.Present(renderer);
+        Present(renderer, StepFrame(elapsed));
     }
+
+    internal void Present(IViewportRenderer renderer, in SimulationFrameStep step) => _game.Present(renderer, _host, in step);
 
     public virtual void Update(IViewportRenderer renderer, uint drawableWidth, uint drawableHeight)
     {
@@ -172,6 +175,8 @@ public class GameWindow : IRuntimeApplication<IViewportRenderer>, IDisposable, I
             Window.FlushTitle(window);
         return !Window.IsCloseRequested;
     }
+
+    public virtual void OnShutdown(IViewportRenderer renderer) => _host.ReleaseRendererResources();
 
     public virtual void OnWindowDisposing() => Window.Detach();
 

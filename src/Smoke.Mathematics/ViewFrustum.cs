@@ -3,7 +3,7 @@ using System.Numerics;
 namespace Smoke.Mathematics;
 
 /// <summary>A conservative visibility test for a row-vector clip transform with depth in [0, w].</summary>
-public readonly struct ViewFrustum
+public readonly record struct ViewFrustum
 {
     private readonly Vector4 _left;
     private readonly Vector4 _right;
