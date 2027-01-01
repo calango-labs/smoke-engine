@@ -11,6 +11,7 @@ sealed class Flight : Game
     private float _elapsed;
 
     internal Vector3 PlayerPosition => _player.Position;
+    internal GameScene World => Scene;
 
     protected override void Load()
     {

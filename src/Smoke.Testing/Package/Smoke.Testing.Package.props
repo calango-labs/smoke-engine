@@ -3,15 +3,31 @@
   <PropertyGroup>
     <IsPackable>true</IsPackable>
     <PackageId>Calango.Smoke.Testing</PackageId>
-    <Description>Headless test sessions, input simulation and replays for games built with the Smoke engine.</Description>
+    <Description>Headless test sessions, input simulation, replays and scene inspection for games built with the Smoke engine.</Description>
     <PackageTags>game-engine;gamedev;testing;headless;replay</PackageTags>
+    <TargetsForTfmSpecificBuildOutput>$(TargetsForTfmSpecificBuildOutput);PackInspectionAssembly</TargetsForTfmSpecificBuildOutput>
+    <TargetsForTfmSpecificDebugSymbolsInPackage>$(TargetsForTfmSpecificDebugSymbolsInPackage);PackInspectionSymbols</TargetsForTfmSpecificDebugSymbolsInPackage>
   </PropertyGroup>
   <ItemGroup>
     <None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="" />
+    <!-- Only the package bundles the inspection library. Smoke.Testing itself does not use it. -->
+    <ProjectReference Include="../../tools/Smoke.Inspection/Smoke.Inspection.csproj" />
     <!-- Calango.Smoke carries every engine assembly, so it is the only dependency. -->
     <ProjectReference Update="@(ProjectReference)" PrivateAssets="all" />
     <ProjectReference Update="../Smoke/Smoke.csproj" PrivateAssets="none" />
   </ItemGroup>
+  <Target Name="PackInspectionAssembly" DependsOnTargets="ResolveReferences">
+    <ItemGroup>
+      <_InspectionFile Include="@(ReferenceCopyLocalPaths)" Condition="'%(Filename)' == 'Smoke.Inspection'" />
+      <BuildOutputInPackage Include="@(_InspectionFile)" Condition="'%(Extension)' == '.dll'" />
+    </ItemGroup>
+  </Target>
+  <Target Name="PackInspectionSymbols" DependsOnTargets="PackInspectionAssembly">
+    <ItemGroup>
+      <TfmSpecificDebugSymbolsFile Include="@(_InspectionFile)" Condition="'%(Extension)' == '.pdb'"
+                                   TargetPath="%(Filename)%(Extension)" TargetFramework="$(TargetFramework)" />
+    </ItemGroup>
+  </Target>
   <!-- Smoke.Testing uses engine internals, so it works only with the engine from the same build. -->
   <Target Name="RequireSameEngineVersion" AfterTargets="_GetProjectReferenceVersions">
     <ItemGroup>

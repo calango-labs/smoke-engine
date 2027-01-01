@@ -1,4 +1,5 @@
 using System.Numerics;
+using Smoke.Inspection;
 using Smoke.Testing;
 using Xunit;
 
@@ -12,5 +13,6 @@ public sealed class FlightTests
         session.SetMovement(-Vector3.UnitZ);
         session.AdvanceBy(1, cancellationToken: TestContext.Current.CancellationToken);
         Assert.InRange(session.Read(game => game.PlayerPosition.Z), -8.001f, -7.999f);
+        Assert.Single(session.Read(game => SceneInspector.Capture(game.World)).Entities);
     }
 }
