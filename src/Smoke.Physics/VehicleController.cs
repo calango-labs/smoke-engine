@@ -426,10 +426,15 @@ public sealed class VehicleController : IDisposable
                             var speedLimit = throttle >= 0f
                                 ? Settings.MaxForwardSpeedMetersPerSecond * Math.Clamp(0.55f + 0.45f * gripScale, 0.55f, 1.0f)
                                 : Settings.MaxReverseSpeedMetersPerSecond * Math.Clamp(0.65f + 0.35f * gripScale, 0.65f, 1.0f);
-                            var speedRatio = Math.Clamp(MathF.Abs(longitudinalSpeed) / MathF.Max(speedLimit * speedScale, 0.5f), 0f, 1f);
+                            speedLimit = MathF.Max(speedLimit * speedScale, 0.5f);
+                            var speedRatio = Math.Clamp(MathF.Abs(longitudinalSpeed) / speedLimit, 0f, 1f);
                             var torqueFade = MathF.Max(0f, 1f - speedRatio * speedRatio);
                             var driveForce = throttle * (Settings.MaxDriveForceNewtons * wheelShare) * powerScale * gripScale * torqueFade;
                             longitudinalImpulseMag = driveForce * deltaSeconds;
+                            // Past the limit, rolling resistance works on the excess alone, so the force has no step at the limit.
+                            // The chassis speed decides, because the outer wheels pass the limit in any fast turn.
+                            var excessSpeed = forwardSpeed - Math.Clamp(forwardSpeed, -speedLimit, speedLimit);
+                            longitudinalImpulseMag -= excessSpeed * wheelMass * Math.Clamp(Settings.RollingResistance * deltaSeconds, 0f, 0.85f);
                         }
                     }
                     else
