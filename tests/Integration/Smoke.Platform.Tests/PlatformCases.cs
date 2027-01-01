@@ -266,14 +266,17 @@ internal static class PlatformCases
         var keyUpW = new InputEvent(InputEventKind.Key, (int)KeyCode.W, IsDown: false);
         Action<InputEvent> dispatch = ev => map.Process(in ev);
 
-        for (var i = 0; i < 50; i++)
-            StepFrame(i);
-
+        RunFrames(); // Warm up the same batch and call sites that we measure.
         var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 1000; i++)
-            StepFrame(i);
+        RunFrames();
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         Require(allocated == 0, $"input hot path must allocate 0 bytes across 1,000 frames (allocated {allocated} bytes)");
+
+        void RunFrames()
+        {
+            for (var i = 0; i < 1000; i++)
+                StepFrame(i);
+        }
 
         void StepFrame(int index)
         {

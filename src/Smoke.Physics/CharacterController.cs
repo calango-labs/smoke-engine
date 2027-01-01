@@ -39,7 +39,8 @@ namespace Smoke.Physics;
 public sealed class CharacterController : IDisposable
 {
     private const int MaxSlideIterations = 4;
-    private const int MaxIgnoredOverlaps = 4;
+    private const int DefaultIgnoredCapacity = 4;
+    private const int CrowdIgnoredCapacity = 8;
     private const int LiftRefinements = 4;
     private const float MinMoveDistance = 1e-6f;
     private const float MinBackOffCosine = 0.2f;
@@ -56,7 +57,7 @@ public sealed class CharacterController : IDisposable
     private readonly BodyHandle? _contactProxy;
     private float _centerHeight;
     private readonly float _minGroundNormalY;
-    private readonly List<CollidableReference> _ignored = new(MaxIgnoredOverlaps);
+    private readonly List<CollidableReference> _ignored;
     private readonly List<CollidableReference> _pushed = new(MaxSlideIterations);
     private Vector3 _position;
     private float _verticalSpeed;
@@ -103,6 +104,8 @@ public sealed class CharacterController : IDisposable
         settings.Validate();
         _world = world;
         _settings = settings;
+        // A rider may need to pass all six neighbours in a tight ring as well as its support.
+        _ignored = new(settings.EnableCharacterContacts ? CrowdIgnoredCapacity : DefaultIgnoredCapacity);
         _queryShape = new Capsule(settings.Radius - settings.ContactSkin, settings.Height - 2 * settings.Radius);
         _centerHeight = settings.Height * 0.5f;
         _minGroundNormalY = settings.MinGroundNormalY;
@@ -628,7 +631,7 @@ public sealed class CharacterController : IDisposable
     /// <summary>Whether a kinematic body that blocks the carried motion at its current pose stays clear of it while both move.</summary>
     private bool ClearsTheWay(in CapsuleSweepHit hit)
     {
-        if (hit.Collidable.Mobility != CollidableMobility.Kinematic || _ignored.Count == MaxIgnoredOverlaps)
+        if (hit.Collidable.Mobility != CollidableMobility.Kinematic || _ignored.Count == _ignored.Capacity)
             return false;
         // Keep half of the skin, because sweeps miss contacts of a capsule that almost touches.
         var padded = new Capsule(_queryShape.Radius + _settings.ContactSkin * 0.5f, _queryShape.Length);
@@ -706,7 +709,7 @@ public sealed class CharacterController : IDisposable
         bool found;
         CapsuleSweepHit hit;
         while ((found = Sweep(-reach * Vector3.UnitY, out hit)) && !snap && IsLeftBehind(hit, hit.Fraction * reach, vertical, deltaSeconds) &&
-               _ignored.Count < MaxIgnoredOverlaps)
+               _ignored.Count < _ignored.Capacity)
             _ignored.Add(hit.Collidable);
         if (_embeddedIn.IsValid)
             return HoldInPlace();
@@ -865,7 +868,7 @@ public sealed class CharacterController : IDisposable
                 return true;
             }
 
-            if (_ignored.Count == MaxIgnoredOverlaps)
+            if (_ignored.Count == _ignored.Capacity)
                 return true;
             if (hit.Collidable.Mobility == CollidableMobility.Kinematic && !hit.IsCharacter && !IsRope(hit))
             {

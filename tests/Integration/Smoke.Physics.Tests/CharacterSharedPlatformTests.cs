@@ -378,8 +378,10 @@ public sealed class CharacterSharedPlatformTests
         }
     }
 
-    [Fact]
-    public void SeveralRidersDoNotAllocate()
+    [Theory]
+    [InlineData(0f)]
+    [InlineData(0.000005f)] // Reproduces loss of support with AVX disabled.
+    public void SeveralRidersDoNotAllocate(float phase)
     {
         using var world = CreateWorld();
         var platform = world.AddKinematicBox(new(20, 1, 20), new(0, -0.5f, 0), Quaternion.Identity);
@@ -398,7 +400,7 @@ public sealed class CharacterSharedPlatformTests
         {
             for (var step = from; step < to; step++)
             {
-                var time = step * StepSeconds;
+                var time = step * StepSeconds + phase;
                 world.DriveKinematicBody(platform, new(3 * MathF.Sin(time), -0.5f + MathF.Sin(time * 0.5f), 0), Yaw(time), StepSeconds);
                 foreach (var rider in riders)
                     rider.Step(new(-0.2f * new Vector2(rider.State.Position.X, rider.State.Position.Z)), StepSeconds);
