@@ -1,6 +1,5 @@
 using Smoke.Graphics.Abstractions;
 using Smoke.Graphics.Vulkan;
-using Smoke.Inspection.Vulkan;
 using Smoke.Platform.Tests.VisualTesting;
 using System.Numerics;
 using Xunit;

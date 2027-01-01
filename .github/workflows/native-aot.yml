@@ -42,16 +42,16 @@ jobs:
       - name: Check empty host, trimming and size
         run: |
           if ($env:GITHUB_EVENT_NAME -in 'pull_request','merge_group') {
-            ./tools/Smoke.Modularity.Bench/verify-optional.ps1 -BaselineRoot work/reference
+            ./tools/Benchmarks/Modularity/verify-optional.ps1 -BaselineRoot work/reference
           } else {
-            ./tools/Smoke.Modularity.Bench/verify-optional.ps1
+            ./tools/Benchmarks/Modularity/verify-optional.ps1
           }
       - name: Check SceneLayerController trimming, growth and workloads
         run: |
           if ($env:GITHUB_EVENT_NAME -in 'pull_request','merge_group') {
-            ./tools/Smoke.Modularity.Bench/verify-scene-layers.ps1 -BaselineRoot work/reference
+            ./tools/Benchmarks/Modularity/verify-scene-layers.ps1 -BaselineRoot work/reference
           } else {
-            ./tools/Smoke.Modularity.Bench/verify-scene-layers.ps1 -AllowNoBaseline
+            ./tools/Benchmarks/Modularity/verify-scene-layers.ps1 -AllowNoBaseline
           }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -61,18 +61,11 @@ jobs:
             work/optional-ci/report.json
             work/scene-layers-bench/report.json
             work/scene-layers-bench/runs/*/*.map.xml
-            tools/Smoke.Modularity.Bench/Bench.OptionalGameplay/obj/Release/net11.0/win-x64/native/*.map.xml
+            tools/Benchmarks/Modularity/Bench.OptionalGameplay/obj/Release/net11.0/win-x64/native/*.map.xml
           retention-days: 7
       - name: Check the NuGet package and trimming in a consumer game
-        run: ./tools/Smoke.Package.Check/verify-package.ps1
-      - name: Publish and run physics probe
-        run: |
-          dotnet publish tools/Smoke.Physics.Aot -c Release -r win-x64 --self-contained -p:TrimMode=full -o work/physics
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ./work/physics/Smoke.Physics.Aot.exe
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Publish and run networking probe
-        run: |
-          dotnet publish tools/Smoke.Networking.Aot -c Release -r win-x64 --self-contained -p:TrimMode=full -o work/networking
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ./work/networking/Smoke.Networking.Aot.exe
+        run: ./tests/Packaging/verify-package.ps1
+      - name: Build the cloud benchmark
+        run: dotnet build tools/Benchmarks/Smoke.Clouds.Bench.cs -c Release
+      - name: Publish and run the Native AOT probes and modularity benchmarks
+        run: ./tools/Benchmarks/Modularity/measure.ps1 -Label ci -OutDir work/modularity -IncludeTools

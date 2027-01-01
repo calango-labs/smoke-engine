@@ -1,5 +1,5 @@
 using Smoke.Graphics.Abstractions;
-using Smoke.ShaderVariants;
+using Smoke.Cli.Shaders;
 using Xunit;
 
 namespace Smoke.Platform.Tests;
