@@ -166,14 +166,20 @@ public sealed unsafe partial class VulkanViewportRenderer
             if (batch.SimdBounds is null && batch.Instances.Length >= Vector<float>.Count)
                 batch.SimdBounds = new BatchSimdBounds(batch.TransformedBounds);
             var batchCullRange = CullUnexpandedGrassCards ? batch.GrassCardCullRange : null;
-            batch.VisibleCount = SelectVisibleInstances(batch.Instances, in batch.Bounds, view.UseGpuCull ? null : frustum, view.WorldEye,
-                batch.Selection, collectShadowCandidates ? batch.ShadowCandidates : default,
-                out var batchCandidates, out batch.ShadowCandidateCount, batch.TransformedBounds, batch.SimdBounds,
-                batchCullRange, view.UseGpuCull ? null : occlusionBuffer, view.WorldToClip, opacityContext);
-            candidates += batchCandidates;
-            totalVisible += batch.VisibleCount;
-            if (batch.VisibleCount > 0)
+            var reuse = batch.SelectionReuse;
+            var inputs = new SelectionInputs(view.WorldToClip, view.WorldEye, frustum.HasValue && !view.UseGpuCull,
+                collectShadowCandidates, sortFrontToBack, batchCullRange, opacityContext);
+            // Occluders can move without changing the other inputs.
+            if (reuse.TryReuse(in inputs, canReuse: occlusionBuffer is null))
             {
+                _reusedBatchSelections++;
+            }
+            else
+            {
+                batch.VisibleCount = SelectVisibleInstances(batch.Instances, in batch.Bounds, view.UseGpuCull ? null : frustum, view.WorldEye,
+                    batch.Selection, collectShadowCandidates ? batch.ShadowCandidates : default,
+                    out reuse.Candidates, out batch.ShadowCandidateCount, batch.TransformedBounds, batch.SimdBounds,
+                    batchCullRange, view.UseGpuCull ? null : occlusionBuffer, view.WorldToClip, opacityContext);
                 SortSelectionAndAnalyze(
                     batch.Instances,
                     in batch.Bounds,
@@ -182,21 +188,22 @@ public sealed unsafe partial class VulkanViewportRenderer
                     batch.SortDistances,
                     view.WorldEye,
                     sortFrontToBack,
-                    out var nearestDistSq,
+                    out reuse.NearestDistanceSquared,
                     out batch.HasPartialOpacity,
                     batchCullRange,
                     opacityContext);
+            }
+            candidates += reuse.Candidates;
+            totalVisible += batch.VisibleCount;
+            if (batch.VisibleCount > 0)
+            {
                 visibleTransmission |= batch.Geometry?.HasTransmissiveMaterials == true;
                 visibleWater |= batch.Geometry?.HasWaterMaterials == true;
                 _orderedBatches[_orderedBatchCount] = batch;
-                _orderedBatchDistances[_orderedBatchCount] = nearestDistSq;
+                _orderedBatchDistances[_orderedBatchCount] = reuse.NearestDistanceSquared;
                 _orderedBatchCount++;
                 if (instancingEnabled)
                     packedCount += batch.VisibleCount;
-            }
-            else
-            {
-                batch.HasPartialOpacity = false;
             }
         }
         if (sortFrontToBack && _orderedBatchCount > 1)
