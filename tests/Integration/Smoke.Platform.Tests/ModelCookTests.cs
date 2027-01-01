@@ -116,6 +116,22 @@ public sealed class ModelCookTests : IDisposable
     }
 
     [Fact]
+    public void AnimationCommandWritesClipsThatFitTheCharacter()
+    {
+        File.WriteAllBytes(At("column.glb"), SkinnedColumnFixture.BuildGlb());
+        var (exitCode, output, error) = SmokeCliTests.Run("animation", "cook", At("column.glb"), "--out", At("out/column.smanim"));
+        Assert.True(exitCode == ExitCodes.Success, error);
+
+        var pack = AnimationPack.Load(At("out/column.smanim"));
+        Assert.Equal(SkinnedColumnFixture.ClipSpecs.Select(static c => c.Name), pack.Names.ToArray());
+        var character = SkinnedModelAssetTests.LoadColumn();
+        Assert.Equal(character.Skeleton.Layout, pack.Skeleton.Layout);
+        Assert.Equal(character.Clips.Length + pack.Clips.Length, character.WithClips(pack.Clips).Clips.Length);
+        using var report = JsonDocument.Parse(output);
+        Assert.Equal(0.6f, report.RootElement.GetProperty("clips")[2].GetProperty("duration").GetSingle(), 1e-5f);
+    }
+
+    [Fact]
     public async Task ModelCommandReadsJpegAndAddsLodsAndACollider()
     {
         WriteGrid(At("grid.glb"), Jpeg);
@@ -160,6 +176,7 @@ public sealed class ModelCookTests : IDisposable
     {
         File.WriteAllBytes(At("column.glb"), SkinnedColumnFixture.BuildGlb());
         WriteGrid(At("grid.glb"), Jpeg);
+        File.WriteAllBytes(At("still.glb"), SkinnedColumnFixture.BuildGlb(static g => g.Remove("animations")));
         WriteGrid(At("broken.glb"), Jpeg[..40]);
         string[][] commands =
         [
@@ -168,6 +185,8 @@ public sealed class ModelCookTests : IDisposable
             ["model", "cook", At("grid.glb"), "--out", At("x.bin")],
             ["model", "cook", At("grid.glb"), "--out", At("x.smasset"), "--lods", "0.2,0.5"],
             ["model", "cook", At("grid.glb"), "--out", At("x.smasset"), "--lods", "2"],
+            ["animation", "cook", At("grid.glb"), "--out", At("x.smanim")],
+            ["animation", "cook", At("still.glb"), "--out", At("x.smanim")],
             ["character", "cook", At("grid.glb"), "--out", At("x.smchar")],
             ["character", "cook", At("column.glb"), "--out", At("x.smchar"), "--lods", "0.5"],
             ["character", "cook", At("column.glb"), "--out", At("x.smchar"), "--lods", "0.1:0.5,0.3:0.2"],

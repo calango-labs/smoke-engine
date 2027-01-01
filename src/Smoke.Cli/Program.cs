@@ -17,6 +17,7 @@ public static class Program
             WorldCommand.Create(),
             ModelCommand.CreateModel(),
             ModelCommand.CreateCharacter(),
+            ModelCommand.CreateAnimation(),
             CaptureCommand.Create(),
             ShaderCommand.Create()
         };

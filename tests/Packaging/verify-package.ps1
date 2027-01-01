@@ -113,7 +113,7 @@ $env:NUGET_PACKAGES = "$out/packages-cli"
 try { dotnet tool install Calango.Smoke.Cli --version $version --tool-path "$out/cli" --configfile (Join-Path $out 'NuGet.Config') }
 finally { Remove-Item Env:NUGET_PACKAGES }
 if ($LASTEXITCODE) { throw 'Installing the command line failed' }
-foreach ($group in 'world', 'model', 'character', 'capture', 'shader') {
+foreach ($group in 'world', 'model', 'character', 'animation', 'capture', 'shader') {
     & "$out/cli/smoke.exe" $group --help | Out-Null
     if ($LASTEXITCODE) { throw "smoke $group --help failed" }
 }
