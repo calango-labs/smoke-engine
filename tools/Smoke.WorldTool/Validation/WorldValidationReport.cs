@@ -3,22 +3,6 @@ using System.Text.Json.Serialization;
 
 namespace Smoke.WorldTool.Validation;
 
-/// <summary>Documented process exit codes for <c>Smoke.WorldTool validate</c> and CI integration.</summary>
-public static class WorldValidationExitCodes
-{
-    /// <summary>Validation completed successfully (no errors, and no warnings when --warnings-as-errors is set).</summary>
-    public const int Success = 0;
-
-    /// <summary>Validation failed (errors detected, warnings treated as errors, or required check inconclusive/unavailable).</summary>
-    public const int ValidationFailed = 1;
-
-    /// <summary>Invalid CLI arguments, invalid config file, or missing/unsupported input path.</summary>
-    public const int InvalidArgumentsOrInput = 2;
-
-    /// <summary>Unexpected operational or infrastructure failure (or cancellation).</summary>
-    public const int OperationalFailure = 3;
-}
-
 public sealed record WorldValidationGroupOutcome(
     string Group,
     string Status,

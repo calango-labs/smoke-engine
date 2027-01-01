@@ -2,9 +2,9 @@ using Smoke.Assets;
 using Smoke.Assets.Authoring.World;
 using Smoke.Assets.Gltf;
 using Smoke.Assets.World;
+using Smoke.Cli;
 using Smoke.Graphics.Abstractions;
 using Smoke.WorldTool.Validation;
-using System.Diagnostics;
 using System.Numerics;
 using System.Text.Json;
 using Xunit;
@@ -12,7 +12,7 @@ using Xunit;
 namespace Smoke.Platform.Tests.GlbWorld;
 
 /// <summary>
-/// Comprehensive headless validation tests for <c>Smoke.WorldTool validate</c>, covering
+/// Comprehensive headless validation tests for <c>smoke world validate</c>, covering
 /// structural, spatial, physics, navigation, optional-cost isolation, determinism,
 /// cancellation/disposal, and real CLI process execution & exit codes.
 /// </summary>
@@ -25,28 +25,7 @@ public sealed class WorldToolValidationTests
         return dir;
     }
 
-    private static (int ExitCode, string StdOut, string StdErr) RunWorldToolCli(params string[] args)
-    {
-        var toolDll = typeof(Smoke.WorldTool.Program).Assembly.Location;
-        Assert.True(File.Exists(toolDll), $"Expected Smoke.WorldTool assembly at '{toolDll}'.");
-
-        var psi = new ProcessStartInfo("dotnet")
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
-        psi.ArgumentList.Add(toolDll);
-        foreach (var arg in args)
-            psi.ArgumentList.Add(arg);
-
-        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start Smoke.WorldTool process.");
-        var stdoutTask = proc.StandardOutput.ReadToEndAsync();
-        var stderrTask = proc.StandardError.ReadToEndAsync();
-        Assert.True(proc.WaitForExit(60_000), "Smoke.WorldTool CLI timed out.");
-        return (proc.ExitCode, stdoutTask.GetAwaiter().GetResult(), stderrTask.GetAwaiter().GetResult());
-    }
+    private static (int ExitCode, string StdOut, string StdErr) RunWorldToolCli(params string[] args) => SmokeCliTests.Run(["world", .. args]);
 
     private static GlbSceneMeshSpec CreateBoxMesh(string name, Vector3 size) =>
         GlbReferenceWorldFactory.CreateBoxMesh(name, size, materialIndex: 0);
@@ -868,7 +847,7 @@ public sealed class WorldToolValidationTests
 
             var world = WriteSyntheticRoomGlb(Path.Combine(root, "w.glb"), []);
             var (exit, _, _) = RunWorldToolCli("validate", world, "--config", configPath);
-            Assert.Equal(WorldValidationExitCodes.InvalidArgumentsOrInput, exit);
+            Assert.Equal(ExitCodes.InvalidArgumentsOrInput, exit);
         }
         finally
         {
@@ -895,7 +874,7 @@ public sealed class WorldToolValidationTests
                 "validate", validGlb,
                 "--report", reportPath,
                 "--require-ids");
-            Assert.Equal(WorldValidationExitCodes.Success, exitOk);
+            Assert.Equal(ExitCodes.Success, exitOk);
             Assert.True(string.IsNullOrEmpty(errOk), errOk);
             Assert.True(File.Exists(reportPath));
 
@@ -910,7 +889,7 @@ public sealed class WorldToolValidationTests
             var badGlb = Path.Combine(root, "bad.glb");
             File.WriteAllBytes(badGlb, [1, 2, 3, 4]);
             var (exitFail, _, _) = RunWorldToolCli("validate", badGlb);
-            Assert.Equal(WorldValidationExitCodes.ValidationFailed, exitFail);
+            Assert.Equal(ExitCodes.Failed, exitFail);
 
             // Exit 1: warnings-as-errors on world with warnings
             var warnDir = Path.Combine(root, "warn");
@@ -918,20 +897,20 @@ public sealed class WorldToolValidationTests
                 warnDir,
                 new GlbReferenceWorldFactory.WorldGenerationOptions(IncludeOptimizationRedundancy: true));
             var (exitWarnFail, _, _) = RunWorldToolCli("validate", warnPaths.IndexGlbPath, "--warnings-as-errors", "--groups", "structure");
-            Assert.Equal(WorldValidationExitCodes.ValidationFailed, exitWarnFail);
+            Assert.Equal(ExitCodes.Failed, exitWarnFail);
 
             // Exit 2: invalid CLI arguments (unknown option, bad group, non-positive max-diagnostics, missing file)
             var (exitUnknownFlag, _, _) = RunWorldToolCli("validate", validGlb, "--not-a-real-flag");
-            Assert.Equal(WorldValidationExitCodes.InvalidArgumentsOrInput, exitUnknownFlag);
+            Assert.Equal(ExitCodes.InvalidArgumentsOrInput, exitUnknownFlag);
 
             var (exitBadGroup, _, _) = RunWorldToolCli("validate", validGlb, "--groups", "bogus");
-            Assert.Equal(WorldValidationExitCodes.InvalidArgumentsOrInput, exitBadGroup);
+            Assert.Equal(ExitCodes.InvalidArgumentsOrInput, exitBadGroup);
 
             var (exitBadMax, _, _) = RunWorldToolCli("validate", validGlb, "--max-diagnostics", "0");
-            Assert.Equal(WorldValidationExitCodes.InvalidArgumentsOrInput, exitBadMax);
+            Assert.Equal(ExitCodes.InvalidArgumentsOrInput, exitBadMax);
 
             var (exitMissingFile, _, _) = RunWorldToolCli("validate", Path.Combine(root, "nope.glb"));
-            Assert.Equal(WorldValidationExitCodes.InvalidArgumentsOrInput, exitMissingFile);
+            Assert.Equal(ExitCodes.InvalidArgumentsOrInput, exitMissingFile);
         }
         finally
         {
