@@ -37,53 +37,6 @@ sealed class Flight : Game
 }
 ```
 
-`Update` runs in fixed steps of 1/60 s. Smoke draws the scene and the camera between the last two steps, so motion stays smooth at higher refresh rates. Call `ResetMotion` on an entity that teleports and `CutView` when the camera jumps.
-
-### Add input actions and engine features
-
-Map keys and gamepad buttons to actions with `InputActionMap`, and register subsystems, modules and services in `Configure`. The host loads, updates, draws and releases them with the game.
-
-```csharp
-using Smoke.Hosting;
-using Smoke.Platform;
-
-enum Act { Jump }
-
-sealed class Hopper : Game
-{
-    private readonly InputActionMap<Act> _input = new();
-    private Entity _player;
-
-    protected override void Configure(GameHostBuilder host) => host.AddSubsystem(new StepCounter());
-
-    protected override void Load()
-    {
-        _input.BindDefaults(Act.Jump, InputBinding.FromKey(KeyCode.Space), InputBinding.FromGamepadButton(GamepadButton.A));
-        _player = Scene.Add(Primitives.Cube());
-        Window.CursorMode = CursorMode.Locked;
-    }
-
-    protected override bool HandleInput(in InputEvent input)
-    {
-        _input.Process(in input);
-        return false;
-    }
-
-    protected override void Update(float deltaTime)
-    {
-        if (_input.WasPressed(Act.Jump))
-            _player.Position += new System.Numerics.Vector3(0, 1, 0);
-        _input.EndStep(); // Each press reaches one step.
-    }
-}
-
-sealed class StepCounter : GameSubsystem
-{
-    public int Steps { get; private set; }
-    protected override void OnFixedUpdate(in FixedStepContext step) => Steps++;
-}
-```
-
 ## Build and test
 
 ```sh
