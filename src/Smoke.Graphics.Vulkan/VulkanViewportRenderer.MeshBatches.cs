@@ -247,6 +247,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             instances[index] = ValidateInstance(poses[index], nameof(poses));
         PrepareInstanceBounds(in batch.Bounds, instances, batch.TransformedBounds);
         batch.RefreshSimdBounds();
+        batch.SelectionReuse.Invalidate();
         if (hadShadowCaster || HasShadowCaster(instances))
             _shadowCascadeCache.InvalidateAll();
         return true;
@@ -267,6 +268,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         SetPreparedInstance(in batch.Bounds, ref batch.Instances[index], ref batch.TransformedBounds[index], instance);
         _computePost.Motion.Track(batch.InstanceStorage, index, previous);
         batch.SimdBounds?.Set(index, in batch.TransformedBounds[index]);
+        batch.SelectionReuse.Invalidate();
     }
 
     /// <summary>Retires a batch and its Vulkan resources after its last submitted draw completes.</summary>
@@ -483,6 +485,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         /// <summary>Whether any blended material uses depth-buffer soft particle fading; fixed for the mesh.</summary>
         public readonly bool HasSoftParticleMaterial;
         public BatchSimdBounds? SimdBounds;
+        public readonly SelectionReuse SelectionReuse = new();
         public int[] Selection;
         public float[] SortDistances;
         public int[] ShadowCandidates;
