@@ -20,6 +20,10 @@ public sealed class ApplicationWindowTests
         public void SetTitle(string title) => Titles.Add(title);
         public void Resize(int width, int height) => Resizes.Add((width, height));
         public void Close() => CloseCalls++;
+        public List<CursorMode> CursorModes { get; } = [];
+        public List<(float Left, float Right)> Vibrations { get; } = [];
+        public void SetCursorMode(CursorMode mode) => CursorModes.Add(mode);
+        public void SetGamepadVibration(float leftMotor, float rightMotor) => Vibrations.Add((leftMotor, rightMotor));
         public (int Width, int Height) GetWindowSize() => WindowSize;
         public (uint Width, uint Height) GetDrawableSize() => DrawableSize;
     }
@@ -28,11 +32,13 @@ public sealed class ApplicationWindowTests
     {
         public ApplicationWindow HostWindow => Window;
         public string? InitialTitle;
+        public CursorMode LoadCursorMode;
 
         protected override void Load()
         {
             if (InitialTitle is not null)
                 Window.Title = InitialTitle;
+            Window.CursorMode = LoadCursorMode;
         }
 
         protected override void Update(float deltaTime) { }
@@ -56,6 +62,42 @@ public sealed class ApplicationWindowTests
         Assert.Equal(["Changed In Load", "Level 1"], native.Titles);
 
         Assert.ThrowsAny<ArgumentException>(() => game.HostWindow.Title = "");
+    }
+
+    [Fact]
+    public async Task CursorModeSetWhileLoadingAppliesWhenLoadingEnds()
+    {
+        var game = new FakeGame { LoadCursorMode = CursorMode.Locked };
+        await using var gameWindow = GameWindow.CreateUnloaded(game, GameOptions.CreateDefault());
+        var native = new FakeApplicationWindow();
+        var renderer = new NullViewportRenderer();
+        gameWindow.OnWindowCreated(native);
+
+        // The runtime loads on a worker, which must not touch the native window.
+        await gameWindow.PrepareAsync(static _ => { }, TestContext.Current.CancellationToken);
+        Assert.Empty(native.CursorModes);
+        gameWindow.Initialize(renderer);
+        Assert.Equal([CursorMode.Locked], native.CursorModes);
+
+        game.HostWindow.CursorMode = CursorMode.Locked;
+        game.HostWindow.CursorMode = CursorMode.Normal;
+        Assert.Equal([CursorMode.Locked, CursorMode.Normal], native.CursorModes);
+        Assert.Throws<ArgumentOutOfRangeException>(() => game.HostWindow.CursorMode = (CursorMode)9);
+    }
+
+    [Fact]
+    public void VibrationReachesTheWindowAndRejectsValuesOutOfRange()
+    {
+        var game = new FakeGame();
+        using var gameWindow = new GameWindow(game);
+        var native = new FakeApplicationWindow();
+        game.HostWindow.SetGamepadVibration(1f, 1f);
+        gameWindow.OnWindowCreated(native);
+
+        game.HostWindow.SetGamepadVibration(0.25f, 1f);
+        Assert.Equal([(0.25f, 1f)], native.Vibrations);
+        Assert.Throws<ArgumentOutOfRangeException>(() => game.HostWindow.SetGamepadVibration(1.5f, 0f));
+        Assert.Throws<ArgumentOutOfRangeException>(() => game.HostWindow.SetGamepadVibration(0f, float.NaN));
     }
 
     [Fact]
@@ -140,10 +182,14 @@ public sealed class ApplicationWindowTests
 
         Assert.IsType<InvalidOperationException>(RunOnOtherThread(() => game.HostWindow.Title = "Wrong Thread"));
         Assert.IsType<InvalidOperationException>(RunOnOtherThread(() => game.HostWindow.Resize(800, 600)));
+        Assert.IsType<InvalidOperationException>(RunOnOtherThread(() => game.HostWindow.CursorMode = CursorMode.Locked));
+        Assert.IsType<InvalidOperationException>(RunOnOtherThread(() => game.HostWindow.SetGamepadVibration(1f, 1f)));
         Assert.IsType<InvalidOperationException>(RunOnOtherThread(() => game.HostWindow.Close()));
 
         Assert.Empty(native.Titles);
         Assert.Empty(native.Resizes);
+        Assert.Empty(native.CursorModes);
+        Assert.Empty(native.Vibrations);
         Assert.Equal(0, native.CloseCalls);
 
         game.HostWindow.Close();
