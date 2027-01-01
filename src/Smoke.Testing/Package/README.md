@@ -12,3 +12,5 @@ session.Expect("player Z", game => game.PlayerPosition.Z, z => Assert.InRange(z,
 ```
 
 The session loads the game, simulates input and advances fixed steps. It never calls `Draw`. Recordings can be replayed to find the first step that differs.
+
+The package also contains `Smoke.Inspection`. Pass a game's `Scene` to `SceneInspector.Capture` to check or save its entities, physics and navigation as data.

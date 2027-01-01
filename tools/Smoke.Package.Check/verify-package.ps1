@@ -1,5 +1,6 @@
-# Packs Smoke and Smoke.Testing, publishes a game that references only the engine package and checks which engine code
-# remains. Then tests that game from a project that references the testing package.
+# Packs Smoke, Smoke.Testing and the command line, publishes a game that references only the engine package and checks which engine code
+# remains. Then tests that game from a project that references the testing package
+# and installs the command line from its package.
 # Run on Windows x64 with the Native AOT toolchain. Pass -Run on a machine with a Vulkan GPU to start each game.
 [CmdletBinding()]
 param([switch]$Run)
@@ -14,23 +15,26 @@ foreach ($project in 'Smoke', 'Smoke.Testing') {
     dotnet pack (Join-Path $root "src/$project") -c Release -p:SmokePack=true -o $feed --nologo -v quiet
     if ($LASTEXITCODE) { throw "Packing $project failed" }
 }
+dotnet pack (Join-Path $root 'tools/Smoke.Cli') -c Release -o $feed --nologo -v quiet
+if ($LASTEXITCODE) { throw 'Packing Smoke.Cli failed' }
 $packages = @(Get-ChildItem $feed -Filter *.nupkg)
 $testing = @($packages | Where-Object Name -Like 'Calango.Smoke.Testing.*')
-if ($packages.Count -ne 2 -or $testing.Count -ne 1) { throw "Expected two packages but found $($packages.Name -join ', ')" }
+if ($packages.Count -ne 3 -or $testing.Count -ne 1) { throw "Expected three packages but found $($packages.Name -join ', ')" }
 $version = $testing[0].BaseName.Substring('Calango.Smoke.Testing.'.Length)
+if ($packages.Name -notcontains "Calango.Smoke.Cli.$version.nupkg") { throw "The command line version does not match $version" }
 
 function Read-Package([string]$Id) {
     $zip = [IO.Compression.ZipFile]::OpenRead((Join-Path $feed "$Id.$version.nupkg"))
     try {
         $reader = [IO.StreamReader]::new($zip.GetEntry("$Id.nuspec").Open())
         try { [xml]$nuspec = $reader.ReadToEnd() } finally { $reader.Dispose() }
-        @{ Assemblies = @($zip.Entries.Name -like '*.dll'); Dependencies = @($nuspec.package.metadata.dependencies.group.dependency) }
+        @{ Assemblies = @($zip.Entries.Name -like '*.dll' | Sort-Object); Dependencies = @($nuspec.package.metadata.dependencies.group.dependency) }
     }
     finally { $zip.Dispose() }
 }
 if ((Read-Package 'Calango.Smoke').Assemblies -contains 'Smoke.Testing.dll') { throw 'The engine package carries the testing assembly' }
 $contents = Read-Package 'Calango.Smoke.Testing'
-if (($contents.Assemblies -join ',') -ne 'Smoke.Testing.dll') { throw "The testing package carries $($contents.Assemblies -join ', ')" }
+if (($contents.Assemblies -join ',') -ne 'Smoke.Inspection.dll,Smoke.Testing.dll') { throw "The testing package carries $($contents.Assemblies -join ', ')" }
 # Smoke.Testing uses engine internals, so it needs the engine from the same build.
 $dependencies = @($contents.Dependencies | ForEach-Object { "$($_.id) $($_.version)" })
 if (($dependencies -join ',') -ne "Calango.Smoke [$version]") { throw "The testing package depends on $($dependencies -join ', ')" }
@@ -39,7 +43,7 @@ if (($dependencies -join ',') -ne "Calango.Smoke [$version]") { throw "The testi
 <configuration>
   <packageSources><clear /><add key="local" value="$feed" /><add key="nuget.org" value="https://api.nuget.org/v3/index.json" /></packageSources>
   <packageSourceMapping>
-    <packageSource key="local"><package pattern="Calango.Smoke" /><package pattern="Calango.Smoke.Testing" /></packageSource>
+    <packageSource key="local"><package pattern="Calango.Smoke" /><package pattern="Calango.Smoke.Testing" /><package pattern="Calango.Smoke.Cli" /></packageSource>
     <packageSource key="nuget.org"><package pattern="*" /></packageSource>
   </packageSourceMapping>
 </configuration>
@@ -101,6 +105,15 @@ New-Item -ItemType Directory -Force $tests | Out-Null
 foreach ($name in 'Game', 'Game.Tests') { Copy-Item -Recurse (Join-Path $PSScriptRoot $name) $tests -Exclude bin, obj }
 dotnet test "$tests/Game.Tests" -c Release --nologo "-p:SmokeVersion=$version" "-p:RestorePackagesPath=$out/packages-tests" "-p:RestoreFallbackFolders=$globalPackages"
 if ($LASTEXITCODE) { throw 'Testing the game with the packages failed' }
+# Install the command line from its package and open each command group.
+$env:NUGET_PACKAGES = "$out/packages-cli"
+try { dotnet tool install Calango.Smoke.Cli --version $version --tool-path "$out/cli" --configfile (Join-Path $out 'NuGet.Config') }
+finally { Remove-Item Env:NUGET_PACKAGES }
+if ($LASTEXITCODE) { throw 'Installing the command line failed' }
+foreach ($group in 'world', 'capture', 'shader') {
+    & "$out/cli/smoke.exe" $group --help | Out-Null
+    if ($LASTEXITCODE) { throw "smoke $group --help failed" }
+}
 if ($results.minimal.executableBytes -ge $results.default.executableBytes) { throw 'Feature switches did not reduce the executable' }
 if ($Run) {
     foreach ($name in $variants.Keys) {

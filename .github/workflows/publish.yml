@@ -38,9 +38,9 @@ jobs:
         run: ./tools/Smoke.Package.Check/verify-package.ps1
       - name: Require the tag to match the package version
         run: |
-          foreach ($id in 'Calango.Smoke', 'Calango.Smoke.Testing') {
+          foreach ($id in 'Calango.Smoke', 'Calango.Smoke.Testing', 'Calango.Smoke.Cli') {
             $package = "work/package-check/feed/$id.$($env:GITHUB_REF_NAME.Substring(1)).nupkg"
-            if (-not (Test-Path -LiteralPath $package)) { throw "Tag $env:GITHUB_REF_NAME does not match the version in src/Directory.Build.props" }
+            if (-not (Test-Path -LiteralPath $package)) { throw "Tag $env:GITHUB_REF_NAME does not match the version in Directory.Build.props" }
           }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

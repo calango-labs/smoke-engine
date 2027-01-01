@@ -121,21 +121,22 @@ On Windows with Vulkan 1.3+, run both examples using their READMEs and compare c
 
 ## NuGet packages
 
-`Calango.Smoke` contains the engine assemblies and lists external libraries as dependencies. `Calango.Smoke.Testing` contains only `Smoke.Testing` and requires the engine package of exactly the same version, because it uses engine internals. Reference it from test projects, not from the game. `Smoke.Assets.Authoring` and `Smoke.Inspection` are not packaged. Both packages take their version from [src/Directory.Build.props](../src/Directory.Build.props).
+`Calango.Smoke` contains the engine assemblies and lists external libraries as dependencies. `Calango.Smoke.Testing` contains `Smoke.Testing` and `Smoke.Inspection` and requires the engine package of exactly the same version, because it uses engine internals. Reference it from test projects, not from the game. `Calango.Smoke.Cli` is a .NET tool with the [`smoke` command](../tools/Smoke.Cli/README.md). All three take their version from [Directory.Build.props](../Directory.Build.props).
 
 ```powershell
 dotnet pack src/Smoke -c Release -p:SmokePack=true -o work/package
 dotnet pack src/Smoke.Testing -c Release -p:SmokePack=true -o work/package
+dotnet pack tools/Smoke.Cli -c Release -o work/package
 ./tools/Smoke.Package.Check/verify-package.ps1 -Run
 ```
 
-The check needs Windows x64 and the Native AOT toolchain. It publishes games that reference only the engine package, then tests one of them from a project that references the testing package. It fails if a game that uses no physics, navigation, audio or animation retains that code, or if disabled renderer effects remain. A physics game confirms that the symbol patterns match. `-Run` also starts each game and needs a Vulkan GPU. Results are written to `work/package-check/report.json`.
+The check needs Windows x64 and the Native AOT toolchain. It publishes games that reference only the engine package, then tests one of them from a project that references the testing package. It also installs the command line from its package and opens each command group. It fails if a game that uses no physics, navigation, audio or animation retains that code, or if disabled renderer effects remain. A physics game confirms that the symbol patterns match. `-Run` also starts each game and needs a Vulkan GPU. Results are written to `work/package-check/report.json`.
 
 When adding an optional renderer effect, add its shaders and hooks to [ILLink.Substitutions.xml](../src/Smoke.Graphics.Vulkan/ILLink.Substitutions.xml) and its property to [Calango.Smoke.targets](../src/Smoke/Package/buildTransitive/Calango.Smoke.targets).
 
 ### Publish a version
 
-The [publish workflow](../.github/workflows/publish.yml) runs when a `v*` tag is pushed. It requires a commit from main and a tag that matches the package version. It tests and checks both packages, then publishes those same files through NuGet Trusted Publishing, so the repository stores no API key.
+The [publish workflow](../.github/workflows/publish.yml) runs when a `v*` tag is pushed. It requires a commit from main and a tag that matches the package version. It tests and checks the packages, then publishes those same files through NuGet Trusted Publishing, so the repository stores no API key.
 
 Configure these once:
 
