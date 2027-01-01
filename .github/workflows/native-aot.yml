@@ -69,3 +69,10 @@ jobs:
         run: dotnet build tools/Benchmarks/Smoke.Clouds.Bench.cs -c Release
       - name: Publish and run the Native AOT probes and modularity benchmarks
         run: ./tools/Benchmarks/Modularity/measure.ps1 -Label ci -IncludeTools
+      - name: Archive the modularity benchmark report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: modularity-report
+          path: work/modularity/ci.txt
+          if-no-files-found: error
+          retention-days: 7
