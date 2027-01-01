@@ -1,0 +1,267 @@
+using System.Net;
+using System.Security.Cryptography;
+
+namespace Smoke.Networking;
+
+/// <summary>
+/// Accepts clients over UDP and exchanges messages with them. Call <see cref="Update"/> regularly, then read
+/// <see cref="TryReceive"/> until it returns false. The server starts no threads and is not thread safe.
+/// </summary>
+/// <remarks>
+/// A server keeps no state for an address until the client proves it receives datagrams there. The transport does not
+/// encrypt traffic or authenticate players.
+/// </remarks>
+public sealed class NetworkServer : IDisposable
+{
+    private const int MaxDatagramsPerUpdate = 2048;
+
+    private readonly NetworkOptions _options;
+    private readonly IDatagramSocket _socket;
+    private readonly EventQueue _events = new();
+    private readonly Connection?[] _connections;
+    private readonly SocketAddress _from;
+    private readonly byte[] _receive = new byte[64 * 1024];
+    private readonly byte[] _reply = new byte[Wire.ChallengeSize];
+    private readonly byte[] _secret = RandomNumberGenerator.GetBytes(32);
+    // Tokens of closed connections, so that a delayed handshake datagram cannot reopen one.
+    private readonly ulong[] _closed = new ulong[64];
+    private int _closedNext;
+    private int _nextId;
+    private long _now;
+    private bool _disposed;
+
+    /// <summary>Binds a UDP socket. Use port 0 to let the system choose one.</summary>
+    public NetworkServer(NetworkOptions options, IPEndPoint endPoint)
+        : this(options, Open(options, endPoint)) { }
+
+    internal NetworkServer(NetworkOptions options, IDatagramSocket socket)
+    {
+        options.Validate();
+        _options = options;
+        _socket = socket;
+        _from = new SocketAddress(socket.LocalEndPoint.AddressFamily);
+        _connections = new Connection?[options.MaxClients];
+    }
+
+    public IPEndPoint LocalEndPoint => _socket.LocalEndPoint;
+
+    public int ConnectionCount { get; private set; }
+
+    /// <summary>Receives pending datagrams, drops silent clients and sends what is due.</summary>
+    /// <param name="elapsed">The time since the previous call.</param>
+    public void Update(TimeSpan elapsed)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentOutOfRangeException.ThrowIfLessThan(elapsed, TimeSpan.Zero);
+        _now += elapsed.Ticks;
+        for (var i = 0; i < MaxDatagramsPerUpdate && _socket.TryReceive(_receive, _from, out var length); i++)
+            if (length is > 0 and <= Wire.MaxDatagramSize)
+                Handle(_receive.AsSpan(0, length));
+
+        for (var i = 0; i < _connections.Length; i++)
+        {
+            if (_connections[i] is not { } connection)
+                continue;
+            if (_now - connection.LastReceived > _options.Timeout.Ticks)
+                Close(i, NetworkDisconnectReason.TimedOut);
+            else if (!connection.Deliver())
+                Close(i, NetworkDisconnectReason.ProtocolError, NetworkDisconnectReason.ProtocolError);
+            else
+                connection.Update(_now, _options.HeartbeatInterval.Ticks);
+        }
+    }
+
+    public bool TryReceive(out NetworkEvent networkEvent)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return _events.TryDequeue(out networkEvent);
+    }
+
+    /// <summary>Sends a message to one client.</summary>
+    /// <returns>
+    /// False when the client is not connected, or when too much reliable data is unacknowledged. Nothing is sent then.
+    /// </returns>
+    /// <exception cref="ArgumentOutOfRangeException">The message is larger than its delivery allows.</exception>
+    public bool Send(int connectionId, ReadOnlySpan<byte> data, NetworkDelivery delivery)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var index = IndexOf(connectionId);
+        return index >= 0 && _connections[index]!.Send(data, delivery, _now);
+    }
+
+    /// <summary>Removes a client. Unacknowledged reliable messages are not delivered.</summary>
+    public bool Disconnect(int connectionId)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var index = IndexOf(connectionId);
+        if (index < 0)
+            return false;
+        Close(index, NetworkDisconnectReason.ClosedByLocal, NetworkDisconnectReason.ClosedByRemote);
+        return true;
+    }
+
+    /// <summary>The measured round trip time to a client, or zero before the first measurement.</summary>
+    public TimeSpan GetRoundTripTime(int connectionId)
+    {
+        var index = IndexOf(connectionId);
+        return index < 0 ? TimeSpan.Zero : _connections[index]!.RoundTripTime;
+    }
+
+    /// <summary>Tells the clients that the server is shutting down and closes the socket.</summary>
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+        foreach (var connection in _connections)
+            connection?.SendDisconnect(NetworkDisconnectReason.ServerShutdown);
+        Array.Clear(_connections);
+        ConnectionCount = 0;
+        _disposed = true;
+        _socket.Dispose();
+    }
+
+    private static UdpDatagramSocket Open(NetworkOptions options, IPEndPoint endPoint)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(endPoint);
+        options.Validate();
+        return new UdpDatagramSocket(endPoint);
+    }
+
+    private void Handle(ReadOnlySpan<byte> packet)
+    {
+        switch (packet[0])
+        {
+            case Wire.ConnectRequest when packet.Length == Wire.PaddedRequestSize:
+                HandleRequest(packet);
+                return;
+            case Wire.ChallengeResponse when packet.Length == Wire.PaddedRequestSize:
+                HandleResponse(packet);
+                return;
+        }
+
+        if (packet.Length < 9)
+            return;
+        var index = IndexOf(_from);
+        if (index < 0 || _connections[index]!.Token != Wire.ReadU64(packet, 1))
+            return;
+        if (packet[0] == Wire.Disconnect)
+        {
+            if (packet.Length == Wire.DisconnectSize)
+                Close(index, NetworkDisconnectReason.ClosedByRemote);
+        }
+        else if (!_connections[index]!.Receive(packet, _now))
+        {
+            Close(index, NetworkDisconnectReason.ProtocolError, NetworkDisconnectReason.ProtocolError);
+        }
+    }
+
+    private void HandleRequest(ReadOnlySpan<byte> packet)
+    {
+        if (Wire.ReadU32(packet, 1) != _options.ProtocolId)
+            return;
+        var salt = Wire.ReadU64(packet, 7);
+        if (Wire.ReadU16(packet, 5) != _options.ProtocolVersion)
+            Deny(salt, NetworkDisconnectReason.VersionMismatch);
+        else if (ConnectionCount == _connections.Length && IndexOf(_from) < 0)
+            Deny(salt, NetworkDisconnectReason.ServerFull);
+        else
+        {
+            _reply[0] = Wire.Challenge;
+            Wire.WriteU64(_reply, 1, salt);
+            Wire.WriteU64(_reply, 9, Cookie(salt, Bucket));
+            _socket.Send(_reply.AsSpan(0, Wire.ChallengeSize), _from);
+        }
+    }
+
+    private void HandleResponse(ReadOnlySpan<byte> packet)
+    {
+        if (Wire.ReadU32(packet, 1) != _options.ProtocolId || Wire.ReadU16(packet, 5) != _options.ProtocolVersion)
+            return;
+        var salt = Wire.ReadU64(packet, 7);
+        var cookie = Wire.ReadU64(packet, 15);
+        if (cookie != Cookie(salt, Bucket) && cookie != Cookie(salt, Bucket - 1))
+            return;
+
+        var index = IndexOf(_from);
+        if (index >= 0 && _connections[index]!.Token == cookie)
+        {
+            SendAccept(cookie, salt); // The first accept was lost.
+            return;
+        }
+        if (Array.IndexOf(_closed, cookie) >= 0 || _events.IsFull)
+            return;
+        if (index >= 0)
+            Close(index, NetworkDisconnectReason.ClosedByRemote); // The client restarted on the same port.
+
+        var free = Array.IndexOf(_connections, null);
+        if (free < 0)
+        {
+            Deny(salt, NetworkDisconnectReason.ServerFull);
+            return;
+        }
+        var connection = new Connection(_socket, _events, _from, _nextId++, cookie, _options.InitialSequence, _now);
+        _connections[free] = connection;
+        ConnectionCount++;
+        _events.Connected(connection.Id);
+        SendAccept(cookie, salt);
+    }
+
+    private void SendAccept(ulong token, ulong salt)
+    {
+        _reply[0] = Wire.Accept;
+        Wire.WriteU64(_reply, 1, token);
+        Wire.WriteU64(_reply, 9, salt);
+        _socket.Send(_reply.AsSpan(0, Wire.AcceptSize), _from);
+    }
+
+    private void Deny(ulong salt, NetworkDisconnectReason reason)
+    {
+        _reply[0] = Wire.Denied;
+        Wire.WriteU64(_reply, 1, salt);
+        _reply[9] = (byte)reason;
+        _socket.Send(_reply.AsSpan(0, Wire.DeniedSize), _from);
+    }
+
+    // A cookie stays valid for at least one connection timeout.
+    private long Bucket => _now / _options.Timeout.Ticks;
+
+    private ulong Cookie(ulong salt, long bucket)
+    {
+        Span<byte> input = stackalloc byte[160];
+        var address = _from.Buffer.Span[.._from.Size];
+        address.CopyTo(input);
+        Wire.WriteU64(input, address.Length, salt);
+        Wire.WriteU64(input, address.Length + 8, (ulong)bucket);
+        Span<byte> hash = stackalloc byte[HMACSHA256.HashSizeInBytes];
+        HMACSHA256.HashData(_secret, input[..(address.Length + 16)], hash);
+        return Wire.ReadU64(hash, 0);
+    }
+
+    private int IndexOf(int connectionId)
+    {
+        for (var i = 0; i < _connections.Length; i++)
+            if (_connections[i]?.Id == connectionId)
+                return i;
+        return -1;
+    }
+
+    private int IndexOf(SocketAddress address)
+    {
+        for (var i = 0; i < _connections.Length; i++)
+            if (_connections[i] is { } connection && connection.Address.Equals(address))
+                return i;
+        return -1;
+    }
+
+    private void Close(int index, NetworkDisconnectReason reason, NetworkDisconnectReason notify = NetworkDisconnectReason.None)
+    {
+        var connection = _connections[index]!;
+        if (notify != NetworkDisconnectReason.None)
+            connection.SendDisconnect(notify);
+        _closed[_closedNext++ % _closed.Length] = connection.Token;
+        _connections[index] = null;
+        ConnectionCount--;
+        _events.Disconnected(connection.Id, reason);
+    }
+}

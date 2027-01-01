@@ -14,6 +14,8 @@
   <ItemGroup>
     <None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="" />
     <None Include="$(MSBuildThisFileDirectory)buildTransitive/Calango.Smoke.targets" Pack="true" PackagePath="buildTransitive" />
+    <!-- Optional assemblies ship in the package, but no engine project references them. -->
+    <ProjectReference Include="../Smoke.Networking/Smoke.Networking.csproj" />
     <!-- Keep engine projects out of the dependency list because the package contains their assemblies. -->
     <ProjectReference Update="@(ProjectReference)" PrivateAssets="all" />
   </ItemGroup>
