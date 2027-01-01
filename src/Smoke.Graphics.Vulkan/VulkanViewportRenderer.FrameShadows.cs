@@ -117,8 +117,17 @@ public sealed unsafe partial class VulkanViewportRenderer
                         batch.CasterCounts[cascade] = 0;
                         continue;
                     }
-                    var count = SelectShadowCasters(batch.Instances, in batch.Bounds, _lightVolumes[cascade],
-                        casterCandidates, batch.GetCascadeCasters(cascade), batch.TransformedBounds, batch.SimdBounds);
+                    ref readonly var volume = ref _lightVolumes[cascade];
+                    if (batch.SelectionReuse.TryReuseCasters(cascade, in volume, out var count))
+                    {
+                        _reusedBatchSelections++;
+                    }
+                    else
+                    {
+                        count = SelectShadowCasters(batch.Instances, in batch.Bounds, volume,
+                            casterCandidates, batch.GetCascadeCasters(cascade), batch.TransformedBounds, batch.SimdBounds);
+                        batch.SelectionReuse.StoreCasters(cascade, in volume, count);
+                    }
                     batch.CasterCounts[cascade] = count;
                     batchTotal += count;
                 }
