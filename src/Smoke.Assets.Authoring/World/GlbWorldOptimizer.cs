@@ -350,7 +350,8 @@ public static class GlbWorldOptimizer
             {
                 VertexCount = workingMesh.Vertices.Length,
                 TriangleCount = finalTris,
-                CompressedBytes = destBytes
+                CompressedBytes = destBytes,
+                ContentSha256 = await GlbWorldPipeline.ComputeFileSha256Async(destAssetPath, cancellationToken).ConfigureAwait(false)
             });
         }
 

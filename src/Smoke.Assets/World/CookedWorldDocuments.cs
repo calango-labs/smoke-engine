@@ -39,6 +39,9 @@ public sealed record CookedWorldMarkerSummary(
     string? TargetPortal = null);
 
 /// <summary>Metadata for a deduplicated shared cooked model asset referenced by one or more regions.</summary>
+/// <remarks>
+/// <c>ContentSha256</c> is the SHA-256 of the <c>.smasset</c> file; it is absent in indexes cooked before it existed.
+/// </remarks>
 public sealed record CookedSharedAssetEntry(
     string AssetHash,
     string AssetRelativePath,
@@ -50,7 +53,8 @@ public sealed record CookedSharedAssetEntry(
     int TextureCount,
     long CompressedBytes,
     long EstimatedCpuBytes,
-    long EstimatedGpuBytes);
+    long EstimatedGpuBytes,
+    string? ContentSha256 = null);
 
 /// <summary>Index entry describing one streamable world region without loading its meshes.</summary>
 public sealed record CookedWorldRegionEntry(
@@ -243,11 +247,15 @@ public sealed record CookedWorldRegion(
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         Validate();
+        var bytes = ToUtf8Bytes();
         return AtomicFile.ReplaceAsync(
             path,
-            (stream, token) => JsonSerializer.SerializeAsync(stream, this, AssetJsonContext.Default.CookedWorldRegion, token),
+            (stream, token) => stream.WriteAsync(bytes, token).AsTask(),
             cancellationToken: cancellationToken);
     }
+
+    /// <summary>The exact bytes <see cref="SaveAsync"/> writes.</summary>
+    internal byte[] ToUtf8Bytes() => JsonSerializer.SerializeToUtf8Bytes(this, AssetJsonContext.Default.CookedWorldRegion);
 
     public CookedRegionEntity? FindBySemanticId(string semanticId)
     {
