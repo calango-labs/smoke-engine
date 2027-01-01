@@ -37,11 +37,11 @@ public sealed class UdpTests
             return;
         using var server = new NetworkServer(Options, new IPEndPoint(IPAddress.Parse(address), 0));
         using var client = new NetworkClient(Options);
-        client.Connect(server.LocalEndPoint);
+        client.Connect(server.LocalEndPoint!);
         Pump(server, client, () => client.State == NetworkClientState.Connected && server.ConnectionCount == 1);
 
         // Oversized and unrelated datagrams reach the real socket first.
-        using (var stranger = new UdpClient(server.LocalEndPoint.AddressFamily))
+        using (var stranger = new UdpClient(server.LocalEndPoint!.AddressFamily))
         {
             stranger.Send(new byte[3000], server.LocalEndPoint);
             stranger.Send([255, 1], server.LocalEndPoint);
@@ -93,7 +93,7 @@ public sealed class UdpTests
     {
         using var server = new NetworkServer(Options, new IPEndPoint(IPAddress.Loopback, 0));
         using var client = new NetworkClient(Options);
-        client.Connect(server.LocalEndPoint);
+        client.Connect(server.LocalEndPoint!);
         Pump(server, client, () => client.State == NetworkClientState.Connected && server.ConnectionCount == 1);
         var small = new byte[200];
         var large = new byte[5000];

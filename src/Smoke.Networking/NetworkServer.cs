@@ -4,7 +4,7 @@ using System.Security.Cryptography;
 namespace Smoke.Networking;
 
 /// <summary>
-/// Accepts clients over UDP and exchanges messages with them. Call <see cref="Update"/> regularly, then read
+/// Accepts clients and exchanges messages with them, over UDP unless given another transport. Call <see cref="Update"/> regularly, then read
 /// <see cref="TryReceive"/> until it returns false. The server starts no threads and is not thread safe.
 /// </summary>
 /// <remarks>
@@ -16,10 +16,9 @@ public sealed class NetworkServer : IDisposable
     private const int MaxDatagramsPerUpdate = 2048;
 
     private readonly NetworkOptions _options;
-    private readonly IDatagramSocket _socket;
+    private readonly IDatagramTransport _transport;
     private readonly EventQueue _events = new();
     private readonly Connection?[] _connections;
-    private readonly SocketAddress _from;
     private readonly byte[] _receive = new byte[64 * 1024];
     private readonly byte[] _reply = new byte[Wire.ChallengeSize];
     private readonly byte[] _secret = RandomNumberGenerator.GetBytes(32);
@@ -28,22 +27,30 @@ public sealed class NetworkServer : IDisposable
     private int _closedNext;
     private int _nextId;
     private long _now;
+    private NetworkAddress _from; // The sender of the datagram being handled.
     private bool _disposed;
 
     /// <summary>Binds a UDP socket. Use port 0 to let the system choose one.</summary>
     public NetworkServer(NetworkOptions options, IPEndPoint endPoint)
         : this(options, Open(options, endPoint)) { }
 
-    internal NetworkServer(NetworkOptions options, IDatagramSocket socket)
+    /// <summary>Accepts clients through a transport, which the server then owns.</summary>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// The transport carries less than <see cref="NetworkOptions.MaxDatagramSize"/> bytes.
+    /// </exception>
+    public NetworkServer(NetworkOptions options, IDatagramTransport transport)
     {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(transport);
         options.Validate();
+        ArgumentOutOfRangeException.ThrowIfLessThan(transport.MaxDatagramSize, NetworkOptions.MaxDatagramSize, nameof(transport));
         _options = options;
-        _socket = socket;
-        _from = new SocketAddress(socket.LocalEndPoint.AddressFamily);
+        _transport = transport;
         _connections = new Connection?[options.MaxClients];
     }
 
-    public IPEndPoint LocalEndPoint => _socket.LocalEndPoint;
+    /// <summary>The bound end point over UDP, or null with another transport.</summary>
+    public IPEndPoint? LocalEndPoint => (_transport as UdpDatagramTransport)?.LocalEndPoint;
 
     private IReplicationSink? _replication;
     private IPredictionSink? _prediction;
@@ -90,7 +97,7 @@ public sealed class NetworkServer : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentOutOfRangeException.ThrowIfLessThan(elapsed, TimeSpan.Zero);
         _now += elapsed.Ticks;
-        for (var i = 0; i < MaxDatagramsPerUpdate && _socket.TryReceive(_receive, _from, out var length); i++)
+        for (var i = 0; i < MaxDatagramsPerUpdate && _transport.TryReceive(_receive, out _from, out var length); i++)
             if (length is > 0 and <= Wire.MaxDatagramSize)
                 Handle(_receive.AsSpan(0, length));
 
@@ -136,6 +143,14 @@ public sealed class NetworkServer : IDisposable
         return true;
     }
 
+    /// <summary>The transport address of a connected client, for example a relay's player identifier.</summary>
+    public bool TryGetAddress(int connectionId, out NetworkAddress address)
+    {
+        var index = IndexOf(connectionId);
+        address = index < 0 ? default : _connections[index]!.Address;
+        return index >= 0;
+    }
+
     /// <summary>The measured round trip time to a client, or zero before the first measurement.</summary>
     public TimeSpan GetRoundTripTime(int connectionId)
     {
@@ -143,7 +158,7 @@ public sealed class NetworkServer : IDisposable
         return index < 0 ? TimeSpan.Zero : _connections[index]!.RoundTripTime;
     }
 
-    /// <summary>Tells the clients that the server is shutting down and closes the socket.</summary>
+    /// <summary>Tells the clients that the server is shutting down and disposes the transport.</summary>
     public void Dispose()
     {
         if (_disposed)
@@ -153,15 +168,15 @@ public sealed class NetworkServer : IDisposable
         Array.Clear(_connections);
         ConnectionCount = 0;
         _disposed = true;
-        _socket.Dispose();
+        _transport.Dispose();
     }
 
-    private static UdpDatagramSocket Open(NetworkOptions options, IPEndPoint endPoint)
+    private static UdpDatagramTransport Open(NetworkOptions options, IPEndPoint endPoint)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(endPoint);
         options.Validate();
-        return new UdpDatagramSocket(endPoint);
+        return new UdpDatagramTransport(endPoint);
     }
 
     private void Handle(ReadOnlySpan<byte> packet)
@@ -209,7 +224,7 @@ public sealed class NetworkServer : IDisposable
             _reply[0] = Wire.Challenge;
             Wire.WriteU64(_reply, 1, salt);
             Wire.WriteU64(_reply, 9, Cookie(salt, Bucket));
-            _socket.Send(_reply.AsSpan(0, Wire.ChallengeSize), _from);
+            _transport.Send(_reply.AsSpan(0, Wire.ChallengeSize), _from);
         }
     }
 
@@ -243,7 +258,7 @@ public sealed class NetworkServer : IDisposable
             Deny(salt, NetworkDisconnectReason.ServerFull);
             return;
         }
-        var connection = new Connection(_socket, _events, _from, _nextId++, cookie, _options.InitialSequence, _now)
+        var connection = new Connection(_transport, _events, _from, _nextId++, cookie, _options.InitialSequence, _now)
         {
             Replication = _replication,
             Prediction = _prediction,
@@ -259,7 +274,7 @@ public sealed class NetworkServer : IDisposable
         _reply[0] = Wire.Accept;
         Wire.WriteU64(_reply, 1, token);
         Wire.WriteU64(_reply, 9, salt);
-        _socket.Send(_reply.AsSpan(0, Wire.AcceptSize), _from);
+        _transport.Send(_reply.AsSpan(0, Wire.AcceptSize), _from);
     }
 
     private void Deny(ulong salt, NetworkDisconnectReason reason)
@@ -267,7 +282,7 @@ public sealed class NetworkServer : IDisposable
         _reply[0] = Wire.Denied;
         Wire.WriteU64(_reply, 1, salt);
         _reply[9] = (byte)reason;
-        _socket.Send(_reply.AsSpan(0, Wire.DeniedSize), _from);
+        _transport.Send(_reply.AsSpan(0, Wire.DeniedSize), _from);
     }
 
     // A cookie stays valid for at least one connection timeout.
@@ -275,13 +290,13 @@ public sealed class NetworkServer : IDisposable
 
     private ulong Cookie(ulong salt, long bucket)
     {
-        Span<byte> input = stackalloc byte[160];
-        var address = _from.Buffer.Span[.._from.Size];
-        address.CopyTo(input);
-        Wire.WriteU64(input, address.Length, salt);
-        Wire.WriteU64(input, address.Length + 8, (ulong)bucket);
+        Span<byte> input = stackalloc byte[NetworkAddress.MaxSize + 16];
+        var length = _from.Length;
+        _from.CopyTo(input);
+        Wire.WriteU64(input, length, salt);
+        Wire.WriteU64(input, length + 8, (ulong)bucket);
         Span<byte> hash = stackalloc byte[HMACSHA256.HashSizeInBytes];
-        HMACSHA256.HashData(_secret, input[..(address.Length + 16)], hash);
+        HMACSHA256.HashData(_secret, input[..(length + 16)], hash);
         return Wire.ReadU64(hash, 0);
     }
 
@@ -293,7 +308,7 @@ public sealed class NetworkServer : IDisposable
         return -1;
     }
 
-    private int IndexOf(SocketAddress address)
+    private int IndexOf(NetworkAddress address)
     {
         for (var i = 0; i < _connections.Length; i++)
             if (_connections[i] is { } connection && connection.Address.Equals(address))

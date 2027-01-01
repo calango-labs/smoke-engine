@@ -22,7 +22,7 @@ for (var i = 0; i < clients.Length; i++)
 {
     worlds[i] = new ReplicationClient(clients[i]);
     predictions[i] = new PredictionClient<Move, Body>(clients[i], walking);
-    clients[i].Connect(server.LocalEndPoint);
+    clients[i].Connect(server.LocalEndPoint!);
 }
 
 Run(300, new Move { X = 1, Z = .5f });

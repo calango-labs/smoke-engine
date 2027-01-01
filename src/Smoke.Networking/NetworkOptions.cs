@@ -7,6 +7,9 @@ namespace Smoke.Networking;
 /// </remarks>
 public sealed class NetworkOptions
 {
+    /// <summary>The largest datagram sent, which every <see cref="IDatagramTransport"/> has to carry.</summary>
+    public const int MaxDatagramSize = Wire.MaxDatagramSize;
+
     /// <summary>The largest unreliable message, which always travels in one datagram.</summary>
     public const int MaxUnreliableMessageSize = Wire.MaxDatagramSize - Wire.UnreliableHeaderSize;
 
