@@ -2,6 +2,7 @@ using Smoke.Assets;
 using Smoke.Assets.Gltf;
 using Smoke.Cli;
 using Smoke.Graphics.Abstractions;
+using Smoke.Platform.Tests.GlbWorld;
 using Smoke.Platform.Tests.VisualTesting;
 using System.IO.Compression;
 using System.Numerics;
@@ -12,9 +13,7 @@ namespace Smoke.Platform.Tests;
 
 public sealed class ModelCookTests : IDisposable
 {
-    // 16 by 16 pixels, red on the left half and blue on the right.
-    private static readonly byte[] Jpeg = Convert.FromBase64String(
-        "/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAAQABADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDxSs+tCs+vtfCr/mN/7h/+3n6H4yf8y/8A7i/+4z//2Q==");
+    private static readonly byte[] Png = GlbReferenceWorldFactory.CreateTinyPng(8, 8, (180, 190, 200, 255), (120, 130, 145, 255));
 
     private readonly string _root = Directory.CreateTempSubdirectory("smoke-cook-").FullName;
 
@@ -132,16 +131,14 @@ public sealed class ModelCookTests : IDisposable
     }
 
     [Fact]
-    public async Task ModelCommandReadsJpegAndAddsLodsAndACollider()
+    public async Task ModelCommandAddsLodsAndACollider()
     {
-        WriteGrid(At("grid.glb"), Jpeg);
+        WriteGrid(At("grid.glb"), Png);
         var (exitCode, output, error) = SmokeCliTests.Run("model", "cook", At("grid.glb"), "--out", At("grid.smasset"), "--lods", "0.5,0.2", "--box-collider");
         Assert.True(exitCode == ExitCodes.Success, error);
 
         var model = StaticModelAsset.LoadCooked(At("grid.smasset"));
-        var pixels = model.Images[0].Pixels.Span;
-        Assert.True(pixels[0] > 150 && pixels[2] < 90 && pixels[3] == 255, $"Left pixel {pixels[0]},{pixels[1]},{pixels[2]}");
-        Assert.True(pixels[15 * 4] < 90 && pixels[15 * 4 + 2] > 150, $"Right pixel {pixels[60]},{pixels[61]},{pixels[62]}");
+        Assert.Equal(PngImageDecoder.Decode(Png).Pixels.ToArray(), model.Images[0].Pixels[..(8 * 8 * 4)].ToArray());
         var full = model.Mesh.Indices.Length;
         Assert.True(model.Lod2Mesh!.Indices.Length < model.Lod1Mesh!.Indices.Length && model.Lod1Mesh.Indices.Length < full);
         var box = Assert.Single(model.Colliders.ToArray());
@@ -159,25 +156,25 @@ public sealed class ModelCookTests : IDisposable
         Assert.Equal(model.Images[0].Pixels.ToArray(), edited.Images[0].Pixels.ToArray());
     }
 
-    [Fact]
-    public async Task TruncatedJpegNeverHangs()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void JpegTexturesAskForPng(int images)
     {
-        for (var length = 3; length < Jpeg.Length; length += 31)
-        {
-            var path = At($"cut-{length}.glb");
-            WriteGrid(path, Jpeg[..length]);
-            var error = await Task.Run(() => Record.Exception(() => StaticModelAuthoring.LoadGlb(path)), Token).WaitAsync(TimeSpan.FromSeconds(20), Token);
-            Assert.True(error is null or InvalidDataException, $"{length} bytes: {error}");
-        }
+        WriteGrid(At("photo.glb"), [0xFF, 0xD8, 0xFF, 0xE0], ImportedImageFormat.Jpeg, images);
+        var (exitCode, _, error) = SmokeCliTests.Run("model", "cook", At("photo.glb"), "--out", At("photo.smasset"));
+        Assert.Equal(ExitCodes.InvalidArgumentsOrInput, exitCode);
+        Assert.Contains("Convert it to PNG", error, StringComparison.Ordinal);
+        Assert.False(File.Exists(At("photo.smasset")));
     }
 
     [Fact]
     public void InvalidCooksFailWithoutWritingAFile()
     {
         File.WriteAllBytes(At("column.glb"), SkinnedColumnFixture.BuildGlb());
-        WriteGrid(At("grid.glb"), Jpeg);
+        WriteGrid(At("grid.glb"), Png);
         File.WriteAllBytes(At("still.glb"), SkinnedColumnFixture.BuildGlb(static g => g.Remove("animations")));
-        WriteGrid(At("broken.glb"), Jpeg[..40]);
+        WriteGrid(At("broken.glb"), Png[..40]);
         string[][] commands =
         [
             ["model", "cook", At("missing.glb"), "--out", At("x.smasset")],
@@ -200,7 +197,7 @@ public sealed class ModelCookTests : IDisposable
     }
 
     /// <summary>A flat grid of 16 by 16 cells, which simplifies well.</summary>
-    private static void WriteGrid(string path, byte[] jpeg)
+    private static void WriteGrid(string path, byte[] image, ImportedImageFormat format = ImportedImageFormat.Png, int images = 1)
     {
         const int cells = 16;
         var vertices = new List<MeshVertex>();
@@ -214,8 +211,9 @@ public sealed class ModelCookTests : IDisposable
                 var corner = z * (cells + 1) + x;
                 indices.AddRange([corner, corner + cells + 1, corner + 1, corner + 1, corner + cells + 1, corner + cells + 2]);
             }
-        var material = new MeshMaterial("Photo", 1, 1, 1, 1, 0, 0.5f) { BaseColorTextureIndex = 0 };
+        var material = new MeshMaterial("Photo", 1, 1, 1, 1, 0, 0.5f) { BaseColorTextureIndex = 0, EmissiveTextureIndex = images - 1 };
         var mesh = new MeshData("Grid", [.. vertices], [.. indices], [new MeshPrimitive(0, (uint)indices.Count, 0)], [material]);
-        GlbWriter.Write(path, mesh, [new ImportedImage("photo", ImportedImageFormat.Jpeg, jpeg)], [new MeshTexture(0, default)]);
+        GlbWriter.Write(path, mesh, [.. Enumerable.Repeat(new ImportedImage("photo", format, image), images)],
+            [.. Enumerable.Range(0, images).Select(static i => new MeshTexture(i, default))]);
     }
 }

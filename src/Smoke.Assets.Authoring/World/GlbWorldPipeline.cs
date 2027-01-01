@@ -684,7 +684,7 @@ public static class GlbWorldPipeline
         RgbaTextureImage[] decodedImages;
         try
         {
-            decodedImages = SourceImageDecoder.Instance.DecodeAll(images);
+            decodedImages = PngImageDecoder.Instance.DecodeAll(images);
         }
         catch (Exception ex) when (ex is InvalidDataException or NotSupportedException)
         {

@@ -27,6 +27,6 @@ public static partial class StaticModelAuthoring
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         var scene = GlbMeshImporter.LoadScene(path);
-        return StaticModelAsset.FromImportedScene(scene, decoder ?? SourceImageDecoder.Instance);
+        return StaticModelAsset.FromImportedScene(scene, decoder ?? PngImageDecoder.Instance);
     }
 }

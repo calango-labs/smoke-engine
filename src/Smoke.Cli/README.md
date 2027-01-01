@@ -21,6 +21,6 @@ dotnet smoke capture compare work/run --references tests/approved --diff work/di
 | `capture` | Check the reports and images written by game tests, and approve new images |
 | `shader` | Plan, compile and verify shader variants. Compiling needs the Vulkan SDK |
 
-Games load the cooked files with `StaticModelAsset.LoadCooked`, `SkinnedModelAsset.LoadCooked` and `AnimationPack.Load`. Source GLBs can contain PNG and JPEG textures.
+Games load the cooked files with `StaticModelAsset.LoadCooked`, `SkinnedModelAsset.LoadCooked` and `AnimationPack.Load`. Textures in source GLBs must be PNG.
 
 Run `dotnet smoke <group> --help` for its commands. Every command exits with 0 on success, 1 when the input does not pass, 2 for invalid arguments or input and 3 for operational failures.

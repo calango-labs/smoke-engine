@@ -13,7 +13,7 @@ public static class SkinnedModelAuthoring
     /// </remarks>
     /// <param name="path">The GLB file.</param>
     /// <param name="boundsMargin">The space around the clips for IK, ragdolls and blends, in model units. See <see cref="SkinnedModelAsset.BoundsMargin"/>.</param>
-    /// <param name="decoder">The image decoder. Reads PNG and JPEG when omitted.</param>
+    /// <param name="decoder">The image decoder. Reads PNG when omitted.</param>
     /// <param name="lods">Simpler versions to generate for distant characters, from the largest screen size to the smallest. None when omitted.</param>
     /// <exception cref="InvalidDataException">The file has no skin or more than one, or is malformed.</exception>
     /// <exception cref="NotSupportedException">The skin has more than 256 joints, or a vertex set has more than four influences.</exception>
@@ -54,7 +54,7 @@ public static class SkinnedModelAuthoring
         return new SkinnedModelAsset(
             lods.IsEmpty ? merged : SkinnedMeshSimplifier.AddLods(merged, lods),
             scene.CreateSkeleton(0),
-            (decoder ?? SourceImageDecoder.Instance).DecodeAll(scene.Images.Span),
+            (decoder ?? PngImageDecoder.Instance).DecodeAll(scene.Images.Span),
             scene.Textures.Span, clips, sockets, boundsMargin);
     }
 }

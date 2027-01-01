@@ -382,7 +382,7 @@ public sealed class GlbWorldPipelineTests
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
-    public void InspectAndValidate_CorruptJpegImage_ReportsDiagnosticInsteadOfThrowing(int imageCount)
+    public void InspectAndValidate_EmbeddedJpegImage_ReportsUnsupportedDiagnosticInsteadOfThrowing(int imageCount)
     {
         var root = CreateTempDir("jpeg-diag");
         try
@@ -407,7 +407,7 @@ public sealed class GlbWorldPipelineTests
 
             var report = GlbWorldPipeline.InspectAndValidate(glbPath, cancellationToken: TestContext.Current.CancellationToken);
             Assert.True(report.HasErrors);
-            Assert.Contains(report.Findings, d => d.Code == "GLB_IMPORT_ERROR" && d.Field == "images");
+            Assert.Contains(report.Findings, d => d.Code == "GLB_UNSUPPORTED_FEATURE" && d.Field == "images");
         }
         finally
         {
