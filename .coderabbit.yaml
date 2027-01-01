@@ -41,6 +41,9 @@ reviews:
         Trace each new feature from an empty GameHost through initialization, StepFrame and disposal. Flag automatic registration, idle polling, new per-host state, static roots, eager arrays and event subscriptions that charge games which never opt in. Check a game with physics but no vehicles, a game without combat or AI, and a game without inventory.
 
         Keep platform, renderer and content policy out of portable gameplay. Prefer explicit registration and instance-owned state. Require an enabled behavior test plus evidence from the disabled Native AOT probe. Check the native map, startup allocation delta, executable size and zero managed allocations per warmed frame. Treat additions to the allowed host symbols as a design change requiring evidence.
+    - path: "src/Smoke.Generators/**"
+      instructions: |-
+        Check deterministic output and diagnostics across incremental builds. Keep Roslyn dependencies private and reference generators only as analyzers. Verify generated code with trimming and Native AOT enabled.
     - path: "src/Smoke.Graphics.Abstractions/**"
       instructions: |-
         Keep renderer contracts portable. Flag Vulkan handles, platform types and backend-specific enums. Check ownership of spans and asynchronous uploads, backward compatibility and default behavior for absent features.

@@ -64,7 +64,7 @@ jobs:
             tools/Benchmarks/Modularity/Bench.OptionalGameplay/obj/Release/net11.0/win-x64/native/*.map.xml
           retention-days: 7
       - name: Check the NuGet package and trimming in a consumer game
-        run: ./tools/Packaging/Smoke.Package.Check/verify-package.ps1
+        run: ./tests/Packaging/verify-package.ps1
       - name: Build the cloud benchmark
         run: dotnet build tools/Benchmarks/Smoke.Clouds.Bench.cs -c Release
       - name: Publish and run the Native AOT probes and modularity benchmarks

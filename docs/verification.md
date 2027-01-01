@@ -119,6 +119,12 @@ dotnet test smoke-samples.slnx -c Release
 
 On Windows with Vulkan 1.3+, run both examples using their READMEs and compare controls, reset, camera and feedback with the pinned revision. Record API or behavior differences and coordinate consumer changes separately. Clear the variable after testing. Engine tests and the synthetic flight captures above run independently.
 
+## Embedded Vulkan shaders
+
+Run `dotnet run --file tools/Shaders/ShaderTool.cs -- verify` from the repository root to check the committed SPIR-V headers and fingerprints, including quoted GLSL includes. CI runs this check without a GPU or Vulkan SDK.
+
+After editing an engine shader, run `dotnet run --file tools/Shaders/ShaderTool.cs -- compile`. This requires `glslc` or `glslangValidator` and `spirv-val` in the Vulkan SDK or on PATH. The tool targets Vulkan 1.3, validates all outputs before replacing the binaries and updates `compiled-shaders.sha256`. Review the resulting changes with the shader sources. Both commands accept an optional repository root after the command name.
+
 ## NuGet packages
 
 `Calango.Smoke` contains the engine assemblies and lists external libraries as dependencies. `Calango.Smoke.Testing` contains `Smoke.Testing` and `Smoke.Inspection` and requires the engine package of exactly the same version, because it uses engine internals. Reference it from test projects, not from the game. `Calango.Smoke.Cli` is a .NET tool with the [`smoke` command](../src/Smoke.Cli/README.md). All three take their version from [Directory.Build.props](../Directory.Build.props).
@@ -127,7 +133,7 @@ On Windows with Vulkan 1.3+, run both examples using their READMEs and compare c
 dotnet pack src/Smoke -c Release -p:SmokePack=true -o work/package
 dotnet pack src/Smoke.Testing -c Release -p:SmokePack=true -o work/package
 dotnet pack src/Smoke.Cli -c Release -o work/package
-./tools/Packaging/Smoke.Package.Check/verify-package.ps1 -Run
+./tests/Packaging/verify-package.ps1 -Run
 ```
 
 The check needs Windows x64 and the Native AOT toolchain. It publishes games that reference only the engine package, then tests one of them from a project that references the testing package. It also installs the command line from its package and opens each command group. It fails if a game that uses no physics, navigation, audio or animation retains that code, or if disabled renderer effects remain. A physics game confirms that the symbol patterns match. `-Run` also starts each game and needs a Vulkan GPU. Results are written to `work/package-check/report.json`.

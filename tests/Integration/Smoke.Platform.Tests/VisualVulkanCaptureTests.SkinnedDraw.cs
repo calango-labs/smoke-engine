@@ -3,7 +3,6 @@ using Smoke.Graphics.Abstractions;
 using Smoke.Graphics.Vulkan;
 using Smoke.Hosting;
 using Smoke.Inspection.Visual;
-using Smoke.Inspection.Vulkan;
 using Smoke.Mathematics;
 using Smoke.Platform.Tests.VisualTesting;
 using Smoke.Testing;

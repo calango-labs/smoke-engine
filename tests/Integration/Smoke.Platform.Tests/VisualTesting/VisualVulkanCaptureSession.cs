@@ -8,7 +8,7 @@ using Smoke.Platform.Windows;
 using Smoke.Runtime;
 using Smoke.Testing;
 
-namespace Smoke.Inspection.Vulkan;
+namespace Smoke.Platform.Tests.VisualTesting;
 
 /// <summary>One scheduled capture step inside a single Vulkan capture session for any <see cref="Game"/>.</summary>
 public sealed record VisualCaptureStage<TGame>(

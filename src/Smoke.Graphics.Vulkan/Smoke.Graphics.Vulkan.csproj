@@ -105,7 +105,7 @@
     <EmbeddedResource Include="Shaders\gpu_particles.frag.spv" LogicalName="Smoke.Graphics.Vulkan.Shaders.gpu_particles.frag.spv" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="../../tools/Smoke.Generators/Smoke.Generators.csproj"
+    <ProjectReference Include="../Smoke.Generators/Smoke.Generators.csproj"
                       OutputItemType="Analyzer" ReferenceOutputAssembly="false" PrivateAssets="all" />
     <AdditionalFiles Include="Shaders/viewport*.frag" />
   </ItemGroup>

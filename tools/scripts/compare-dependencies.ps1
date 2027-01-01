@@ -7,6 +7,8 @@ Set-StrictMode -Version Latest
 function Get-SourceProject([string]$Root) {
     $projects = @{}
     foreach ($file in Get-ChildItem "$Root/src/*/*.csproj") {
+        # Roslyn loads the generator at build time. It is not a runtime assembly.
+        if ($file.BaseName -eq 'Smoke.Generators') { continue }
         $projects[$file.BaseName] = Join-Path $file.DirectoryName 'bin/Release/net11.0'
     }
     if (-not $projects.Count) { throw "Missing source projects in $Root" }

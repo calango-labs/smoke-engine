@@ -38,6 +38,8 @@ jobs:
           dotnet-version: '11.0.x'
       - run: dotnet restore smoke.slnx -p:NuGetAudit=true -p:NuGetAuditMode=all
       - run: dotnet build smoke.slnx -c Release --no-restore
+      - name: Verify embedded shader fingerprints
+        run: dotnet run -c Release --file tools/Shaders/ShaderTool.cs -- verify
       - name: Check out the comparison revision
         if: matrix.os == 'ubuntu-24.04' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

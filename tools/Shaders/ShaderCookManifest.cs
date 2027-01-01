@@ -3,29 +3,21 @@ using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
 
-namespace Smoke.AssetTool;
+namespace Smoke.Shaders;
 
 internal static class ShaderCookManifest
 {
     public const string DirectoryPath = "src/Smoke.Graphics.Vulkan/Shaders";
     private const string FileName = "compiled-shaders.sha256";
-    private static readonly string[] VertexVariants =
-    [
-        "viewport.instanced.vert", "viewport.skinned.vert", "viewport.shadow.vert",
-        "viewport.shadow.instanced.vert", "viewport.shadow.skinned.vert", "viewport.shadow.mask.vert",
-        "viewport.shadow.mask.instanced.vert", "viewport.shadow.mask.skinned.vert"
-    ];
-
-    public static int Write(string root)
+    public static void Write(string root)
     {
         var directory = Path.Combine(root, DirectoryPath);
         AtomicFile.ReplaceAsync(Path.Combine(directory, FileName), async (stream, token) =>
         {
             await using var writer = new StreamWriter(stream, leaveOpen: true) { NewLine = "\n" };
-            foreach (var (source, output) in Pairs(directory))
+            foreach (var (source, output, _) in Shaders(directory))
                 await writer.WriteLineAsync(Entry(source, output).AsMemory(), token);
         }).GetAwaiter().GetResult();
-        return 0;
     }
 
     public static void Validate(string root, Action<string, string?, string> error)
@@ -37,9 +29,12 @@ internal static class ShaderCookManifest
             error(path, null, "Missing shader fingerprint manifest. Run the shader compiler workflow.");
             return;
         }
-        var expected = File.ReadAllLines(path).ToHashSet(StringComparer.Ordinal);
+        var entries = File.ReadAllLines(path);
+        var expected = entries.ToHashSet(StringComparer.Ordinal);
+        if (entries.Length != expected.Count)
+            error(path, null, "Duplicate shader fingerprint.");
         Span<byte> header = stackalloc byte[20];
-        foreach (var (source, output) in Pairs(directory))
+        foreach (var (source, output, _) in Shaders(directory))
         {
             if (!File.Exists(output))
             {
@@ -91,17 +86,29 @@ internal static class ShaderCookManifest
         return hash.GetHashAndReset();
     }
 
-    private static IEnumerable<(string Source, string Output)> Pairs(string directory)
+    internal readonly record struct Shader(string Source, string Output, params string[] Flags);
+
+    internal static IEnumerable<Shader> Shaders(string directory)
     {
         foreach (var source in Directory.EnumerateFiles(directory).Order(StringComparer.Ordinal))
         {
             if (Path.GetExtension(source) is ".vert" or ".frag" or ".comp")
-                yield return (source, source + ".spv");
+                yield return new(source, source + ".spv", Path.GetFileName(source) is "viewport.frag" or "msdf_ui_world.vert" ? ["-O"] : []);
         }
-        yield return (Path.Combine(directory, "viewport.frag"), Path.Combine(directory, "viewport.simple.frag.spv"));
-        yield return (Path.Combine(directory, "clouds_march.comp"), Path.Combine(directory, "clouds_shadow.comp.spv"));
-        yield return (Path.Combine(directory, "grass_field.vert"), Path.Combine(directory, "grass_field.shadow.vert.spv"));
-        foreach (var variant in VertexVariants)
-            yield return (Path.Combine(directory, "viewport.vert"), Path.Combine(directory, variant + ".spv"));
+
+        Shader Variant(string source, string output, params string[] flags) =>
+            new(Path.Combine(directory, source), Path.Combine(directory, output + ".spv"), flags);
+
+        yield return Variant("viewport.frag", "viewport.simple.frag", "-O", "-DSMOKE_LEAN_OPAQUE=1");
+        yield return Variant("clouds_march.comp", "clouds_shadow.comp", "-DCLOUD_SHADOW");
+        yield return Variant("grass_field.vert", "grass_field.shadow.vert", "-DSHADOW_PASS");
+        yield return Variant("viewport.vert", "viewport.instanced.vert", "-DGPU_INSTANCING");
+        yield return Variant("viewport.vert", "viewport.skinned.vert", "-DGPU_SKINNING");
+        yield return Variant("viewport.vert", "viewport.shadow.vert", "-DSHADOW_PASS");
+        yield return Variant("viewport.vert", "viewport.shadow.instanced.vert", "-DSHADOW_PASS", "-DGPU_INSTANCING");
+        yield return Variant("viewport.vert", "viewport.shadow.skinned.vert", "-DSHADOW_PASS", "-DGPU_SKINNING");
+        yield return Variant("viewport.vert", "viewport.shadow.mask.vert", "-DSHADOW_PASS", "-DSHADOW_MASK");
+        yield return Variant("viewport.vert", "viewport.shadow.mask.instanced.vert", "-DSHADOW_PASS", "-DSHADOW_MASK", "-DGPU_INSTANCING");
+        yield return Variant("viewport.vert", "viewport.shadow.mask.skinned.vert", "-DSHADOW_PASS", "-DSHADOW_MASK", "-DGPU_SKINNING");
     }
 }

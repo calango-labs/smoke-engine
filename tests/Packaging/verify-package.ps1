@@ -6,7 +6,7 @@
 param([switch]$Run)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-$root = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
+$root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $out = Join-Path $root 'work/package-check'
 $feed = Join-Path $out 'feed'
 if (Test-Path $out) { Remove-Item -Recurse -Force $out }
@@ -33,7 +33,7 @@ function Read-Package([string]$Id) {
     finally { $zip.Dispose() }
 }
 $engine = Read-Package 'Calango.Smoke'
-foreach ($assembly in 'Smoke.Testing.dll', 'Smoke.Inspection.dll', 'Smoke.Cli.dll', 'System.CommandLine.dll') {
+foreach ($assembly in 'Smoke.Testing.dll', 'Smoke.Inspection.dll', 'Smoke.Cli.dll', 'Smoke.Generators.dll', 'System.CommandLine.dll') {
     if ($engine.Assemblies -contains $assembly) { throw "The engine package carries $assembly" }
 }
 $contents = Read-Package 'Calango.Smoke.Testing'
