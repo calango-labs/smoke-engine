@@ -292,7 +292,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         }
         if (selection.SkinnedVisible != 0)
             statistics.Draws += RecordSkinnedCommands(batchConstants, translucentPass: false, useDepthEqual: passes.DepthPrePass,
-                ref hasSkinnedTranslucent, ref statistics.Batches, ref statistics.Triangles);
+                ref hasSkinnedTranslucent, ref statistics.Batches, ref statistics.Triangles, minimumShader);
         if (passes.Grass)
             RecordGrassPass(passes.FrameSlot, in batchConstants, ref statistics.Draws);
     }

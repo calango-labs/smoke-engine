@@ -1,6 +1,7 @@
 using Smoke.Assets;
 using Smoke.Characters;
 using Smoke.Graphics.Abstractions;
+using Smoke.Graphics.Vulkan;
 using Smoke.Hosting;
 using Smoke.Inspection.Visual;
 using Smoke.Inspection.Vulkan;
@@ -91,6 +92,50 @@ public sealed partial class VisualVulkanCaptureTests
             var capture = Assert.Single(result.Captures);
             Assert.True(capture.Succeeded, $"{capture.ErrorCode}: {capture.ErrorMessage}");
             return (capture.Image!, triangles, session.Game.Mesh.Mesh.Indices.Length / 3);
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "VisualVulkan")]
+    public async Task CharactersWithPlainMaterialsLookTheSameWithTheLeanShader()
+    {
+        EnsureVulkanOrSkipOrFail();
+        var root = SkinnedOutputDirectory("lean");
+        // The classification leaves the lean shader for this index of refraction, but the full shader treats it as the default one.
+        var full = await CaptureAsync("full", TransmissionProfile.DefaultIor + 5e-4f, VulkanViewportRenderer.OpaqueShader.Full);
+        var lean = await CaptureAsync("lean", TransmissionProfile.DefaultIor, VulkanViewportRenderer.OpaqueShader.Lean);
+
+        var result = VisualImageComparer.Compare(lean, full, new VisualComparisonOptions { ChannelTolerance = 1, MaxDivergentFraction = 0.0001 });
+        Assert.True(result.Passed, $"{result.FailureMessage} evidence={root}");
+        DeleteTemporaryOutput(root);
+
+        async Task<VisualImageBuffer> CaptureAsync(string name, float ior, VulkanViewportRenderer.OpaqueShader expected)
+        {
+            var messages = new List<string>();
+            await using var session = await GameTestSession<LodGame>.CreateAsync(() => new LodGame(mesh => WithPlainMaterial(mesh, ior)),
+                cancellationToken: TestContext.Current.CancellationToken);
+            session.StepFrames(20, 1d / 60d);
+            var drawn = session.Game.Mesh.Mesh;
+            Assert.Equal(expected, VulkanViewportRenderer.ClassifyOpaqueShader(drawn.Vertices.Span, drawn.Primitives.Span, drawn.Materials.Span));
+            var captured = await VisualVulkanCaptureSession.CaptureExistingSessionAsync(session, static g => g.World,
+                [new VisualCaptureStage<LodGame>(name, "front", Look(new(0f, 2.5f, 7f), new(0f, 0.8f, -4f), 50f), Path.Combine(root, name + ".png"))],
+                width: 1280, height: 720, warmupFrames: 6,
+                configureRenderer: static (renderer, preset) => VisualDeterministicRenderer.Configure(renderer, preset),
+                vulkanValidation: true,
+                validationMessageHandler: message => { lock (messages) messages.Add(message); },
+                cancellationToken: TestContext.Current.CancellationToken);
+            Assert.DoesNotContain(messages, IsRendererMessage);
+            var capture = Assert.Single(captured.Captures);
+            Assert.True(capture.Succeeded, $"{capture.ErrorCode}: {capture.ErrorMessage}");
+            return capture.Image!;
+        }
+
+        static SkinnedMeshData WithPlainMaterial(SkinnedMeshData source, float ior)
+        {
+            var mesh = source.Mesh;
+            MeshMaterial[] materials = [.. mesh.Materials.ToArray().Select(_ => MeshMaterial.PreviewDefault with { Ior = ior })];
+            return new SkinnedMeshData(new MeshData(mesh.Name, mesh.Vertices.ToArray(), mesh.Indices.ToArray(), mesh.Primitives.ToArray(), materials),
+                source.Weights.ToArray(), source.JointCount);
         }
     }
 }

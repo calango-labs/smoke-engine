@@ -13,6 +13,7 @@
     <Project Path="src/Smoke.Graphics.Vulkan/Smoke.Graphics.Vulkan.csproj" />
     <Project Path="src/Smoke.Mathematics/Smoke.Mathematics.csproj" />
     <Project Path="src/Smoke.Navigation/Smoke.Navigation.csproj" />
+    <Project Path="src/Smoke.Networking/Smoke.Networking.csproj" />
     <Project Path="src/Smoke.Physics/Smoke.Physics.csproj" />
     <Project Path="src/Smoke.Platform/Smoke.Platform.csproj" />
     <Project Path="src/Smoke.Platform.Sdl/Smoke.Platform.Sdl.csproj" />
@@ -25,6 +26,7 @@
     <Project Path="tests/Integration/Smoke.GameFramework.Tests/Smoke.GameFramework.Tests.csproj" />
     <Project Path="tests/Integration/Smoke.Mathematics.Tests/Smoke.Mathematics.Tests.csproj" />
     <Project Path="tests/Integration/Smoke.Navigation.Tests/Smoke.Navigation.Tests.csproj" />
+    <Project Path="tests/Integration/Smoke.Networking.Tests/Smoke.Networking.Tests.csproj" />
     <Project Path="tests/Integration/Smoke.Physics.Tests/Smoke.Physics.Tests.csproj" />
     <Project Path="tests/Integration/Smoke.Platform.Tests/Smoke.Platform.Tests.csproj" />
   </Folder>
@@ -38,6 +40,7 @@
     <Project Path="tools/Smoke.Inspection.Vulkan/Smoke.Inspection.Vulkan.csproj" />
     <Project Path="tools/Smoke.Audio.Aot/Smoke.Audio.Aot.csproj" />
     <Project Path="tools/Smoke.Physics.Aot/Smoke.Physics.Aot.csproj" />
+    <Project Path="tools/Smoke.Networking.Aot/Smoke.Networking.Aot.csproj" />
     <Project Path="tools/Smoke.Platform.Aot/Smoke.Platform.Aot.csproj" />
     <Project Path="tools/Smoke.ShaderTool/Smoke.ShaderTool.csproj" />
     <Project Path="tools/Smoke.ShaderVariants/Smoke.ShaderVariants.csproj" />

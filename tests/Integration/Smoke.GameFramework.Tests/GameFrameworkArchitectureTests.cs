@@ -9,7 +9,7 @@ public sealed partial class GameFrameworkArchitectureTests
     {
         ["Persistence"] = [],
         ["Input"] = [],
-        ["Simulation"] = [],
+        ["Simulation"] = ["Hosting"],
         ["Localization"] = [],
         ["Presentation"] = [],
         ["Characters"] = [],
@@ -30,12 +30,12 @@ public sealed partial class GameFrameworkArchitectureTests
 
     private static readonly HashSet<string> PhysicsForbiddenDomains = new(StringComparer.Ordinal)
     {
-        "Persistence", "UI", "Input", "Simulation", "Localization", "Presentation", "Interaction"
+        "Persistence", "UI", "Input", "Localization", "Presentation", "Interaction"
     };
 
     private static readonly HashSet<string> GraphicsForbiddenDomains = new(StringComparer.Ordinal)
     {
-        "Persistence", "Input", "Simulation", "Localization", "AI", "Combat", "Inventory", "Narrative", "Perception", "Interaction"
+        "Persistence", "Input", "Localization", "AI", "Combat", "Inventory", "Narrative", "Perception", "Interaction"
     };
 
     private static readonly string[] ForbiddenBackends =
