@@ -23,6 +23,8 @@ internal static class Wire
     public const byte Disconnect = 11;      // token u64, reason u8
     public const byte Snapshot = 12;        // token u64, replication state
     public const byte SnapshotAck = 13;     // token u64, replication acknowledgement
+    public const byte Input = 14;           // token u64, prediction inputs
+    public const byte PredictionState = 15; // token u64, prediction state
 
     // Bits of the byte after a reliable sequence.
     public const byte LastFragment = 1;
@@ -40,6 +42,20 @@ internal static class Wire
     public const int AckSize = 19;
     public const int PingSize = 13;
     public const int DisconnectSize = 10;
+
+    // Offsets in a request of the settings signatures, zero for an unused feature.
+    public const int ReplicationSignatureOffset = 23;
+    public const int PredictionSignatureOffset = 27;
+
+    /// <summary>A hash of settings both sides must share. Never zero.</summary>
+    public static uint Signature(long a, long b, long c, long d)
+    {
+        var hash = 2166136261u;
+        foreach (var value in (ReadOnlySpan<long>)[a, b, c, d])
+            for (var shift = 0; shift < 64; shift += 8)
+                hash = unchecked((hash ^ (byte)(value >> shift)) * 16777619u);
+        return hash | 1;
+    }
 
     public static ushort ReadU16(ReadOnlySpan<byte> data, int offset) => BinaryPrimitives.ReadUInt16LittleEndian(data[offset..]);
     public static uint ReadU32(ReadOnlySpan<byte> data, int offset) => BinaryPrimitives.ReadUInt32LittleEndian(data[offset..]);

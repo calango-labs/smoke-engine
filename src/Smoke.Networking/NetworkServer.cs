@@ -46,6 +46,23 @@ public sealed class NetworkServer : IDisposable
     public IPEndPoint LocalEndPoint => _socket.LocalEndPoint;
 
     private IReplicationSink? _replication;
+    private IPredictionSink? _prediction;
+
+    internal TimeSpan Timeout => _options.Timeout;
+
+    internal void Attach(IPredictionSink prediction)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_prediction is not null)
+            throw new InvalidOperationException("The server already has a prediction server.");
+        _prediction = prediction;
+        foreach (var connection in _connections)
+            if (connection is not null)
+                connection.Prediction = prediction;
+    }
+
+    /// <summary>Drops a client that broke the protocol.</summary>
+    internal void Reject(int slot) => Close(slot, NetworkDisconnectReason.ProtocolError, NetworkDisconnectReason.ProtocolError);
 
     internal int Slots => _connections.Length;
 
@@ -182,6 +199,9 @@ public sealed class NetworkServer : IDisposable
         var salt = Wire.ReadU64(packet, 7);
         if (Wire.ReadU16(packet, 5) != _options.ProtocolVersion)
             Deny(salt, NetworkDisconnectReason.VersionMismatch);
+        else if (Differs(packet, Wire.ReplicationSignatureOffset, _replication?.Signature) ||
+                 Differs(packet, Wire.PredictionSignatureOffset, _prediction?.Signature))
+            Deny(salt, NetworkDisconnectReason.ConfigurationMismatch);
         else if (ConnectionCount == _connections.Length && IndexOf(_from) < 0)
             Deny(salt, NetworkDisconnectReason.ServerFull);
         else
@@ -192,6 +212,10 @@ public sealed class NetworkServer : IDisposable
             _socket.Send(_reply.AsSpan(0, Wire.ChallengeSize), _from);
         }
     }
+
+    // A side that does not use a feature sends or holds no signature, which matches anything.
+    private static bool Differs(ReadOnlySpan<byte> request, int offset, uint? expected) =>
+        expected is { } value && Wire.ReadU32(request, offset) is var sent and not 0 && sent != value;
 
     private void HandleResponse(ReadOnlySpan<byte> packet)
     {
@@ -222,6 +246,7 @@ public sealed class NetworkServer : IDisposable
         var connection = new Connection(_socket, _events, _from, _nextId++, cookie, _options.InitialSequence, _now)
         {
             Replication = _replication,
+            Prediction = _prediction,
         };
         _connections[free] = connection;
         ConnectionCount++;

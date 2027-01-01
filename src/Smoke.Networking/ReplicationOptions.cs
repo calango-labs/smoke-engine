@@ -3,7 +3,8 @@ namespace Smoke.Networking;
 /// <summary>Settings of a <see cref="ReplicationServer"/> and its <see cref="ReplicationClient"/>s.</summary>
 /// <remarks>
 /// <see cref="MaxEntities"/>, <see cref="MaxDataSize"/>, <see cref="TickInterval"/> and <see cref="PositionPrecision"/>
-/// must be equal on both sides. Change <see cref="NetworkOptions.ProtocolVersion"/> when a game changes them.
+/// must be equal on both sides. A server denies a client that differs with
+/// <see cref="NetworkDisconnectReason.ConfigurationMismatch"/>.
 /// </remarks>
 public sealed class ReplicationOptions
 {
@@ -31,6 +32,9 @@ public sealed class ReplicationOptions
     /// the loss to be hidden.
     /// </summary>
     public TimeSpan InterpolationDelay { get; init; } = TimeSpan.FromMilliseconds(100);
+
+    internal uint Signature =>
+        Wire.Signature(MaxEntities, MaxDataSize, TickInterval.Ticks, BitConverter.SingleToInt32Bits(PositionPrecision));
 
     internal void Validate()
     {
