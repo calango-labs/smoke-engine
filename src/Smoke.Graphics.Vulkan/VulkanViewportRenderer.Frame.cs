@@ -173,46 +173,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         uniforms.PreviousWind = _taa.Active && _computePost.SingleSample ? _previousWind : new Vector4(0, 0, 0, -1);
         uniforms.Jitter = new Vector4(_taa.Jitter, SkyIrradianceEnabled ? 1f : 0f, SimplifyDistantTerrain ? 1f : 0f);
         if (atmosphere is { } atmo)
-        {
-            uniforms.FogColor = new Vector4(atmo.HorizonColor, atmo.SunGlowIntensity);
-            // w: 0 without an atmosphere, otherwise 1 plus the aerial haze.
-            uniforms.FogDistances = new Vector4(atmo.FogStart, atmo.FogEnd, 1f / sceneConstants.ModelScale, 1f + AerialHaze);
-            uniforms.LightColor.W = atmo.ToneMappingEnabled ? atmo.Exposure : 0f;
-            var heightFogBaseScene = (atmo.HeightFogBase - sceneConstants.ModelCenter.Y) * sceneConstants.ModelScale;
-            uniforms.SkyAmbient = new Vector4(atmo.SkyAmbientColor, atmo.HasHemisphereAmbient ? 1f : 0f);
-            uniforms.GroundAmbient = new Vector4(atmo.GroundAmbientColor, heightFogBaseScene);
-            uniforms.AtmosphereParams = new Vector4(atmo.HeightFogDensity, atmo.MicroBumpStrength,
-                atmo.VignetteIntensity, atmo.DangerPulse);
-            uniforms.CloudShadow = new Vector4(Math.Clamp(CloudShadowStrength, 0f, 1f), CloudShadowDrift.X, CloudShadowDrift.Y,
-                atmo.CloudCoverage);
-            // The sky reads a set cloud shadow map as the sign that the volumetric layer draws the clouds: it then leaves out its
-            // painted clouds, and the rain falls from the floor of the layer.
-            var rainCellBase = _rainCellCloudBaseAltitude;
-            FillCloudShadowUniforms(worldEye, ref uniforms.CloudShadowMap, ref rainCloud, ref rainCellBase);
-            if (rainCloud is { IsActive: true } rain)
-            {
-                uniforms.RainRegion = new Vector4(rain.Center.X, rain.Center.Y, rain.Radii.X, rain.Radii.Y);
-                uniforms.RainWeather = new Vector4(rain.Intensity, rain.BaseAltitude, rain.HazeLuminance, TerrainReliefMeters);
-            }
-            if (_rainCellCount > 0)
-            {
-                uniforms.RainCellMeta = new Vector4(
-                    _rainCellCount,
-                    rainCellBase - worldEye.Y,
-                    _rainCellHazeLuminance,
-                    rainCellBase);
-                for (var c = 0; c < _rainCellCount; c++)
-                    uniforms.RainCells[c] = _rainCells[c];
-            }
-            if (SkyIrradianceEnabled && atmo.HasHemisphereAmbient)
-            {
-                Span<Vector3> sky = stackalloc Vector3[SkyIrradiance.CoefficientCount];
-                var skyLight = Light;
-                SkyIrradiance.Compute(atmo, in skyLight, sky);
-                for (var k = 0; k < SkyIrradiance.CoefficientCount; k++)
-                    uniforms.SkySh[k] = new Vector4(sky[k], 0f);
-            }
-        }
+            WriteAtmosphereUniforms(in atmo, in sceneConstants, worldEye, ref rainCloud, ref uniforms);
         _shadowSceneConstants = sceneConstants;
         var activeCascades = UpdateShadowFit(sceneConstants, eye, view.Aspect, view.FocalLength, view.NearPlane, view.FarPlane, ref uniforms, _lightVolumes);
         var localShadowCount = _activeLocalShadowCount;
@@ -222,113 +183,16 @@ public sealed unsafe partial class VulkanViewportRenderer
         WriteLightProbeVolume();
         WriteReflectionHistory(ref uniforms);
         WriteSceneUniforms(in uniforms);
-        var primaryCasters = 0;
-        var shadowPacked = 0;
-        var skinnedCasters = 0;
-        var localSkinnedCasters = 0;
-        if (shadowsActive)
-        {
-            var dirtyMask = _activeShadowDirtyMask;
-            var primaryCandidates = _primaryShadowCandidates.AsSpan(0, selection.PrimaryShadowCandidateCount);
-            if (activeCascades != 0)
-            {
-                for (var cascade = 0; cascade < activeCascades; cascade++)
-                {
-                    if ((dirtyMask & (1u << cascade)) == 0u)
-                    {
-                        _primaryCasterCounts[cascade] = 0;
-                        continue;
-                    }
-                    var count = SelectShadowCasters(instances, in _meshBounds, _meshInstances is null ? null : _lightVolumes[cascade],
-                        primaryCandidates, GetPrimaryCascadeCasters(cascade), _primaryInstanceBounds);
-                    _primaryCasterCounts[cascade] = count;
-                    primaryCasters += count;
-                    if (instanced)
-                        shadowPacked += count;
-                }
-            }
-            for (var cascade = activeCascades; cascade < MaxShadowCascades; cascade++)
-                _primaryCasterCounts[cascade] = 0;
-
-            if (localShadowCount != 0)
-            {
-                EnsurePrimaryLocalShadowCasterCapacity(instances.Length);
-                for (var slot = 0; slot < localShadowCount; slot++)
-                {
-                    var count = SelectShadowCasters(instances, in _meshBounds, _meshInstances is null ? null : _localLightVolumes[slot],
-                        primaryCandidates, GetPrimaryLocalCascadeCasters(slot), _primaryInstanceBounds);
-                    _localShadowCasterCounts[slot] = count;
-                    primaryCasters += count;
-                    if (instanced)
-                        shadowPacked += count;
-                }
-            }
-            for (var slot = localShadowCount; slot < LocalShadowAtlasLayout.MaxShadowLights; slot++)
-                _localShadowCasterCounts[slot] = 0;
-
-            var batchCasters = 0;
-            foreach (var batch in _meshBatches.Values)
-            {
-                var batchRadius = (batch.Bounds.Max - batch.Bounds.Min).Length() * 0.5f;
-                var batchTotal = 0;
-                var casterCandidates = batch.ShadowCandidates.AsSpan(0, batch.ShadowCandidateCount);
-                for (var cascade = 0; cascade < activeCascades; cascade++)
-                {
-                    if ((dirtyMask & (1u << cascade)) == 0u || (cascade > 0 && batchRadius < 0.75f))
-                    {
-                        batch.CasterCounts[cascade] = 0;
-                        continue;
-                    }
-                    var count = SelectShadowCasters(batch.Instances, in batch.Bounds, _lightVolumes[cascade],
-                        casterCandidates, batch.GetCascadeCasters(cascade), batch.TransformedBounds, batch.SimdBounds);
-                    batch.CasterCounts[cascade] = count;
-                    batchTotal += count;
-                }
-                for (var cascade = activeCascades; cascade < MaxShadowCascades; cascade++)
-                    batch.CasterCounts[cascade] = 0;
-                batch.CasterCount = batchTotal;
-                batchCasters += batchTotal;
-
-                var batchLocalTotal = 0;
-                for (var slot = 0; slot < localShadowCount; slot++)
-                {
-                    var count = SelectShadowCasters(batch.Instances, in batch.Bounds, _localLightVolumes[slot],
-                        casterCandidates, batch.GetLocalCascadeCasters(slot), batch.TransformedBounds, batch.SimdBounds);
-                    batch.LocalShadowCasterCounts[slot] = count;
-                    batchLocalTotal += count;
-                }
-                for (var slot = localShadowCount; slot < LocalShadowAtlasLayout.MaxShadowLights; slot++)
-                    batch.LocalShadowCasterCounts[slot] = 0;
-                batch.LocalCasterCount = batchLocalTotal;
-                batchCasters += batchLocalTotal;
-            }
-            if (instancingEnabled)
-                shadowPacked += batchCasters;
-            skinnedCasters = activeCascades != 0 ? SelectSkinnedCasters(_lightVolumes.AsSpan(0, activeCascades), dirtyMask) : 0;
-            localSkinnedCasters = localShadowCount != 0 ? SelectSkinnedLocalCasters(_localLightVolumes.AsSpan(0, localShadowCount)) : 0;
-        }
-        else
-        {
-            _primaryCasterCounts.AsSpan().Clear();
-            _localShadowCasterCounts.AsSpan().Clear();
-            foreach (var batch in _meshBatches.Values)
-            {
-                batch.CasterCount = 0;
-                batch.CasterCounts.AsSpan().Clear();
-                batch.LocalCasterCount = 0;
-                batch.LocalShadowCasterCounts.AsSpan().Clear();
-            }
-            ClearSkinnedCasters();
-        }
+        var casters = SelectFrameShadowCasters(instances, selection.PrimaryShadowCandidateCount, activeCascades, localShadowCount);
         var shadowSelectionTicks = Stopwatch.GetTimestamp() - shadowStart;
         long preparationTicks = 0, uploadTicks = 0;
         var instanceBytes = 0;
-        if (packedCount + shadowPacked != 0)
+        if (packedCount + casters.Packed != 0)
             UploadInstances(instances, instanced ? visibleInstances : default, packedCount,
-                instanced, activeCascades, localShadowCount, shadowPacked,
+                instanced, activeCascades, localShadowCount, casters.Packed,
                 in opacityContext,
                 out preparationTicks, out uploadTicks, out instanceBytes);
-        var totalSkinnedCasters = skinnedCasters + localSkinnedCasters;
+        var totalSkinnedCasters = casters.Skinned + casters.LocalSkinned;
         var skinning = skinnedVisible + totalSkinnedCasters != 0
             ? UploadSkinnedInstances(skinnedVisible, totalSkinnedCasters, activeCascades, localShadowCount, in opacityContext)
             : default;
@@ -385,10 +249,10 @@ public sealed unsafe partial class VulkanViewportRenderer
         var shadowSkinnedFirstInstance = skinnedVisible;
         if (activeCascades != 0)
             shadowDraws += RecordShadowPass(_geometry, instances, activeCascades, instanced, instancingEnabled,
-                ref shadowFirstInstance, ref shadowSkinnedFirstInstance, skinnedCasters != 0, frameSlot, hasGrass);
+                ref shadowFirstInstance, ref shadowSkinnedFirstInstance, casters.Skinned != 0, frameSlot, hasGrass);
         if (localShadowCount != 0)
             shadowDraws += RecordLocalShadowAtlasPass(_geometry, instances, localShadowCount, instanced, instancingEnabled,
-                ref shadowFirstInstance, ref shadowSkinnedFirstInstance, localSkinnedCasters != 0);
+                ref shadowFirstInstance, ref shadowSkinnedFirstInstance, casters.LocalSkinned != 0);
         if (recordGpuTiming)
             _gpuTimer.MarkShadowEnd(_vk, _commandBuffer, frameSlot);
 
@@ -745,8 +609,8 @@ public sealed unsafe partial class VulkanViewportRenderer
             QueuePresentTicks = presentTicks
         };
         LastPresentedSkinning = skinning;
-        LastPresentedShadows = new VulkanShadowSubmission(shadowsActive, primaryCasters + SumCasters() + totalSkinnedCasters, shadowDraws,
-            shadowPacked * sizeof(GpuInstance), shadowSelectionTicks)
+        LastPresentedShadows = new VulkanShadowSubmission(shadowsActive, casters.Primary + SumCasters() + totalSkinnedCasters, shadowDraws,
+            casters.Packed * sizeof(GpuInstance), shadowSelectionTicks)
         {
             CascadeCount = activeCascades,
             RenderedCascadeMask = shadowsActive ? _activeShadowDirtyMask : 0u,
