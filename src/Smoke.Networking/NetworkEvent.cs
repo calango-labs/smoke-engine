@@ -32,6 +32,8 @@ public enum NetworkDisconnectReason : byte
     ServerShutdown,
     /// <summary>The other side sent data that breaks the protocol.</summary>
     ProtocolError,
+    /// <summary>The replication or prediction settings of the two sides differ.</summary>
+    ConfigurationMismatch,
 }
 
 /// <summary>Something that happened on a server or client, read with TryReceive.</summary>

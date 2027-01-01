@@ -48,6 +48,9 @@ public sealed class NetworkClient : IDisposable
     }
 
     private IReplicationReceiver? _replication;
+    private IPredictionSink? _prediction;
+
+    internal Connection? Connection => _connection;
 
     public NetworkClientState State { get; private set; }
 
@@ -57,6 +60,14 @@ public sealed class NetworkClient : IDisposable
         if (_replication is not null)
             throw new InvalidOperationException("The client already has a replication client.");
         _replication = replication;
+    }
+
+    internal void Attach(IPredictionSink prediction)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_prediction is not null)
+            throw new InvalidOperationException("The client already has a prediction client.");
+        _prediction = prediction;
     }
 
     /// <summary>The measured round trip time, or zero before the first measurement.</summary>
@@ -73,6 +84,7 @@ public sealed class NetworkClient : IDisposable
         if (State != NetworkClientState.Disconnected)
             throw new InvalidOperationException("Disconnect before connecting again.");
         _replication?.Reset();
+        _prediction?.Reset();
         _socket?.Dispose();
         _socket = _open(server);
         _server = server.Serialize();
@@ -83,6 +95,8 @@ public sealed class NetworkClient : IDisposable
         Wire.WriteU32(_request, 1, _options.ProtocolId);
         Wire.WriteU16(_request, 5, _options.ProtocolVersion);
         Wire.WriteU64(_request, 7, _salt);
+        Wire.WriteU32(_request, Wire.ReplicationSignatureOffset, _replication?.Signature ?? 0);
+        Wire.WriteU32(_request, Wire.PredictionSignatureOffset, _prediction?.Signature ?? 0);
         State = NetworkClientState.Connecting;
         _started = _now;
         SendRequest();
@@ -178,7 +192,8 @@ public sealed class NetworkClient : IDisposable
                     break;
                 case Wire.Denied when packet.Length == Wire.DeniedSize && Wire.ReadU64(packet, 1) == _salt:
                     var denial = (NetworkDisconnectReason)packet[9];
-                    if (denial is NetworkDisconnectReason.ServerFull or NetworkDisconnectReason.VersionMismatch)
+                    if (denial is NetworkDisconnectReason.ServerFull or NetworkDisconnectReason.VersionMismatch
+                        or NetworkDisconnectReason.ConfigurationMismatch)
                         Close(denial);
                     break;
                 case Wire.Accept when packet.Length == Wire.AcceptSize && Wire.ReadU64(packet, 9) == _salt:
@@ -186,6 +201,7 @@ public sealed class NetworkClient : IDisposable
                         _options.InitialSequence, _now)
                     {
                         Replication = _replication,
+                        Prediction = _prediction,
                     };
                     State = NetworkClientState.Connected;
                     _events.Connected(0);
@@ -219,6 +235,7 @@ public sealed class NetworkClient : IDisposable
         _connection = null;
         State = NetworkClientState.Disconnected;
         _replication?.Reset();
+        _prediction?.Reset();
         _events.Disconnected(0, reason);
     }
 }

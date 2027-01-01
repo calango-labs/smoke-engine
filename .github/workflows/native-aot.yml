@@ -70,3 +70,9 @@ jobs:
           dotnet publish tools/Smoke.Physics.Aot -c Release -r win-x64 --self-contained -p:TrimMode=full -o work/physics
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./work/physics/Smoke.Physics.Aot.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Publish and run networking probe
+        run: |
+          dotnet publish tools/Smoke.Networking.Aot -c Release -r win-x64 --self-contained -p:TrimMode=full -o work/networking
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./work/networking/Smoke.Networking.Aot.exe

@@ -39,6 +39,7 @@
     <Project Path="tools/Smoke.Inspection.Vulkan/Smoke.Inspection.Vulkan.csproj" />
     <Project Path="tools/Smoke.Audio.Aot/Smoke.Audio.Aot.csproj" />
     <Project Path="tools/Smoke.Physics.Aot/Smoke.Physics.Aot.csproj" />
+    <Project Path="tools/Smoke.Networking.Aot/Smoke.Networking.Aot.csproj" />
     <Project Path="tools/Smoke.Platform.Aot/Smoke.Platform.Aot.csproj" />
     <Project Path="tools/Smoke.ShaderTool/Smoke.ShaderTool.csproj" />
     <Project Path="tools/Smoke.ShaderVariants/Smoke.ShaderVariants.csproj" />

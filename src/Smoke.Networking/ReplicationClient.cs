@@ -141,6 +141,8 @@ public sealed class ReplicationClient : IReplicationReceiver
     public bool Exists(NetworkEntityId id) =>
         id.Index < _entities.Length && _entities[id.Index] is { Alive: true } entity && entity.Generation == id.Generation;
 
+    uint IReplicationSink.Signature => _options.Signature;
+
     bool IReplicationSink.CanAccept => _events.Count <= _eventLimit;
 
     void IReplicationSink.ReceiveReliable(int connectionId, ReadOnlySpan<byte> message)

@@ -79,6 +79,9 @@ internal sealed class Connection
     /// <summary>Takes replication data. Null unless the game uses replication.</summary>
     public IReplicationSink? Replication { get; set; }
 
+    /// <summary>Takes prediction data. Null unless the game uses prediction.</summary>
+    public IPredictionSink? Prediction { get; set; }
+
     public int QueuedFragments => Queued;
 
     private int Queued => (ushort)(_sendNext - _sendBase);
@@ -157,6 +160,10 @@ internal sealed class Connection
             case Wire.Snapshot or Wire.SnapshotAck:
                 LastReceived = now;
                 Replication?.ReceiveDatagram(Id, packet[0], packet[Wire.TokenHeaderSize..]);
+                return true;
+            case Wire.Input or Wire.PredictionState:
+                LastReceived = now;
+                Prediction?.ReceiveDatagram(Id, packet[0], packet[Wire.TokenHeaderSize..]);
                 return true;
             case Wire.Ack when packet.Length == Wire.AckSize:
                 LastReceived = now;

@@ -205,6 +205,8 @@ Install the Visual Studio C++ build tools and Windows SDK. Run from the engine r
 ./tools/Smoke.Modularity.Bench/verify-modular-capabilities.ps1
 dotnet publish tools/Smoke.Physics.Aot -c Release -r win-x64 --self-contained -p:TrimMode=full -o work/physics
 ./work/physics/Smoke.Physics.Aot.exe
+dotnet publish tools/Smoke.Networking.Aot -c Release -r win-x64 --self-contained -p:TrimMode=full -o work/networking
+./work/networking/Smoke.Networking.Aot.exe
 ```
 
 The [empty host probe](../tools/Smoke.Modularity.Bench/Bench.OptionalGameplay/Program.cs) references the framework and assets. It checks for unexpected subsystem and save registrations, warms up for 10,000 frames, then measures 20 batches of 100,000 frames at a simulated 60 Hz. Any managed allocation on the measured thread fails the check. Compare timings on the same hardware. Shared runner timings are informational.

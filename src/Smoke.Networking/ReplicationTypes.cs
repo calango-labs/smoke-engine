@@ -32,6 +32,9 @@ public readonly record struct NetworkEntityState(
 /// <summary>What a connection hands to replication. The transport knows nothing else about it.</summary>
 internal interface IReplicationSink
 {
+    /// <summary>Identifies settings both sides must share. Never zero.</summary>
+    uint Signature { get; }
+
     /// <summary>False delays the reliable stream until there is room for the events of one message.</summary>
     bool CanAccept { get; }
 

@@ -245,6 +245,8 @@ public sealed class ReplicationServer : IReplicationSink
         }
     }
 
+    uint IReplicationSink.Signature => _options.Signature;
+
     bool IReplicationSink.CanAccept => true;
 
     void IReplicationSink.ReceiveReliable(int connectionId, ReadOnlySpan<byte> message) { }
