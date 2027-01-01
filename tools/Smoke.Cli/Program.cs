@@ -14,7 +14,8 @@ public static class Program
         var root = new RootCommand("Smoke Engine command line. Exits with 0 on success, 1 when the input does not pass, 2 for invalid arguments or input and 3 for operational failures.")
         {
             WorldCommand.Create(),
-            CaptureCommand.Create()
+            CaptureCommand.Create(),
+            ShaderCommand.Create()
         };
 
         try

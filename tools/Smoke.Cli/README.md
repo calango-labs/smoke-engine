@@ -13,5 +13,6 @@ dotnet smoke capture compare work/run --references tests/approved --diff work/di
 | --- | --- |
 | `world` | Inspect, validate, cook, compare, optimize and simulate GLB worlds |
 | `capture` | Check the reports and images written by game tests, and approve new images |
+| `shader` | Plan, compile and verify shader variants. Compiling needs the Vulkan SDK |
 
 Run `dotnet smoke <group> --help` for its commands. Every command exits with 0 on success, 1 when the input does not pass, 2 for invalid arguments or input and 3 for operational failures.

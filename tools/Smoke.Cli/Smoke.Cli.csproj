@@ -20,6 +20,7 @@
     <PackageReference Include="System.CommandLine" />
     <ProjectReference Include="../../src/Smoke.Assets.Authoring/Smoke.Assets.Authoring.csproj" />
     <ProjectReference Include="../Smoke.Inspection/Smoke.Inspection.csproj" />
+    <ProjectReference Include="../Smoke.ShaderVariants/Smoke.ShaderVariants.csproj" />
     <ProjectReference Include="../Smoke.WorldTool/Smoke.WorldTool.csproj" />
   </ItemGroup>
 </Project>
