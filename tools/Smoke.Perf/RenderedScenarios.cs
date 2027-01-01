@@ -1,6 +1,7 @@
 using Smoke;
 using Smoke.Diagnostics;
 using Smoke.Graphics.Abstractions;
+using Smoke.Graphics.Vulkan;
 using Smoke.Hosting;
 using Smoke.Mathematics;
 using Smoke.Platform;
@@ -15,11 +16,13 @@ namespace Smoke.Perf;
 internal static class RenderedScenarios
 {
     public const string RenderShadowsScene = "render-shadows-scene";
+    public const string RenderCharacters = "render-characters";
     public const string RenderCloudsOff = "render-clouds-off";
     public const string RenderCloudsOn = "render-clouds-on";
 
     public static bool IsRenderedScenario(string id) =>
         string.Equals(id, RenderShadowsScene, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(id, RenderCharacters, StringComparison.OrdinalIgnoreCase) ||
         string.Equals(id, RenderCloudsOff, StringComparison.OrdinalIgnoreCase) ||
         string.Equals(id, RenderCloudsOn, StringComparison.OrdinalIgnoreCase);
 
@@ -77,7 +80,7 @@ internal static class RenderedScenarios
             ["graphicsApiVersion"] = apiVersion,
             ["qualityPreset"] = preset.ToString()
         };
-        if (scenarioId == RenderShadowsScene)
+        if (HasCrowd(scenarioId))
             parameters["entities"] = options.Entities.ToString(CultureInfo.InvariantCulture);
         if (scenarioId == RenderCloudsOff)
             parameters["volumetricClouds"] = "false";
@@ -118,6 +121,9 @@ internal static class RenderedScenarios
             Aggregate: aggregate,
             Budgets: budgets);
     }
+
+    /// <summary>Whether the scenario draws --entities objects on a shadowed ground, instead of a single box.</summary>
+    private static bool HasCrowd(string scenarioId) => scenarioId is RenderShadowsScene or RenderCharacters;
 
     private static GraphicsQualityLevel ParseQualityPreset(string preset) =>
         Enum.TryParse<GraphicsQualityLevel>(preset, ignoreCase: true, out var parsed)
@@ -179,9 +185,18 @@ internal static class RenderedScenarios
         private VolumetricCloudNoise? _cloudField;
         private Camera3D _camera;
         private int _objectCount;
+        private CharacterCrowd? _crowd;
 
         public int ObjectCount => _objectCount;
         public double LoadMs { get; private set; }
+        /// <summary>Ticks spent in Update since the value was last taken.</summary>
+        public long TakeUpdateTicks()
+        {
+            var ticks = _updateTicks;
+            _updateTicks = 0;
+            return ticks;
+        }
+        private long _updateTicks;
 
         protected override ValueTask LoadAsync(CancellationToken token)
         {
@@ -203,6 +218,12 @@ internal static class RenderedScenarios
                         0.25f + (float)(rng.NextDouble() * 0.65));
                     Scene.Add(boxMesh, new Vector3(gx, gy, gz), color);
                 }
+                _objectCount = entityCount + 1;
+            }
+            else if (scenarioId == RenderCharacters)
+            {
+                Scene.Add(Primitives.Box(new Vector3(80f, 0.4f, 80f)), new Vector3(0f, -0.2f, 0f), new Vector3(0.08f, 0.10f, 0.14f));
+                _crowd = new CharacterCrowd(Scene, entityCount, seed);
                 _objectCount = entityCount + 1;
             }
             else
@@ -233,7 +254,7 @@ internal static class RenderedScenarios
             renderer.WindStrength = 0f;
             renderer.Light = DirectionalLight.Default;
 
-            if (scenarioId == RenderShadowsScene)
+            if (HasCrowd(scenarioId))
             {
                 renderer.ShadowsEnabled = true;
                 var cam = new Camera3D(
@@ -289,7 +310,7 @@ internal static class RenderedScenarios
                     }
                 }
             }
-            EffectsReady = scenarioId == RenderShadowsScene
+            EffectsReady = HasCrowd(scenarioId)
                 ? renderer.ShadowsEnabled
                 : renderer is IVolumetricCloudRenderer provider &&
                     (provider.VolumetricClouds is not null) == (scenarioId == RenderCloudsOn);
@@ -300,7 +321,15 @@ internal static class RenderedScenarios
         public bool EffectsReady { get; private set; }
 
         public int FixedSteps { get; private set; }
-        protected override void Update(float deltaTime) => FixedSteps++;
+        protected override void Update(float deltaTime)
+        {
+            FixedSteps++;
+            if (_crowd is null)
+                return;
+            var start = Stopwatch.GetTimestamp();
+            _crowd.Update(deltaTime);
+            _updateTicks += Stopwatch.GetTimestamp() - start;
+        }
     }
 
     private sealed class PerfGameWindow : GameWindow
@@ -356,6 +385,7 @@ internal static class RenderedScenarios
             _wallFrameSamples = new double[measureOptions.MeasuredFrames];
             if (measureOptions.EnableRegions)
             {
+                string[] characterRegions = measureOptions.ScenarioId == RenderCharacters ? ["game.animate", "render.skin_pack"] : [];
                 _regionRecorder = new PerformanceRegionRecorder(
                     [
                         "runtime.update",
@@ -366,7 +396,8 @@ internal static class RenderedScenarios
                         "render.queue_submit",
                         "render.fence_wait",
                         "render.image_acquire",
-                        "render.queue_present"
+                        "render.queue_present",
+                        .. characterRegions
                     ],
                     measureOptions.MeasuredFrames,
                     measureThreadAllocations: false);
@@ -411,6 +442,7 @@ internal static class RenderedScenarios
 
             var diag = renderer as IViewportRendererDiagnostics;
             var presented = renderer.PresentedFrameCount;
+            var animateTicks = _game.TakeUpdateTicks();
 
             if (_warmupCount < _options.WarmupFrames)
             {
@@ -465,6 +497,12 @@ internal static class RenderedScenarios
                         _regionRecorder.RecordMilliseconds(6, Stopwatch.GetElapsedTime(0, stats.FenceWaitTicks).TotalMilliseconds);
                         _regionRecorder.RecordMilliseconds(7, Stopwatch.GetElapsedTime(0, stats.ImageAcquireTicks).TotalMilliseconds);
                         _regionRecorder.RecordMilliseconds(8, Stopwatch.GetElapsedTime(0, stats.QueuePresentTicks).TotalMilliseconds);
+                        if (_options.ScenarioId == RenderCharacters)
+                        {
+                            _regionRecorder.RecordMilliseconds(9, Stopwatch.GetElapsedTime(0, animateTicks).TotalMilliseconds);
+                            _regionRecorder.RecordMilliseconds(10, Stopwatch.GetElapsedTime(0,
+                                ((VulkanViewportRenderer)renderer).LastPresentedSkinning.PackTicks).TotalMilliseconds);
+                        }
                     }
 
                     _gpuCorrelator?.RecordMeasuredPresent(presented);
@@ -569,7 +607,7 @@ internal static class RenderedScenarios
                     HeapPeaks: _heapTracker.Supported ? _heapTracker.Peaks.ToArray() : null)
                 : new GpuMemorySummary(null, null, null, null, null, "Renderer did not expose a GPU memory snapshot.");
 
-            var shadows = _options.ScenarioId.Equals(RenderShadowsScene, StringComparison.OrdinalIgnoreCase);
+            var shadows = HasCrowd(_options.ScenarioId);
             if (gpuSummary is not { Accounting.ValidSamples: > 0 })
                 throw new InvalidOperationException("GPU timestamps were required but no measured presents yielded a sample.");
             var verified = _measuredCount == _options.MeasuredFrames && _game.EffectsReady &&
