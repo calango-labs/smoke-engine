@@ -615,10 +615,12 @@ internal sealed unsafe class VulkanComputePostProcess(IVulkanPassHost host, int 
         return taaOut;
     }
 
-    public void DestroyDescriptorPool()
+    public void DestroyDescriptorPool() => DetachDescriptorPool().Dispose();
+
+    /// <summary>Takes the descriptor sets and their motion buffer out of use. Dispose the result once submitted frames have completed.</summary>
+    public IDisposable DetachDescriptorPool()
     {
-        if (_pool.Handle != 0)
-            host.Vk.DestroyDescriptorPool(host.Device, _pool, null);
+        var retired = new RetiredDescriptors(host, _pool, _motionBuffer);
         _pool = default;
         // The sets went with the pool.
         Array.Clear(_taaSets);
@@ -628,9 +630,21 @@ internal sealed unsafe class VulkanComputePostProcess(IVulkanPassHost host, int 
         Array.Clear(_fsrEasuTaaSets);
         _dofHdrSet = default;
         Array.Clear(_dofTaaSets);
-        if (_motionBuffer.Handle.Handle != 0)
-            host.DestroyBuffer(_motionBuffer);
         _motionBuffer = default;
+        return retired;
+    }
+
+    private sealed class RetiredDescriptors(IVulkanPassHost host, DescriptorPool pool, GpuBuffer motionBuffer) : IDisposable
+    {
+        public void Dispose()
+        {
+            if (pool.Handle != 0)
+                host.Vk.DestroyDescriptorPool(host.Device, pool, null);
+            if (motionBuffer.Handle.Handle != 0)
+                host.DestroyBuffer(motionBuffer);
+            pool = default;
+            motionBuffer = default;
+        }
     }
 
     public void DestroyAll()
