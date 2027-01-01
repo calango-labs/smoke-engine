@@ -8,6 +8,8 @@ namespace Smoke.Platform.Sdl;
 public sealed unsafe class SdlGamepad : IGamepadBackend
 {
     private const long ScanIntervalMilliseconds = 500;
+    private const uint RumbleDurationMilliseconds = 60_000u;
+    private const long RumbleRefreshIntervalMilliseconds = 30_000;
     private const int SdlButtonMax = 15;
     private const int SdlAxisLeftX = 0;
     private const int SdlAxisLeftY = 1;
@@ -19,6 +21,9 @@ public sealed unsafe class SdlGamepad : IGamepadBackend
     private readonly bool _subSystemInitialized;
     private nint _gamepad;
     private long _nextScanTimestamp;
+    private ushort _vibrationLow;
+    private ushort _vibrationHigh;
+    private long _nextRumbleRefreshTimestamp;
     private bool _disposed;
 
     public SdlGamepad()
@@ -49,6 +54,13 @@ public sealed unsafe class SdlGamepad : IGamepadBackend
                 CloseCurrentGamepad();
                 _nextScanTimestamp = Stopwatch.GetTimestamp() + MillisecondsToTicks(ScanIntervalMilliseconds);
                 return GamepadRawSnapshot.Disconnected;
+            }
+            if ((_vibrationLow != 0 || _vibrationHigh != 0) &&
+                SdlNative.RumbleGamepad is not null &&
+                Stopwatch.GetTimestamp() >= _nextRumbleRefreshTimestamp)
+            {
+                SdlNative.RumbleGamepad(_gamepad, _vibrationLow, _vibrationHigh, RumbleDurationMilliseconds);
+                _nextRumbleRefreshTimestamp = Stopwatch.GetTimestamp() + MillisecondsToTicks(RumbleRefreshIntervalMilliseconds);
             }
             return ReadCurrentGamepad();
         }
@@ -94,9 +106,15 @@ public sealed unsafe class SdlGamepad : IGamepadBackend
         var right = float.IsFinite(rightMotor) ? Math.Clamp(rightMotor, 0f, 1f) : 0f;
         var low = (ushort)MathF.Round(left * ushort.MaxValue);
         var high = (ushort)MathF.Round(right * ushort.MaxValue);
-        var durationMs = (low == 0 && high == 0) ? 0u : 250u;
+        _vibrationLow = low;
+        _vibrationHigh = high;
+        var durationMs = ComputeRumbleDurationMs(low, high);
+        _nextRumbleRefreshTimestamp = durationMs == 0u ? 0 : Stopwatch.GetTimestamp() + MillisecondsToTicks(RumbleRefreshIntervalMilliseconds);
         SdlNative.RumbleGamepad(_gamepad, low, high, durationMs);
     }
+
+    internal static uint ComputeRumbleDurationMs(ushort low, ushort high) =>
+        (low == 0 && high == 0) ? 0u : RumbleDurationMilliseconds;
 
     public void Dispose()
     {
@@ -187,6 +205,9 @@ public sealed unsafe class SdlGamepad : IGamepadBackend
         if (_gamepad != 0 && SdlNative.CloseGamepad is not null)
             SdlNative.CloseGamepad(_gamepad);
         _gamepad = 0;
+        _vibrationLow = 0;
+        _vibrationHigh = 0;
+        _nextRumbleRefreshTimestamp = 0;
     }
 
     private static float NormalizeSignedShort(short value) =>

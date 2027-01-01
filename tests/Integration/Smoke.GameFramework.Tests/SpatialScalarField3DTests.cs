@@ -4,7 +4,7 @@ using System.Diagnostics;
 using System.Numerics;
 using Xunit;
 
-namespace Smoke.Platform.Tests;
+namespace Smoke.GameFramework.Tests;
 
 public sealed class SpatialScalarField3DTests
 {

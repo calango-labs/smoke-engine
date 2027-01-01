@@ -11,7 +11,7 @@ namespace Smoke.Assets;
 public sealed class PngImageDecoder : IImageDecoder
 {
     public const int MaximumDimension = 4096;
-    private const int MaximumStripLength = 16384;
+    public const int MaximumStripLength = 16384;
     public const int MaximumDecodedBytes = 128 * 1024 * 1024;
     private static ReadOnlySpan<byte> Signature => [137, 80, 78, 71, 13, 10, 26, 10];
 

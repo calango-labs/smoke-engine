@@ -150,4 +150,16 @@ public sealed class ArgumentValidationTests
         Assert.Equal("negativeY", Assert.Throws<ArgumentOutOfRangeException>(() => ArgumentOutOfRangeException.ThrowIfNotFiniteNonNegative(negativeY)).ParamName);
         Assert.Equal("negativeZ", Assert.Throws<ArgumentOutOfRangeException>(() => ArgumentOutOfRangeException.ThrowIfNotFiniteNonNegative(negativeZ)).ParamName);
     }
+
+    [Fact]
+    public void SmoothStepHandlesEqualReversedAndNaNEdges()
+    {
+        Assert.Equal(0f, ScalarMath.SmoothStep(0.5f, 0.5f, 0.2f));
+        Assert.Equal(1f, ScalarMath.SmoothStep(0.5f, 0.5f, 0.5f));
+        Assert.Equal(1f, ScalarMath.SmoothStep(0.5f, 0.5f, 0.9f));
+        Assert.Equal(0.5f, ScalarMath.SmoothStep(0f, 1f, 0.5f), 5);
+        Assert.Equal(0.5f, ScalarMath.SmoothStep(1f, 0f, 0.5f), 5);
+        Assert.True(float.IsNaN(ScalarMath.SmoothStep(0.5f, 0.5f, float.NaN)));
+        Assert.True(float.IsNaN(ScalarMath.SmoothStep(float.NaN, 1f, 0.5f)));
+    }
 }

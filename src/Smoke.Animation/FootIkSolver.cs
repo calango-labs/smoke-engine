@@ -169,5 +169,25 @@ public static class FootIkSolver
             desiredFoot,
             pole,
             Math.Clamp(target.Weight, 0f, 1f));
+
+        if (float.IsFinite(target.GroundNormalModelSpace.X) &&
+            float.IsFinite(target.GroundNormalModelSpace.Y) &&
+            float.IsFinite(target.GroundNormalModelSpace.Z) &&
+            target.GroundNormalModelSpace.LengthSquared() > 1e-6f)
+        {
+            var groundNormal = Vector3.Normalize(target.GroundNormalModelSpace);
+            var dot = Math.Clamp(Vector3.Dot(Vector3.UnitY, groundNormal), -1f, 1f);
+            if (dot < 0.999999f)
+            {
+                var axis = Vector3.Cross(Vector3.UnitY, groundNormal);
+                if (axis.LengthSquared() > 1e-8f)
+                {
+                    var angle = MathF.Min(MathF.Acos(dot), MathF.PI * 0.25f) * Math.Clamp(target.Weight, 0f, 1f);
+                    var tilt = Quaternion.CreateFromAxisAngle(Vector3.Normalize(axis), angle);
+                    PoseEdit.RotateInModelSpace(skeleton, localPose, modelTransforms, leg.FootJoint, tilt);
+                    SkeletonPose.ComputeModelTransforms(skeleton, localPose, modelTransforms);
+                }
+            }
+        }
     }
 }

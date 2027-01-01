@@ -191,4 +191,37 @@ public sealed class NavMeshStreamingTests
         world.RemoveObstacle(obstacleId);
         Assert.True(world.UpdateDynamicObstacles(maxUpdates: 32));
     }
+
+    [Fact]
+    public void ReplacingChunkWithEqualOffMeshLinkCountRefreshesLinkCache()
+    {
+        var chunkA = BakeChunk(0, 0, (geometry, min) =>
+        {
+            geometry.AddBox(new Vector3(min.X + 12.5f, 1.4f, min.Y + 12.5f), new Vector3(30f, 2.8f, 0.6f), Quaternion.Identity);
+            geometry.AddOffMeshLink(new Vector3(min.X + 8f, 0f, min.Y + 11.6f), new Vector3(min.X + 8f, 0f, min.Y + 13.4f), 0.5f);
+        });
+        var chunkB = BakeChunk(0, 0, (geometry, min) =>
+        {
+            geometry.AddBox(new Vector3(min.X + 12.5f, 1.4f, min.Y + 12.5f), new Vector3(30f, 2.8f, 0.6f), Quaternion.Identity);
+            geometry.AddOffMeshLink(new Vector3(min.X + 18f, 0f, min.Y + 11.6f), new Vector3(min.X + 18f, 0f, min.Y + 13.4f), 0.5f);
+        });
+        Assert.Equal(1, chunkA.LinkCount);
+        Assert.Equal(1, chunkB.LinkCount);
+
+        var world = CreateWorld();
+        var handleA = world.AddTiles(chunkA);
+        while (world.PumpTileBuilds(8) > 0) { }
+        world.RemoveTiles(handleA);
+
+        _ = world.AddTiles(chunkB);
+        while (world.PumpTileBuilds(8) > 0) { }
+
+        var query = world.CreateQuery();
+        Span<Vector3> path = stackalloc Vector3[16];
+        var start = new Vector3(Origin.X + 18f, 0f, Origin.Y + 6f);
+        var goal = new Vector3(Origin.X + 18f, 0f, Origin.Y + 19f);
+        var count = query.FindPath(start, goal, path, HalfExtents, out var partial);
+        Assert.True(count >= 2 && !partial, "Chunk B's off-mesh link must be used instead of Chunk A's stale cached link.");
+        Assert.Contains(path[..count].ToArray(), wp => wp.X > Origin.X + 15f && MathF.Abs(wp.Z - (Origin.Y + 12.5f)) < 2f);
+    }
 }

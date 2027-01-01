@@ -397,7 +397,8 @@ public sealed unsafe partial class VulkanViewportRenderer
         out float nearestDistanceSquared,
         out bool hasPartialOpacity,
         MeshDistanceRange? grassCardCullRange = null,
-        in InstanceOpacityContext opacityContext = default)
+        in InstanceOpacityContext opacityContext = default,
+        bool sortDescending = false)
     {
         hasPartialOpacity = false;
         if (selection.IsEmpty)
@@ -445,7 +446,12 @@ public sealed unsafe partial class VulkanViewportRenderer
         }
 
         if (sortFrontToBack && selection.Length > 1)
-            DepthSort.SortAscending(distances.Slice(0, selection.Length), selection);
+        {
+            if (sortDescending)
+                DepthSort.SortDescending(distances.Slice(0, selection.Length), selection);
+            else
+                DepthSort.SortAscending(distances.Slice(0, selection.Length), selection);
+        }
 
         nearestDistanceSquared = minDistSq;
     }

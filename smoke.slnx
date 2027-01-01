@@ -22,6 +22,7 @@
   </Folder>
   <Folder Name="/Tests/">
     <Project Path="tests/Integration/Smoke.Audio.Tests/Smoke.Audio.Tests.csproj" />
+    <Project Path="tests/Integration/Smoke.GameFramework.Tests/Smoke.GameFramework.Tests.csproj" />
     <Project Path="tests/Integration/Smoke.Mathematics.Tests/Smoke.Mathematics.Tests.csproj" />
     <Project Path="tests/Integration/Smoke.Navigation.Tests/Smoke.Navigation.Tests.csproj" />
     <Project Path="tests/Integration/Smoke.Physics.Tests/Smoke.Physics.Tests.csproj" />

@@ -1,7 +1,7 @@
 using Smoke.Extensions;
 using System.Numerics;
 
-namespace Smoke;
+namespace Smoke.Perception;
 
 /// <summary>Omnidirectional hearing range for a planar or spatial simulation. The caller handles sound occlusion.</summary>
 public readonly struct HearingRange

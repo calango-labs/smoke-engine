@@ -303,6 +303,19 @@ public sealed unsafe partial class VulkanViewportRenderer
         BindSceneDescriptors();
         var unused = false;
         var visibleCount = selection.VisibleCount;
+        // Draw batches back-to-front so overlapping translucent geometry blends in the correct order.
+        for (var i = _orderedBatchCount - 1; i >= 0; i--)
+        {
+            var batch = _orderedBatches[i];
+            if (batch.HasBlendMaterial)
+            {
+                statistics.Draws += RecordMeshCommands(batch.Geometry!, batch.Primitives.Span, batch.Materials.Span,
+                    batch.Instances, batch.Selection.AsSpan(0, batch.VisibleCount), batchConstants, passes.InstancingEnabled,
+                    batch.PackedFirstInstance, translucentPass: true, useDepthEqual: false, ref unused, ref statistics.Triangles,
+                    in batch.Bounds, batch.TransformedBounds, CullUnexpandedGrassCards ? batch.GrassCardCullRange : null,
+                    in selection.OpacityContext, reverseInstances: !batch.IsPureTranslucent);
+            }
+        }
         if (visibleCount != 0)
         {
             var primaryOpacityContext = _meshInstances is null ? default : selection.OpacityContext;
@@ -310,20 +323,7 @@ public sealed unsafe partial class VulkanViewportRenderer
                 instances, _visibleInstances.AsSpan(0, visibleCount), view.Scene, passes.Instanced, 0,
                 translucentPass: true, useDepthEqual: false, ref unused, ref statistics.Triangles,
                 in _meshBounds, _meshInstances is null ? default : _primaryInstanceBounds, grassCardCullRange: null,
-                in primaryOpacityContext);
-        }
-        var firstInstance = passes.Instanced ? visibleCount : 0;
-        foreach (var batch in _orderedBatches.AsSpan(0, _orderedBatchCount))
-        {
-            if (batch.HasBlendMaterial)
-            {
-                statistics.Draws += RecordMeshCommands(batch.Geometry!, batch.Primitives.Span, batch.Materials.Span,
-                    batch.Instances, batch.Selection.AsSpan(0, batch.VisibleCount), batchConstants, passes.InstancingEnabled,
-                    firstInstance, translucentPass: true, useDepthEqual: false, ref unused, ref statistics.Triangles,
-                    in batch.Bounds, batch.TransformedBounds, CullUnexpandedGrassCards ? batch.GrassCardCullRange : null,
-                    in selection.OpacityContext);
-            }
-            firstInstance += batch.VisibleCount;
+                in primaryOpacityContext, reverseInstances: !_primaryIsPureTranslucent);
         }
     }
 

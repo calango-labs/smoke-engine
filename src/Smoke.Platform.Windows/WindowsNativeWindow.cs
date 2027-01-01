@@ -169,12 +169,12 @@ public static unsafe partial class WindowsNativeWindow
                 break;
             case KeyDown:
             case SystemKeyDown:
-                handler(CreateInput(InputEventKind.Key, code: NormalizeVirtualKey(unchecked((int)(uint)wParam), lParam),
+                handler(CreateInput(InputEventKind.Key, code: MapKeyEvent(unchecked((int)(uint)wParam), lParam),
                     isDown: true, isRepeat: (unchecked((long)lParam) & (1L << 30)) != 0));
                 break;
             case KeyUp:
             case SystemKeyUp:
-                handler(CreateInput(InputEventKind.Key, code: NormalizeVirtualKey(unchecked((int)(uint)wParam), lParam), isDown: false));
+                handler(CreateInput(InputEventKind.Key, code: MapKeyEvent(unchecked((int)(uint)wParam), lParam), isDown: false));
                 break;
             case Character:
             case SystemCharacter:
@@ -224,6 +224,113 @@ public static unsafe partial class WindowsNativeWindow
         if ((GetKeyState(0x12) & 0x8000) != 0) modifiers |= ModifierKeys.Alt;
         if ((GetKeyState(0x5B) & 0x8000) != 0 || (GetKeyState(0x5C) & 0x8000) != 0) modifiers |= ModifierKeys.Super;
         return new InputEvent(kind, code, x, y, isDown, modifiers, isRepeat);
+    }
+
+    /// <summary>
+    /// Maps Win32 Set-1 physical scan codes to portable US-QWERTY virtual-key codes so movement bindings
+    /// follow key position across keyboard layouts, matching <c>SdlKeys</c>. Falls back to <paramref name="virtualKey"/>
+    /// for synthetic messages without a scan code or unmapped keys.
+    /// </summary>
+    internal static int MapKeyEvent(int virtualKey, nint lParam)
+    {
+        var packed = unchecked((long)lParam);
+        var scanCode = (int)((packed >> 16) & 0xFF);
+        if (scanCode == 0)
+            return NormalizeVirtualKey(virtualKey, lParam);
+
+        var extended = (packed & (1L << 24)) != 0;
+        var mapped = extended
+            ? scanCode switch
+            {
+                0x1C => 0x0D, // NumPad Enter
+                0x1D => 0xA3, // RightControl
+                0x35 => 0x6F, // NumPadDivide
+                0x38 => 0xA5, // RightAlt
+                0x47 => 0x24, // Home
+                0x48 => 0x26, // Up
+                0x49 => 0x21, // PageUp
+                0x4B => 0x25, // Left
+                0x4D => 0x27, // Right
+                0x4F => 0x23, // End
+                0x50 => 0x28, // Down
+                0x51 => 0x22, // PageDown
+                0x52 => 0x2D, // Insert
+                0x53 => 0x2E, // Delete
+                0x5B => 0x5B, // LeftSuper
+                0x5C => 0x5C, // RightSuper
+                _ => 0
+            }
+            : scanCode switch
+            {
+                0x01 => 0x1B, // Escape
+                >= 0x02 and <= 0x0A => '1' + scanCode - 0x02,
+                0x0B => '0',
+                0x0C => 0xBD, // Minus
+                0x0D => 0xBB, // Equal
+                0x0E => 0x08, // Backspace
+                0x0F => 0x09, // Tab
+                0x10 => 'Q',
+                0x11 => 'W',
+                0x12 => 'E',
+                0x13 => 'R',
+                0x14 => 'T',
+                0x15 => 'Y',
+                0x16 => 'U',
+                0x17 => 'I',
+                0x18 => 'O',
+                0x19 => 'P',
+                0x1A => 0xDB, // LeftBracket
+                0x1B => 0xDD, // RightBracket
+                0x1C => 0x0D, // Enter
+                0x1D => 0xA2, // LeftControl
+                0x1E => 'A',
+                0x1F => 'S',
+                0x20 => 'D',
+                0x21 => 'F',
+                0x22 => 'G',
+                0x23 => 'H',
+                0x24 => 'J',
+                0x25 => 'K',
+                0x26 => 'L',
+                0x27 => 0xBA, // Semicolon
+                0x28 => 0xDE, // Apostrophe
+                0x29 => 0xC0, // GraveAccent
+                0x2A => 0xA0, // LeftShift
+                0x2B => 0xDC, // Backslash
+                0x2C => 'Z',
+                0x2D => 'X',
+                0x2E => 'C',
+                0x2F => 'V',
+                0x30 => 'B',
+                0x31 => 'N',
+                0x32 => 'M',
+                0x33 => 0xBC, // Comma
+                0x34 => 0xBE, // Period
+                0x35 => 0xBF, // Slash
+                0x36 => 0xA1, // RightShift
+                0x37 => 0x6A, // NumPadMultiply
+                0x38 => 0xA4, // LeftAlt
+                0x39 => 0x20, // Space
+                >= 0x3B and <= 0x44 => 0x70 + scanCode - 0x3B, // F1..F10
+                0x47 => 0x67, // NumPad7
+                0x48 => 0x68, // NumPad8
+                0x49 => 0x69, // NumPad9
+                0x4A => 0x6D, // NumPadSubtract
+                0x4B => 0x64, // NumPad4
+                0x4C => 0x65, // NumPad5
+                0x4D => 0x66, // NumPad6
+                0x4E => 0x6B, // NumPadAdd
+                0x4F => 0x61, // NumPad1
+                0x50 => 0x62, // NumPad2
+                0x51 => 0x63, // NumPad3
+                0x52 => 0x60, // NumPad0
+                0x53 => 0x6E, // NumPadDecimal
+                0x57 => 0x7A, // F11
+                0x58 => 0x7B, // F12
+                _ => 0
+            };
+
+        return mapped != 0 ? mapped : NormalizeVirtualKey(virtualKey, lParam);
     }
 
     private static int NormalizeVirtualKey(int key, nint lParam)

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 
 namespace Smoke.Core;
 
@@ -33,6 +34,7 @@ public sealed class JobCoordinator : IDisposable
     private int _remainingWorkers;
     private int _dispatchBusy;
     private int _disposed;
+    private ExceptionDispatchInfo? _workerException;
 
     public static int RecommendedWorkerCount => Math.Max(1, Environment.ProcessorCount - 2);
 
@@ -101,6 +103,7 @@ public sealed class JobCoordinator : IDisposable
     // The caller owns the dispatch slot until all worker callbacks and shared job data are retired.
     private void DispatchClaimed(int count, Action<int> workerBody)
     {
+        _workerException = null;
         _activeWorkerBody = workerBody;
         Volatile.Write(ref _remainingWorkers, count - 1);
         for (var w = 1; w < count; w++)
@@ -110,6 +113,10 @@ public sealed class JobCoordinator : IDisposable
         {
             workerBody(0);
         }
+        catch (Exception ex)
+        {
+            Interlocked.CompareExchange(ref _workerException, ExceptionDispatchInfo.Capture(ex), null);
+        }
         finally
         {
             // Consume exactly one signal per dispatch. The last worker may still be between
@@ -117,6 +124,10 @@ public sealed class JobCoordinator : IDisposable
             _allDone.Wait();
             _activeWorkerBody = null;
         }
+
+        var exception = _workerException;
+        _workerException = null;
+        exception?.Throw();
     }
 
     /// <summary>
@@ -241,6 +252,10 @@ public sealed class JobCoordinator : IDisposable
             try
             {
                 Volatile.Read(ref _activeWorkerBody)?.Invoke(workerIndex);
+            }
+            catch (Exception ex)
+            {
+                Interlocked.CompareExchange(ref _workerException, ExceptionDispatchInfo.Capture(ex), null);
             }
             finally
             {

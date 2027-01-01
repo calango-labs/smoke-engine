@@ -380,7 +380,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             {
                 for (DirectoryInfo? dir = new(start); dir is not null; dir = dir.Parent)
                 {
-                    var candidate = Path.Combine(dir.FullName, "src", "Graphics", "Smoke.Graphics.Vulkan", "Shaders");
+                    var candidate = Path.Combine(dir.FullName, "src", "Smoke.Graphics.Vulkan", "Shaders");
                     if (Directory.Exists(candidate))
                         return candidate;
                 }

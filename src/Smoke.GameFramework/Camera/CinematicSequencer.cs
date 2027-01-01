@@ -219,9 +219,44 @@ public sealed class CinematicSequencer : ISaveParticipant
         }
         else
         {
+            foreach (int audioId in _activeAudioIds)
+                sinks.StopCinematicAudio?.Invoke(audioId);
+            _activeAudioIds.Clear();
+
+            foreach (int subId in _activeSubtitleIds)
+                sinks.ClearSubtitle?.Invoke(subId);
+            _activeSubtitleIds.Clear();
+
+            _nextClipIndex = FindFirstIndexAtOrAfter(_sequence.ClipCues, clamped, static c => c.TimeMicroseconds);
+            _nextAudioIndex = FindFirstIndexAtOrAfter(_sequence.AudioCues, clamped, static c => c.TimeMicroseconds);
+            _nextSubtitleIndex = FindFirstIndexAtOrAfter(_sequence.SubtitleCues, clamped, static c => c.TimeMicroseconds);
+            _nextEventIndex = FindFirstIndexAtOrAfter(_sequence.EventCues, clamped, static c => c.TimeMicroseconds);
+
             _currentTimeUs = clamped;
+            for (var i = 0; i < _nextSubtitleIndex; i++)
+            {
+                var cue = _sequence.SubtitleCues[i];
+                if (cue.TimeMicroseconds < clamped && clamped < cue.TimeMicroseconds + cue.DurationMicroseconds)
+                {
+                    _activeSubtitleIds.Add(cue.SubtitleId);
+                    sinks.ShowSubtitle?.Invoke(cue.SubtitleId);
+                }
+            }
+
+            DispatchCuesUpTo(clamped, in sinks);
+            ExpireSubtitles(clamped, in sinks);
             EvaluateCamera(clamped, in sinks);
         }
+    }
+
+    private static int FindFirstIndexAtOrAfter<T>(T[] cues, long timeUs, Func<T, long> getTime)
+    {
+        for (var i = 0; i < cues.Length; i++)
+        {
+            if (getTime(cues[i]) >= timeUs)
+                return i;
+        }
+        return cues.Length;
     }
 
     /// <summary>

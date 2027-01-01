@@ -467,4 +467,15 @@ public sealed class NavMeshWorldTests
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         Assert.True(allocated == 0, $"Expected 0 allocated bytes across bounded/exhausted searches, measured {allocated}.");
     }
+
+    [Fact]
+    public void CreateQueryAppliesRequestedMaxNodesBudget()
+    {
+        var geometry = new NavMeshGeometryBuilder();
+        geometry.AddBox(new Vector3(0f, -0.5f, 0f), new Vector3(16f, 1f, 16f), Quaternion.Identity);
+        var world = NavMeshWorld.BuildSolo(geometry, NavMeshBuildSettings.HumanoidDefault);
+
+        var query = world.CreateQuery(512);
+        Assert.Equal(512, query.MaxSearchNodes);
+    }
 }

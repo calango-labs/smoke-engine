@@ -1,7 +1,7 @@
 using Smoke.Extensions;
 using System.Numerics;
 
-namespace Smoke;
+namespace Smoke.Combat;
 
 /// <summary>
 /// A frontal melee reach: a horizontal radius, an arc around the attack direction in XZ and a vertical tolerance,

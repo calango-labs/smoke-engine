@@ -141,7 +141,8 @@ public sealed unsafe partial class VulkanViewportRenderer
                 sortFrontToBack,
                 out _,
                 out _primaryHasPartialOpacity,
-                opacityContext: _meshInstances is null ? default : opacityContext);
+                opacityContext: _meshInstances is null ? default : opacityContext,
+                sortDescending: _primaryIsPureTranslucent);
         }
         else
         {
@@ -191,7 +192,8 @@ public sealed unsafe partial class VulkanViewportRenderer
                     out reuse.NearestDistanceSquared,
                     out batch.HasPartialOpacity,
                     batchCullRange,
-                    opacityContext);
+                    opacityContext,
+                    sortDescending: batch.IsPureTranslucent);
             }
             candidates += reuse.Candidates;
             totalVisible += batch.VisibleCount;
@@ -208,6 +210,12 @@ public sealed unsafe partial class VulkanViewportRenderer
         }
         if (sortFrontToBack && _orderedBatchCount > 1)
             DepthSort.SortAscending(_orderedBatchDistances.AsSpan(0, _orderedBatchCount), _orderedBatches.AsSpan(0, _orderedBatchCount));
+        var packedFirst = instanced ? visibleCount : 0;
+        for (var i = 0; i < _orderedBatchCount; i++)
+        {
+            _orderedBatches[i].PackedFirstInstance = packedFirst;
+            packedFirst += _orderedBatches[i].VisibleCount;
+        }
         var skinnedVisible = SelectSkinnedInstances(frustum, view.WorldEye, collectShadowCandidates, ref candidates, ref visibleTransmission, occlusionBuffer, in view.WorldToClip, in opacityContext);
         totalVisible += skinnedVisible;
         return new FrameSelection

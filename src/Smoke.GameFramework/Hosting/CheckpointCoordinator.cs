@@ -1,7 +1,7 @@
-using Smoke.Hosting;
+using Smoke.Persistence;
 using System.Text;
 
-namespace Smoke.Persistence;
+namespace Smoke.Hosting;
 
 /// <summary>Policy when a checkpoint capture is requested while a stage transition is in progress.</summary>
 public enum CheckpointTransitionPolicy : byte

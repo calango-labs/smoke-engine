@@ -3,7 +3,7 @@ using Smoke.UI;
 using System.Numerics;
 using Xunit;
 
-namespace Smoke.Platform.Tests;
+namespace Smoke.GameFramework.Tests;
 
 public sealed class UIStrokeTests
 {

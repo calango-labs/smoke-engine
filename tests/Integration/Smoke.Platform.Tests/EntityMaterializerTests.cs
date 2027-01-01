@@ -1,3 +1,4 @@
+using Smoke.Core;
 using Smoke.Physics;
 using Smoke.World;
 using System.Numerics;

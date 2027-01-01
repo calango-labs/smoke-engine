@@ -7,4 +7,7 @@
     <ProjectReference Include="../Smoke.Core/Smoke.Core.csproj" />
     <ProjectReference Include="../Smoke.Mathematics/Smoke.Mathematics.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Smoke.Audio.Tests" />
+  </ItemGroup>
 </Project>

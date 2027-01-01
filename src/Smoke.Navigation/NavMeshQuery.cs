@@ -28,10 +28,11 @@ public sealed class NavMeshQuery
     private float _detourMarginMeters = DefaultDetourMarginMeters;
     private int _maxSearchNodes = DefaultMaxSearchNodes;
 
-    internal NavMeshQuery(NavMeshWorld world)
+    internal NavMeshQuery(NavMeshWorld world, int maxSearchNodes = DefaultMaxSearchNodes)
     {
         _world = world;
         _query = new PrewarmableNavMeshQuery(world.RawNavMesh);
+        _maxSearchNodes = maxSearchNodes;
     }
 
     /// <summary>

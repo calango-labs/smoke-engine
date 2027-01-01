@@ -79,4 +79,29 @@ public sealed class LocalAvoidanceSolverTests
 
         Assert.Equal(0L, allocated);
     }
+
+    [Fact]
+    public void VerticalSeparationIgnoresAgentsOnOtherFloorsAndValidatesThreshold()
+    {
+        var lower = new AvoidanceAgent(new Vector3(-2f, 0f, 0f), new Vector3(2f, 0f, 0f), Radius: 0.5f, MaxSpeed: 2.5f);
+        var upperFar = new AvoidanceAgent(new Vector3(2f, 3.5f, 0f), new Vector3(-2f, 0f, 0f), Radius: 0.5f, MaxSpeed: 2.5f);
+        var upperNear = new AvoidanceAgent(new Vector3(2f, 0.5f, 0f), new Vector3(-2f, 0f, 0f), Radius: 0.5f, MaxSpeed: 2.5f);
+        var preferred = new Vector3(2.5f, 0f, 0f);
+        var defaultSettings = AvoidanceSettings.Default;
+
+        var velFar = LocalAvoidanceSolver.ComputeVelocity(in lower, preferred, [lower, upperFar], in defaultSettings, selfIndex: 0);
+        Assert.Equal(preferred, velFar);
+
+        var velNear = LocalAvoidanceSolver.ComputeVelocity(in lower, preferred, [lower, upperNear], in defaultSettings, selfIndex: 0);
+        Assert.True(MathF.Abs(velNear.Z) > 0.25f, $"Expected avoidance for agent within vertical threshold, got {velNear}.");
+
+        var wideVertical = defaultSettings with { VerticalSeparation = 5f };
+        var velWide = LocalAvoidanceSolver.ComputeVelocity(in lower, preferred, [lower, upperFar], in wideVertical, selfIndex: 0);
+        Assert.True(MathF.Abs(velWide.Z) > 0.25f, $"Expected avoidance with expanded vertical separation, got {velWide}.");
+
+        var negative = defaultSettings with { VerticalSeparation = -0.1f };
+        Assert.Throws<ArgumentOutOfRangeException>(() => LocalAvoidanceSolver.ComputeVelocity(in lower, preferred, [lower], in negative, selfIndex: 0));
+        var nan = defaultSettings with { VerticalSeparation = float.NaN };
+        Assert.Throws<ArgumentOutOfRangeException>(() => LocalAvoidanceSolver.ComputeVelocity(in lower, preferred, [lower], in nan, selfIndex: 0));
+    }
 }

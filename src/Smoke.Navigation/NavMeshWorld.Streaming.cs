@@ -283,9 +283,10 @@ public sealed partial class NavMeshWorld
 
         var links = new List<NavMeshGeometryBuilder.OffMeshLink>();
         var storageParams = new DtTileCacheStorageParams(RcByteOrder.LITTLE_ENDIAN, true);
+        var meshProcess = new SmokeTileCacheMeshProcess(links);
         var tileCache = new DtTileCache(in tcParams, storageParams, navMesh, DtTileCacheFastLzCompressor.Shared,
-            new SmokeTileCacheMeshProcess(links));
-        var world = new NavMeshWorld(navMesh, tileCache, isEmpty: false, settings.VertsPerPoly, links);
+            meshProcess);
+        var world = new NavMeshWorld(navMesh, tileCache, isEmpty: false, settings.VertsPerPoly, links, meshProcess);
         return world;
     }
 
@@ -361,6 +362,8 @@ public sealed partial class NavMeshWorld
         ArgumentNullException.ThrowIfNull(tiles);
         var cache = RequireTileCache();
         _streamingLinks.AddRange(tiles.Links);
+        if (tiles.Links.Length > 0)
+            _meshProcess?.Invalidate();
 
         var refs = new List<long>(tiles.TileCount);
         foreach (var data in tiles.Tiles)
@@ -428,6 +431,8 @@ public sealed partial class NavMeshWorld
 
         foreach (var link in handle.Links)
             _streamingLinks.Remove(link);
+        if (handle.Links.Length > 0)
+            _meshProcess?.Invalidate();
 
         _builtTileCount -= builtInHandle;
         StructureVersion++;

@@ -1,3 +1,4 @@
+using Smoke.Core;
 using Smoke.Graphics.Abstractions;
 using Smoke.Hosting;
 using Smoke.World;

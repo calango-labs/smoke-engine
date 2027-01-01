@@ -2,7 +2,7 @@ using Smoke.Core;
 using Smoke.Input;
 using Xunit;
 
-namespace Smoke.Platform.Tests;
+namespace Smoke.GameFramework.Tests;
 
 public sealed class BufferedPressTests
 {

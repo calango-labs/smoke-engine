@@ -17,9 +17,14 @@ internal sealed unsafe partial class WasapiAudioOutput : IAudioOutput
     private const uint AudclntStreamFlagsSrcDefaultQuality = 0x08000000;
     private const int AudclntEUnsupportedFormat = unchecked((int)0x88890008);
     private const int AudclntEDeviceInvalidated = unchecked((int)0x88890004);
+    private const int AudclntEEndpointCreateFailed = unchecked((int)0x8889000F);
+    private const int AudclntEServiceNotRunning = unchecked((int)0x88890010);
     private const uint WaitObject0 = 0;
     private const uint WaitTimeout = 0x00000102;
     private const uint InfiniteWaitTimeoutMs = 100;
+
+    internal static bool IsRecoverableDeviceError(int hr) =>
+        hr is AudclntEDeviceInvalidated or AudclntEServiceNotRunning or AudclntEEndpointCreateFailed;
 
     private static readonly Guid ClsidMMDeviceEnumerator = new(0xBCDE0395, 0xE52F, 0x467C, 0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E);
     private static readonly Guid IidIMMDeviceEnumerator = new(0xA95664D2, 0x9614, 0x4F35, 0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6);
@@ -109,13 +114,11 @@ internal sealed unsafe partial class WasapiAudioOutput : IAudioOutput
     private void RunLoop()
     {
         nint enumerator = 0;
-        nint device = 0;
-        nint audioClient = 0;
-        nint renderClient = 0;
         nint audioEvent = 0;
         nint stopEvent = 0;
         var comInitialized = false;
-        var started = false;
+        var hasStartedOnce = false;
+        uint retryDelayMs = 100;
 
         try
         {
@@ -132,113 +135,168 @@ internal sealed unsafe partial class WasapiAudioOutput : IAudioOutput
             if (hr < 0 || enumerator == 0)
                 throw Fail("CoCreateInstance(MMDeviceEnumerator)", hr);
 
-            hr = GetDefaultAudioEndpoint(enumerator, ERender, EConsole, out device);
-            if (hr < 0 || device == 0)
-                throw Fail("IMMDeviceEnumerator.GetDefaultAudioEndpoint", hr);
-
-            var iidClient = IidIAudioClient;
-            hr = Activate(device, ref iidClient, ClsctxAll, 0, out audioClient);
-            if (hr < 0 || audioClient == 0)
-                throw Fail("IMMDevice.Activate(IAudioClient)", hr);
-
-            var streamFlags = AudclntStreamFlagsEventCallback | AudclntStreamFlagsAutoconvertPcm | AudclntStreamFlagsSrcDefaultQuality;
-            const long bufferDuration100Ns = 300_000; // 30 ms
-
-            var extensible = CreateWaveFormatExtensible(_mixer.SampleRate);
-            hr = InitializeAudioClient(audioClient, AudclntSharemodeShared, streamFlags, bufferDuration100Ns, 0, &extensible, 0);
-            if (hr == AudclntEUnsupportedFormat)
-            {
-                var waveEx = CreateWaveFormatEx(_mixer.SampleRate);
-                hr = InitializeAudioClient(audioClient, AudclntSharemodeShared, streamFlags, bufferDuration100Ns, 0, &waveEx, 0);
-            }
-            if (hr < 0)
-                throw Fail("IAudioClient.Initialize", hr);
-
-            uint bufferFrames = 0;
-            hr = GetBufferSize(audioClient, &bufferFrames);
-            if (hr < 0 || bufferFrames == 0)
-                throw Fail("IAudioClient.GetBufferSize", hr);
-
             audioEvent = CreateEvent(0, manualReset: 0, initialState: 0, 0);
             stopEvent = CreateEvent(0, manualReset: 1, initialState: 0, 0);
             if (audioEvent == 0 || stopEvent == 0)
                 throw new InvalidOperationException($"CreateEventW failed with error {Marshal.GetLastPInvokeError()}.");
             Volatile.Write(ref _stopEvent, stopEvent);
 
-            hr = SetEventHandle(audioClient, audioEvent);
-            if (hr < 0)
-                throw Fail("IAudioClient.SetEventHandle", hr);
-
-            var iidRender = IidIAudioRenderClient;
-            hr = GetService(audioClient, ref iidRender, out renderClient);
-            if (hr < 0 || renderClient == 0)
-                throw Fail("IAudioClient.GetService(IAudioRenderClient)", hr);
-
-            // Pre-fill the buffer before starting playback so the first event cycle has valid samples.
-            byte* data = null;
-            hr = GetRenderBuffer(renderClient, bufferFrames, &data);
-            if (hr < 0)
-                throw Fail("IAudioRenderClient.GetBuffer(prefill)", hr);
-            _mixer.Render(new Span<float>(data, checked((int)(bufferFrames * 2))));
-            hr = ReleaseRenderBuffer(renderClient, bufferFrames, 0);
-            if (hr < 0)
-                throw Fail("IAudioRenderClient.ReleaseBuffer(prefill)", hr);
-
-            hr = StartAudioClient(audioClient);
-            if (hr < 0)
-                throw Fail("IAudioClient.Start", hr);
-            started = true;
-            _active = true;
-            _startupReady.Set();
-
             nint* handles = stackalloc nint[2];
             handles[0] = stopEvent;
             handles[1] = audioEvent;
 
-            while (_active && !_disposed)
+            while (!_disposed)
             {
-                var waitResult = WaitForMultipleObjects(2, handles, waitAll: 0, InfiniteWaitTimeoutMs);
-                if (waitResult == WaitObject0)
-                    break;
-                if (waitResult == WaitTimeout)
-                    continue;
-                if (waitResult != WaitObject0 + 1)
-                    break;
+                nint device = 0;
+                nint audioClient = 0;
+                nint renderClient = 0;
+                var started = false;
+                var needsReopen = false;
 
-                uint padding = 0;
-                hr = GetCurrentPadding(audioClient, &padding);
-                if (hr == AudclntEDeviceInvalidated)
+                try
                 {
-                    _diagnosticHandler?.Invoke("WASAPI audio device was invalidated; stopping hardware output.");
-                    break;
+                    hr = GetDefaultAudioEndpoint(enumerator, ERender, EConsole, out device);
+                    if (hr < 0 || device == 0)
+                        throw Fail("IMMDeviceEnumerator.GetDefaultAudioEndpoint", hr);
+
+                    var iidClient = IidIAudioClient;
+                    hr = Activate(device, ref iidClient, ClsctxAll, 0, out audioClient);
+                    if (hr < 0 || audioClient == 0)
+                        throw Fail("IMMDevice.Activate(IAudioClient)", hr);
+
+                    var streamFlags = AudclntStreamFlagsEventCallback | AudclntStreamFlagsAutoconvertPcm | AudclntStreamFlagsSrcDefaultQuality;
+                    const long bufferDuration100Ns = 300_000; // 30 ms
+
+                    var extensible = CreateWaveFormatExtensible(_mixer.SampleRate);
+                    hr = InitializeAudioClient(audioClient, AudclntSharemodeShared, streamFlags, bufferDuration100Ns, 0, &extensible, 0);
+                    if (hr == AudclntEUnsupportedFormat)
+                    {
+                        var waveEx = CreateWaveFormatEx(_mixer.SampleRate);
+                        hr = InitializeAudioClient(audioClient, AudclntSharemodeShared, streamFlags, bufferDuration100Ns, 0, &waveEx, 0);
+                    }
+                    if (hr < 0)
+                        throw Fail("IAudioClient.Initialize", hr);
+
+                    uint bufferFrames = 0;
+                    hr = GetBufferSize(audioClient, &bufferFrames);
+                    if (hr < 0 || bufferFrames == 0)
+                        throw Fail("IAudioClient.GetBufferSize", hr);
+
+                    hr = SetEventHandle(audioClient, audioEvent);
+                    if (hr < 0)
+                        throw Fail("IAudioClient.SetEventHandle", hr);
+
+                    var iidRender = IidIAudioRenderClient;
+                    hr = GetService(audioClient, ref iidRender, out renderClient);
+                    if (hr < 0 || renderClient == 0)
+                        throw Fail("IAudioClient.GetService(IAudioRenderClient)", hr);
+
+                    // Pre-fill the buffer before starting playback so the first event cycle has valid samples.
+                    byte* data = null;
+                    hr = GetRenderBuffer(renderClient, bufferFrames, &data);
+                    if (hr < 0)
+                        throw Fail("IAudioRenderClient.GetBuffer(prefill)", hr);
+                    _mixer.Render(new Span<float>(data, checked((int)(bufferFrames * 2))));
+                    hr = ReleaseRenderBuffer(renderClient, bufferFrames, 0);
+                    if (hr < 0)
+                        throw Fail("IAudioRenderClient.ReleaseBuffer(prefill)", hr);
+
+                    hr = StartAudioClient(audioClient);
+                    if (hr < 0)
+                        throw Fail("IAudioClient.Start", hr);
+                    started = true;
+                    _active = true;
+                    retryDelayMs = 100;
+                    if (!hasStartedOnce)
+                    {
+                        hasStartedOnce = true;
+                        _startupReady.Set();
+                    }
+                    else
+                    {
+                        _diagnosticHandler?.Invoke("WASAPI audio output recovered on default device.");
+                    }
+
+                    while (_active && !_disposed)
+                    {
+                        var waitResult = WaitForMultipleObjects(2, handles, waitAll: 0, InfiniteWaitTimeoutMs);
+                        if (waitResult == WaitObject0)
+                            break;
+                        if (waitResult == WaitTimeout)
+                            continue;
+                        if (waitResult != WaitObject0 + 1)
+                            break;
+
+                        uint padding = 0;
+                        hr = GetCurrentPadding(audioClient, &padding);
+                        if (IsRecoverableDeviceError(hr))
+                        {
+                            _diagnosticHandler?.Invoke($"WASAPI audio device invalidated (0x{hr:X8}); attempting recovery.");
+                            needsReopen = true;
+                            break;
+                        }
+                        if (hr < 0)
+                        {
+                            _diagnosticHandler?.Invoke($"WASAPI GetCurrentPadding failed (0x{hr:X8}).");
+                            break;
+                        }
+
+                        if (padding == 0)
+                            Interlocked.Increment(ref _underruns);
+
+                        var available = bufferFrames > padding ? bufferFrames - padding : 0u;
+                        if (available == 0)
+                            continue;
+
+                        byte* buffer = null;
+                        hr = GetRenderBuffer(renderClient, available, &buffer);
+                        if (IsRecoverableDeviceError(hr))
+                        {
+                            _diagnosticHandler?.Invoke($"WASAPI audio device invalidated during GetBuffer (0x{hr:X8}); attempting recovery.");
+                            needsReopen = true;
+                            break;
+                        }
+                        if (hr < 0)
+                            break;
+
+                        _mixer.Render(new Span<float>(buffer, checked((int)(available * 2))));
+                        hr = ReleaseRenderBuffer(renderClient, available, 0);
+                        if (IsRecoverableDeviceError(hr))
+                        {
+                            _diagnosticHandler?.Invoke($"WASAPI audio device invalidated during ReleaseBuffer (0x{hr:X8}); attempting recovery.");
+                            needsReopen = true;
+                            break;
+                        }
+                        if (hr < 0)
+                            break;
+                    }
                 }
-                if (hr < 0)
+                catch (Exception ex)
                 {
-                    _diagnosticHandler?.Invoke($"WASAPI GetCurrentPadding failed (0x{hr:X8}).");
-                    break;
+                    if (!hasStartedOnce)
+                    {
+                        _startupFailure = ex.Message;
+                        break;
+                    }
+                    _diagnosticHandler?.Invoke($"WASAPI recovery attempt failed ({ex.Message}); retrying.");
+                    needsReopen = true;
                 }
-
-                if (padding == 0)
-                    Interlocked.Increment(ref _underruns);
-
-                var available = bufferFrames > padding ? bufferFrames - padding : 0u;
-                if (available == 0)
-                    continue;
-
-                byte* buffer = null;
-                hr = GetRenderBuffer(renderClient, available, &buffer);
-                if (hr == AudclntEDeviceInvalidated)
+                finally
                 {
-                    _diagnosticHandler?.Invoke("WASAPI audio device was invalidated during GetBuffer.");
-                    break;
+                    _active = false;
+                    if (started && audioClient != 0)
+                        StopAudioClient(audioClient);
+                    ReleaseCom(ref renderClient);
+                    ReleaseCom(ref audioClient);
+                    ReleaseCom(ref device);
                 }
-                if (hr < 0)
+
+                if (!needsReopen || _disposed)
                     break;
 
-                _mixer.Render(new Span<float>(buffer, checked((int)(available * 2))));
-                hr = ReleaseRenderBuffer(renderClient, available, 0);
-                if (hr < 0)
+                if (WaitForSingleObject(stopEvent, retryDelayMs) == WaitObject0)
                     break;
+                retryDelayMs = Math.Min(1000u, retryDelayMs * 2);
             }
         }
         catch (Exception ex)
@@ -250,12 +308,6 @@ internal sealed unsafe partial class WasapiAudioOutput : IAudioOutput
             _active = false;
             _startupReady.Set();
 
-            if (started && audioClient != 0)
-                StopAudioClient(audioClient);
-
-            ReleaseCom(ref renderClient);
-            ReleaseCom(ref audioClient);
-            ReleaseCom(ref device);
             ReleaseCom(ref enumerator);
 
             Volatile.Write(ref _stopEvent, 0);
@@ -409,6 +461,9 @@ internal sealed unsafe partial class WasapiAudioOutput : IAudioOutput
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     private static partial int CloseHandle(nint handle);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    private static partial uint WaitForSingleObject(nint handle, uint milliseconds);
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     private static partial uint WaitForMultipleObjects(uint count, nint* handles, int waitAll, uint milliseconds);

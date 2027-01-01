@@ -669,7 +669,26 @@ public static class GlbWorldPipeline
         var worldMatrices = AssetExtractionHelpers.ComputeWorldMatrices(nodes);
 
         // Decode images once per region and detect duplicate embedded images by SHA-256
-        var decodedImages = PngImageDecoder.Instance.DecodeAll(images);
+        RgbaTextureImage[] decodedImages;
+        try
+        {
+            decodedImages = PngImageDecoder.Instance.DecodeAll(images);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or AggregateException)
+        {
+            var root = ex is AggregateException agg ? agg.Flatten().InnerExceptions[0] : ex;
+            if (root is not (InvalidDataException or NotSupportedException))
+                throw;
+            findings.Add(new WorldDiagnostic(
+                root is NotSupportedException ? "GLB_UNSUPPORTED_FEATURE" : "GLB_IMPORT_ERROR",
+                WorldValidationSeverity.Error,
+                root is NotSupportedException ? WorldValidationCategory.UnsupportedFeature : WorldValidationCategory.InputFailure,
+                root.Message,
+                RelativeFile: source.RelativePath,
+                RegionId: source.RegionId,
+                Field: "images"));
+            return null;
+        }
         var imageHashes = new string[images.Length];
         var seenImageHashes = new Dictionary<string, int>(StringComparer.Ordinal);
         for (var i = 0; i < images.Length; i++)

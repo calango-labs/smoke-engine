@@ -65,6 +65,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         _meshInstances = null;
         _meshMaterials = default;
         _primaryHasSoftParticles = false;
+        _primaryIsPureTranslucent = false;
         _meshPrimitives = default;
         _meshBounds = default;
         _followCamera = null;
@@ -455,6 +456,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             Primitives = mesh.Primitives;
             Materials = mesh.Materials;
             HasBlendMaterial = HasBlend(mesh.Materials.Span);
+            HasOpaqueMaterial = !IsOnlyBlend(mesh.Materials.Span);
             HasSoftParticleMaterial = HasSoftParticle(mesh.Materials.Span);
             _instances = instances;
             _count = instances.Length;
@@ -482,8 +484,12 @@ public sealed unsafe partial class VulkanViewportRenderer
         public readonly ReadOnlyMemory<MeshMaterial> Materials;
         /// <summary>Whether any material is alpha-blended (drawn again in the blend pass); fixed for the mesh.</summary>
         public readonly bool HasBlendMaterial;
+        /// <summary>Whether any material is opaque or alpha-masked (drawn in the opaque pass); fixed for the mesh.</summary>
+        public readonly bool HasOpaqueMaterial;
+        public bool IsPureTranslucent => HasBlendMaterial && !HasOpaqueMaterial;
         /// <summary>Whether any blended material uses depth-buffer soft particle fading; fixed for the mesh.</summary>
         public readonly bool HasSoftParticleMaterial;
+        public int PackedFirstInstance;
         public BatchSimdBounds? SimdBounds;
         public readonly SelectionReuse SelectionReuse = new();
         public int[] Selection;
@@ -566,6 +572,18 @@ public sealed unsafe partial class VulkanViewportRenderer
                     return true;
             }
             return false;
+        }
+
+        public static bool IsOnlyBlend(ReadOnlySpan<MeshMaterial> materials)
+        {
+            if (materials.IsEmpty)
+                return false;
+            foreach (ref readonly var material in materials)
+            {
+                if (!material.UsesTranslucentPass)
+                    return false;
+            }
+            return true;
         }
 
         public static bool HasSoftParticle(ReadOnlySpan<MeshMaterial> materials)

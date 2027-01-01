@@ -681,23 +681,24 @@ public sealed unsafe partial class VulkanViewportRenderer
             orchestrator.UpdateObservation(i, distance, screenHeight, clampedFov, _submittedFrameCounter);
         }
 
-        // Material sets are shared by frame slots. Do not advance the residency
-        // model until all prior readers have finished using the old bindings.
-        for (var slot = 0; slot < MaxFramesInFlight; slot++)
-        {
-            if (slot == _frameIndex)
-                continue;
-            var status = _vk!.GetFenceStatus(_device, _frameSync.GetInFlightFence(slot));
-            if (status == Result.NotReady)
-                return;
-            EnsureSuccess(status, "vkGetFenceStatus(mip streaming)");
-        }
-
         var driverBudget = _memoryBudget.QueryDeviceLocalVramBudget(_vk!, _physicalDevice);
         Span<MipStreamingOperation> ops = stackalloc MipStreamingOperation[16];
         var opCount = orchestrator.Evaluate(_submittedFrameCounter, ops, in driverBudget);
         if (opCount == 0)
             return;
+
+        // Material sets are shared by frame slots. Wait only when a residency change actually updates bindings.
+        for (var slot = 0; slot < MaxFramesInFlight; slot++)
+        {
+            if (slot == _frameIndex)
+                continue;
+            var fence = _frameSync.GetInFlightFence(slot);
+            var status = _vk!.GetFenceStatus(_device, fence);
+            if (status == Result.NotReady)
+                EnsureSuccess(_vk.WaitForFences(_device, 1, &fence, true, ulong.MaxValue), "vkWaitForFences(mip streaming)");
+            else
+                EnsureSuccess(status, "vkGetFenceStatus(mip streaming)");
+        }
 
         _mipStaging ??= new List<GpuBuffer>?[MaxFramesInFlight];
         var staging = _mipStaging[_frameIndex] ??= new List<GpuBuffer>(16);
