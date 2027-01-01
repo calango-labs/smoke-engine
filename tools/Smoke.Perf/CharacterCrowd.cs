@@ -21,9 +21,9 @@ internal sealed class CharacterCrowd
     private readonly AnimatedCharacter[] _characters;
     private readonly CharacterState[] _states;
 
-    public CharacterCrowd(GameScene scene, int count, int seed)
+    public CharacterCrowd(GameScene scene, int count, int seed, bool levelsOfDetail)
     {
-        var set = CreateSet();
+        var set = CreateSet(levelsOfDetail);
         var random = new Random(seed);
         var grid = (int)Math.Ceiling(Math.Sqrt(count));
         _characters = new AnimatedCharacter[count];
@@ -46,7 +46,7 @@ internal sealed class CharacterCrowd
         }
     }
 
-    private static CharacterAnimationSet CreateSet()
+    private static CharacterAnimationSet CreateSet(bool levelsOfDetail)
     {
         var names = new List<string>();
         var parents = new List<int>();
@@ -96,7 +96,10 @@ internal sealed class CharacterCrowd
         var skeleton = new Skeleton(names.ToArray(), parents.ToArray(), rest, inverseBind);
 
         AnimationClip[] clips = [CreateClip("Walk", joints, 1f, 0.25f), CreateClip("Run", joints, 0.7f, 0.5f)];
-        var model = new SkinnedModelAsset(CreateMesh(positions, radii), skeleton, [], [], clips, []);
+        var mesh = CreateMesh(positions, radii);
+        if (levelsOfDetail)
+            mesh = SkinnedMeshSimplifier.AddLods(mesh, new(0.25f, 0.5f), new(0.12f, 0.2f));
+        var model = new SkinnedModelAsset(mesh, skeleton, [], [], clips, []);
         return new CharacterAnimationSet(model, new LocomotionBlend(skeleton, [new(clips[0], 1.5f), new(clips[1], 4f)], 1.5f, 0f));
     }
 

@@ -37,6 +37,7 @@ public static class Program
         Console.WriteLine("Rendered GPU scenarios (explicit Vulkan/Metal desktop):");
         Console.WriteLine("  render-shadows-scene Instanced 3D box scene with directional shadows and GPU timestamps");
         Console.WriteLine("  render-characters    Animated skinned characters with directional shadows and GPU timestamps");
+        Console.WriteLine("  render-characters-lod The same characters with two simpler levels of detail");
         Console.WriteLine("  render-clouds-off    Clear-sky viewport with volumetric clouds disabled");
         Console.WriteLine("  render-clouds-on     Volumetric clouds (Medium) with GPU timestamps");
         return 0;

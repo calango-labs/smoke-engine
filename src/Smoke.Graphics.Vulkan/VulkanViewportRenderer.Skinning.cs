@@ -221,7 +221,8 @@ public sealed unsafe partial class VulkanViewportRenderer
         {
             var packedSlice = packedWeights.AsSpan(0, weights.Length);
             CompressedSkinWeights.Pack(weights, packedSlice);
-            batch.Geometry = UploadGeometry(mesh.Vertices.Span, MemoryMarshal.AsBytes(mesh.Indices.Span),
+            var indices = batch.Lods is null ? mesh.Indices.Span : SkinnedLods.JoinIndices(pending.Mesh);
+            batch.Geometry = UploadGeometry(mesh.Vertices.Span, MemoryMarshal.AsBytes(indices),
                 mesh.Materials.Span, pending.Images.Span, pending.Textures.Span, MemoryMarshal.AsBytes(packedSlice),
                 sharedMaterials: shared, bounds: batch.Bounds, ownerSkinnedBatch: batch);
         }
@@ -351,6 +352,11 @@ public sealed unsafe partial class VulkanViewportRenderer
             {
                 batch.HasPartialOpacity = false;
             }
+            if (batch.Lods is { } lods)
+            {
+                lods.Update(batch.TransformedBounds, eye, opacityContext.FocalLength);
+                lods.Group(batch.Selection.AsSpan(0, batch.VisibleCount), lods.VisibleCounts);
+            }
             candidates += batchCandidates;
             total += batch.VisibleCount;
         }
@@ -376,6 +382,7 @@ public sealed unsafe partial class VulkanViewportRenderer
                 var count = SelectShadowCasters(batch.Instances, in batch.Bounds, lightVolumes[cascade], candidates,
                     batch.GetCascadeCasters(cascade), batch.TransformedBounds, batch.SimdBounds);
                 batch.CasterCounts[cascade] = count;
+                batch.Lods?.Group(batch.GetCascadeCasters(cascade)[..count], batch.Lods.GetCascadeCounts(cascade));
                 batchTotal += count;
             }
             for (var cascade = cascadeCount; cascade < MaxShadowCascades; cascade++)
@@ -399,6 +406,7 @@ public sealed unsafe partial class VulkanViewportRenderer
                 var count = SelectShadowCasters(batch.Instances, in batch.Bounds, lightVolumes[slot], candidates,
                     batch.GetLocalCascadeCasters(slot), batch.TransformedBounds, batch.SimdBounds);
                 batch.LocalShadowCasterCounts[slot] = count;
+                batch.Lods?.Group(batch.GetLocalCascadeCasters(slot)[..count], batch.Lods.GetLocalCounts(slot));
                 batchTotal += count;
             }
             for (var slot = spotCount; slot < LocalShadowAtlasLayout.MaxShadowLights; slot++)
@@ -591,66 +599,72 @@ public sealed unsafe partial class VulkanViewportRenderer
             var geometry = batch.Geometry!;
             var materials = batch.Materials.Span;
             var batchDraws = false;
-            foreach (var primitive in batch.Primitives.Span)
+            for (var level = 0; level < batch.LevelCount; level++)
             {
-                var material = materials[(int)primitive.MaterialIndex];
-                var isBlend = material.UsesTranslucentPass;
-                if (isBlend != translucentPass)
-                {
-                    if (!translucentPass && isBlend)
-                        hasTranslucent = true;
+                var levelInstances = batch.GetVisibleCount(level);
+                if (levelInstances == 0)
                     continue;
-                }
-                var targetPipeline = defaultPipeline;
-                if (material.CustomShader.IsValid && _customMaterialPipelines is not null)
+                foreach (var primitive in batch.GetPrimitives(level))
                 {
-                    var colorMode = translucentPass
-                        ? PipelineColorMode.Blend
-                        : useDepthEqual && !_customMaterialPipelines.ModifiesVertexPosition(material.CustomShader)
-                            ? PipelineColorMode.DepthEqual
-                            : PipelineColorMode.Opaque;
-                    if (_customMaterialPipelines.TryGetOrCreatePipeline(
-                        _vk!, _device, _pipelineCache, material.CustomShader, PipelineVertexMode.Skinned, colorMode,
-                        _hdrFormat, _depthFormat, _skinnedPipelineLayout, _msaaSamples, (uint)sizeof(GpuSkinnedInstance),
-                        _shaderOverrideDirectory, out var customPipeline))
+                    var material = materials[(int)primitive.MaterialIndex];
+                    var isBlend = material.UsesTranslucentPass;
+                    if (isBlend != translucentPass)
                     {
-                        targetPipeline = customPipeline;
+                        if (!translucentPass && isBlend)
+                            hasTranslucent = true;
+                        continue;
                     }
+                    var targetPipeline = defaultPipeline;
+                    if (material.CustomShader.IsValid && _customMaterialPipelines is not null)
+                    {
+                        var colorMode = translucentPass
+                            ? PipelineColorMode.Blend
+                            : useDepthEqual && !_customMaterialPipelines.ModifiesVertexPosition(material.CustomShader)
+                                ? PipelineColorMode.DepthEqual
+                                : PipelineColorMode.Opaque;
+                        if (_customMaterialPipelines.TryGetOrCreatePipeline(
+                            _vk!, _device, _pipelineCache, material.CustomShader, PipelineVertexMode.Skinned, colorMode,
+                            _hdrFormat, _depthFormat, _skinnedPipelineLayout, _msaaSamples, (uint)sizeof(GpuSkinnedInstance),
+                            _shaderOverrideDirectory, out var customPipeline))
+                        {
+                            targetPipeline = customPipeline;
+                        }
+                    }
+                    if (targetPipeline.Handle != boundPipeline.Handle)
+                    {
+                        _vk!.CmdBindPipeline(_commandBuffer, PipelineBindPoint.Graphics, targetPipeline);
+                        boundPipeline = targetPipeline;
+                    }
+                    if (!batchDraws)
+                    {
+                        vertexBuffers[0] = geometry.ActiveVertexBuffer;
+                        vertexBuffers[1] = _skinnedInstanceBuffer.Handle;
+                        vertexBuffers[2] = geometry.SkinWeights.Handle;
+                        _vk!.CmdBindVertexBuffers(_commandBuffer, 0, 3, vertexBuffers, offsets);
+                        _vk.CmdBindIndexBuffer(_commandBuffer, geometry.Indices.Handle, 0, IndexType.Uint32);
+                        batchDraws = true;
+                    }
+                    var desiredCull = (material.DoubleSided || material.AlphaMode == MaterialAlphaMode.Mask || isBlend)
+                        ? CullModeFlags.None
+                        : CullModeFlags.BackBit;
+                    if (desiredCull != currentCull)
+                    {
+                        _vk!.CmdSetCullMode(_commandBuffer, desiredCull);
+                        currentCull = desiredCull;
+                    }
+                    sceneConstants.BaseColor = Vector4.One;
+                    sceneConstants.Metallic = material.Metallic;
+                    sceneConstants.Roughness = material.Roughness;
+                    sceneConstants.UseVertexNormals = primitive.HasVertexNormals ? 1f : 0f;
+                    var descriptor = geometry.MaterialDescriptors[(int)primitive.MaterialIndex];
+                    _vk!.CmdBindDescriptorSets(_commandBuffer, PipelineBindPoint.Graphics, _skinnedPipelineLayout, 0, 1, &descriptor, 0, null);
+                    _vk.CmdPushConstants(_commandBuffer, _skinnedPipelineLayout, pushStages, 0, (uint)sizeof(SceneConstants), &sceneConstants);
+                    _vk.CmdDrawIndexed(_commandBuffer, primitive.IndexCount, (uint)levelInstances, primitive.FirstIndex, 0, (uint)firstInstance);
+                    submittedTriangles += (long)(primitive.IndexCount / 3) * levelInstances;
+                    draws++;
                 }
-                if (targetPipeline.Handle != boundPipeline.Handle)
-                {
-                    _vk!.CmdBindPipeline(_commandBuffer, PipelineBindPoint.Graphics, targetPipeline);
-                    boundPipeline = targetPipeline;
-                }
-                if (!batchDraws)
-                {
-                    vertexBuffers[0] = geometry.ActiveVertexBuffer;
-                    vertexBuffers[1] = _skinnedInstanceBuffer.Handle;
-                    vertexBuffers[2] = geometry.SkinWeights.Handle;
-                    _vk!.CmdBindVertexBuffers(_commandBuffer, 0, 3, vertexBuffers, offsets);
-                    _vk.CmdBindIndexBuffer(_commandBuffer, geometry.Indices.Handle, 0, IndexType.Uint32);
-                    batchDraws = true;
-                }
-                var desiredCull = (material.DoubleSided || material.AlphaMode == MaterialAlphaMode.Mask || isBlend)
-                    ? CullModeFlags.None
-                    : CullModeFlags.BackBit;
-                if (desiredCull != currentCull)
-                {
-                    _vk!.CmdSetCullMode(_commandBuffer, desiredCull);
-                    currentCull = desiredCull;
-                }
-                sceneConstants.BaseColor = Vector4.One;
-                sceneConstants.Metallic = material.Metallic;
-                sceneConstants.Roughness = material.Roughness;
-                sceneConstants.UseVertexNormals = primitive.HasVertexNormals ? 1f : 0f;
-                var descriptor = geometry.MaterialDescriptors[(int)primitive.MaterialIndex];
-                _vk!.CmdBindDescriptorSets(_commandBuffer, PipelineBindPoint.Graphics, _skinnedPipelineLayout, 0, 1, &descriptor, 0, null);
-                _vk.CmdPushConstants(_commandBuffer, _skinnedPipelineLayout, pushStages, 0, (uint)sizeof(SceneConstants), &sceneConstants);
-                _vk.CmdDrawIndexed(_commandBuffer, primitive.IndexCount, (uint)batch.VisibleCount, primitive.FirstIndex, 0, (uint)firstInstance);
-                submittedTriangles += (long)(primitive.IndexCount / 3) * batch.VisibleCount;
-                draws++;
+                firstInstance += levelInstances;
             }
-            firstInstance += batch.VisibleCount;
             if (batchDraws && !translucentPass)
                 drawnBatches++;
         }
@@ -677,41 +691,47 @@ public sealed unsafe partial class VulkanViewportRenderer
             _vk!.CmdBindVertexBuffers(_commandBuffer, 0, 3, vertexBuffers, offsets);
             _vk.CmdBindIndexBuffer(_commandBuffer, geometry.Indices.Handle, 0, IndexType.Uint32);
             var materials = batch.Materials.Span;
-            foreach (var primitive in batch.Primitives.Span)
+            for (var level = 0; level < batch.LevelCount; level++)
             {
-                var material = materials[(int)primitive.MaterialIndex];
-                if (material.UsesTranslucentPass)
+                var levelInstances = batch.GetVisibleCount(level);
+                if (levelInstances == 0)
                     continue;
-                if (material.CustomShader.IsValid && _customMaterialPipelines?.ModifiesVertexPosition(material.CustomShader) == true)
-                    continue;
-                var needsMask = material.AlphaMode == MaterialAlphaMode.Mask || batch.HasPartialOpacity;
-                var targetPipeline = needsMask ? _pipelines.SkinnedDepthMask : _pipelines.SkinnedDepthOnly;
-                if (targetPipeline.Handle != boundPipeline.Handle)
+                foreach (var primitive in batch.GetPrimitives(level))
                 {
-                    _vk.CmdBindPipeline(_commandBuffer, PipelineBindPoint.Graphics, targetPipeline);
-                    boundPipeline = targetPipeline;
+                    var material = materials[(int)primitive.MaterialIndex];
+                    if (material.UsesTranslucentPass)
+                        continue;
+                    if (material.CustomShader.IsValid && _customMaterialPipelines?.ModifiesVertexPosition(material.CustomShader) == true)
+                        continue;
+                    var needsMask = material.AlphaMode == MaterialAlphaMode.Mask || batch.HasPartialOpacity;
+                    var targetPipeline = needsMask ? _pipelines.SkinnedDepthMask : _pipelines.SkinnedDepthOnly;
+                    if (targetPipeline.Handle != boundPipeline.Handle)
+                    {
+                        _vk.CmdBindPipeline(_commandBuffer, PipelineBindPoint.Graphics, targetPipeline);
+                        boundPipeline = targetPipeline;
+                    }
+                    var desiredCull = (material.DoubleSided || material.AlphaMode == MaterialAlphaMode.Mask)
+                        ? CullModeFlags.None
+                        : CullModeFlags.BackBit;
+                    if (desiredCull != currentCull)
+                    {
+                        _vk!.CmdSetCullMode(_commandBuffer, desiredCull);
+                        currentCull = desiredCull;
+                    }
+                    sceneConstants.BaseColor = Vector4.One;
+                    sceneConstants.Metallic = material.Metallic;
+                    sceneConstants.Roughness = material.Roughness;
+                    sceneConstants.UseVertexNormals = primitive.HasVertexNormals ? 1f : 0f;
+                    if (needsMask)
+                    {
+                        var descriptor = geometry.MaterialDescriptors[(int)primitive.MaterialIndex];
+                        _vk!.CmdBindDescriptorSets(_commandBuffer, PipelineBindPoint.Graphics, _skinnedPipelineLayout, 0, 1, &descriptor, 0, null);
+                    }
+                    _vk.CmdPushConstants(_commandBuffer, _skinnedPipelineLayout, pushStages, 0, (uint)sizeof(SceneConstants), &sceneConstants);
+                    _vk.CmdDrawIndexed(_commandBuffer, primitive.IndexCount, (uint)levelInstances, primitive.FirstIndex, 0, (uint)firstInstance);
                 }
-                var desiredCull = (material.DoubleSided || material.AlphaMode == MaterialAlphaMode.Mask)
-                    ? CullModeFlags.None
-                    : CullModeFlags.BackBit;
-                if (desiredCull != currentCull)
-                {
-                    _vk!.CmdSetCullMode(_commandBuffer, desiredCull);
-                    currentCull = desiredCull;
-                }
-                sceneConstants.BaseColor = Vector4.One;
-                sceneConstants.Metallic = material.Metallic;
-                sceneConstants.Roughness = material.Roughness;
-                sceneConstants.UseVertexNormals = primitive.HasVertexNormals ? 1f : 0f;
-                if (needsMask)
-                {
-                    var descriptor = geometry.MaterialDescriptors[(int)primitive.MaterialIndex];
-                    _vk!.CmdBindDescriptorSets(_commandBuffer, PipelineBindPoint.Graphics, _skinnedPipelineLayout, 0, 1, &descriptor, 0, null);
-                }
-                _vk.CmdPushConstants(_commandBuffer, _skinnedPipelineLayout, pushStages, 0, (uint)sizeof(SceneConstants), &sceneConstants);
-                _vk.CmdDrawIndexed(_commandBuffer, primitive.IndexCount, (uint)batch.VisibleCount, primitive.FirstIndex, 0, (uint)firstInstance);
+                firstInstance += levelInstances;
             }
-            firstInstance += batch.VisibleCount;
         }
     }
 
@@ -757,27 +777,33 @@ public sealed unsafe partial class VulkanViewportRenderer
             _vk.CmdBindVertexBuffers(_commandBuffer, 0, 3, vertexBuffers, offsets);
             _vk.CmdBindIndexBuffer(_commandBuffer, geometry.Indices.Handle, 0, IndexType.Uint32);
             var materials = batch.Materials.Span;
-            foreach (var primitive in batch.Primitives.Span)
+            for (var level = 0; level < batch.LevelCount; level++)
             {
-                var matIndex = (int)primitive.MaterialIndex;
-                if (materials[matIndex].AlphaMode == MaterialAlphaMode.Blend)
+                var levelInstances = batch.GetCasterCount(index, isLocalAtlas, level);
+                if (levelInstances == 0)
                     continue;
-                var isMasked = materials[matIndex].AlphaMode == MaterialAlphaMode.Mask;
-                var desired = isMasked ? _skinnedMaskedShadowPipeline : _skinnedShadowPipeline;
-                if (desired.Handle != boundPipeline.Handle)
+                foreach (var primitive in batch.GetPrimitives(level))
                 {
-                    _vk.CmdBindPipeline(_commandBuffer, PipelineBindPoint.Graphics, desired);
-                    boundPipeline = desired;
+                    var matIndex = (int)primitive.MaterialIndex;
+                    if (materials[matIndex].AlphaMode == MaterialAlphaMode.Blend)
+                        continue;
+                    var isMasked = materials[matIndex].AlphaMode == MaterialAlphaMode.Mask;
+                    var desired = isMasked ? _skinnedMaskedShadowPipeline : _skinnedShadowPipeline;
+                    if (desired.Handle != boundPipeline.Handle)
+                    {
+                        _vk.CmdBindPipeline(_commandBuffer, PipelineBindPoint.Graphics, desired);
+                        boundPipeline = desired;
+                    }
+                    if (isMasked)
+                    {
+                        var descriptor = geometry.MaterialDescriptors[matIndex];
+                        _vk!.CmdBindDescriptorSets(_commandBuffer, PipelineBindPoint.Graphics, _skinnedPipelineLayout, 0, 1, &descriptor, 0, null);
+                    }
+                    _vk.CmdDrawIndexed(_commandBuffer, primitive.IndexCount, (uint)levelInstances, primitive.FirstIndex, 0, (uint)firstInstance);
+                    draws++;
                 }
-                if (isMasked)
-                {
-                    var descriptor = geometry.MaterialDescriptors[matIndex];
-                    _vk!.CmdBindDescriptorSets(_commandBuffer, PipelineBindPoint.Graphics, _skinnedPipelineLayout, 0, 1, &descriptor, 0, null);
-                }
-                _vk.CmdDrawIndexed(_commandBuffer, primitive.IndexCount, (uint)casterCount, primitive.FirstIndex, 0, (uint)firstInstance);
-                draws++;
+                firstInstance += levelInstances;
             }
-            firstInstance += casterCount;
         }
         return draws;
     }
@@ -804,6 +830,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         public BatchSimdBounds? SimdBounds;
         public readonly int JointCount = mesh.JointCount;
         public readonly ReadOnlyMemory<MeshPrimitive> Primitives = mesh.Mesh.Primitives;
+        public readonly SkinnedLods? Lods = mesh.Lods.IsEmpty ? null : new SkinnedLods(mesh, instances.Length);
         public readonly ReadOnlyMemory<MeshMaterial> Materials = mesh.Mesh.Materials;
         public readonly ViewportMeshInstance[] Instances = instances;
         public readonly Matrix4x4[] PreviousPalettes = new Matrix4x4[instances.Length * mesh.JointCount];
@@ -831,6 +858,17 @@ public sealed unsafe partial class VulkanViewportRenderer
         public int LocalCasterCount;
         public MeshResources? Geometry;
         public VulkanMorphBatchState? MorphState;
+
+        // Without levels of detail, level 0 holds every instance.
+        public int LevelCount => Lods?.LevelCount ?? 1;
+
+        public ReadOnlySpan<MeshPrimitive> GetPrimitives(int level) => level == 0 ? Primitives.Span : Lods!.GetPrimitives(level);
+
+        public int GetVisibleCount(int level) => Lods is null ? VisibleCount : Lods.VisibleCounts[level];
+
+        public int GetCasterCount(int index, bool isLocalAtlas, int level) => Lods is null
+            ? isLocalAtlas ? LocalShadowCasterCounts[index] : CasterCounts[index]
+            : isLocalAtlas ? Lods.GetLocalCounts(index)[level] : Lods.GetCascadeCounts(index)[level];
 
         public Span<int> GetCascadeCasters(int cascade) =>
             CasterSelection.AsSpan(cascade * Instances.Length, Instances.Length);

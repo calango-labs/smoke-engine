@@ -14,9 +14,11 @@ public static class SkinnedModelAuthoring
     /// <param name="path">The GLB file.</param>
     /// <param name="boundsMargin">The space around the clips for IK, ragdolls and blends, in model units. See <see cref="SkinnedModelAsset.BoundsMargin"/>.</param>
     /// <param name="decoder">The image decoder. Reads PNG when omitted.</param>
+    /// <param name="lods">Simpler versions to generate for distant characters, from the largest screen size to the smallest. None when omitted.</param>
     /// <exception cref="InvalidDataException">The file has no skin or more than one, or is malformed.</exception>
     /// <exception cref="NotSupportedException">The skin has more than 256 joints, or a vertex set has more than four influences.</exception>
-    public static SkinnedModelAsset LoadGlb(string path, float boundsMargin = 0.25f, IImageDecoder? decoder = null)
+    public static SkinnedModelAsset LoadGlb(string path, float boundsMargin = 0.25f, IImageDecoder? decoder = null,
+        ReadOnlySpan<SkinnedLodTarget> lods = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         var scene = GlbMeshImporter.LoadScene(path);
@@ -48,8 +50,9 @@ public static class SkinnedModelAuthoring
         for (var node = 0; node < nodes.Length; node++)
             sockets[node] = AssetExtractionHelpers.CreateSocketBinding(nodes[node].Name, node, nodes, world, joints);
 
+        var merged = parts.Count == 1 ? parts[0] : SkinnedMeshMerge.Merge(parts, scene.Name);
         return new SkinnedModelAsset(
-            parts.Count == 1 ? parts[0] : SkinnedMeshMerge.Merge(parts, scene.Name),
+            lods.IsEmpty ? merged : SkinnedMeshSimplifier.AddLods(merged, lods),
             scene.CreateSkeleton(0),
             (decoder ?? PngImageDecoder.Instance).DecodeAll(scene.Images.Span),
             scene.Textures.Span, clips, sockets, boundsMargin);
