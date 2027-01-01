@@ -23,8 +23,13 @@ public sealed unsafe partial class VulkanViewportRenderer
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         field?.Validate();
-        if (_device.Handle != 0)
-            EnsureSuccess(_vk!.DeviceWaitIdle(_device), "vkDeviceWaitIdle(grass field)");
+        if (_grassPass.IsActive)
+        {
+            // Submitted frames may still draw the old field, so a new pass takes over.
+            var previous = _grassPass;
+            _grassPass = previous.CreateSuccessor();
+            RetirePass(previous);
+        }
         _grassPass.SetField(field);
         return true;
     }

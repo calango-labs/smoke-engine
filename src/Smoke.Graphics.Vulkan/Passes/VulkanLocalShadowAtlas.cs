@@ -14,6 +14,7 @@ internal sealed unsafe class VulkanLocalShadowAtlas(IVulkanPassHost host)
     private DeviceMemory _memory;
     private ulong _memoryBytes;
     private ImageView _view;
+    private bool _layoutPending;
 
     public Format Format => _format;
     public ulong MemoryBytes => _memoryBytes;
@@ -27,12 +28,38 @@ internal sealed unsafe class VulkanLocalShadowAtlas(IVulkanPassHost host)
         CreateImageAndView(resolution);
     }
 
-    public void Recreate(uint resolution)
+    /// <summary>
+    /// Replaces the image without waiting for the GPU. The caller disposes the returned one once no submitted frame reads it, and
+    /// records <see cref="RecordPendingLayout"/> before the new image is used.
+    /// </summary>
+    public IDisposable Replace(uint resolution)
     {
-        VulkanResult.EnsureSuccess(host.Vk.DeviceWaitIdle(host.Device), "vkDeviceWaitIdle(local shadow atlas resize)");
-        Destroy();
+        var retired = new VulkanRetiredImage(host, _image, _memory, [_view]);
         CreateImageAndView(resolution);
+        _layoutPending = true;
+        return retired;
     }
+
+    public void RecordPendingLayout(CommandBuffer command)
+    {
+        if (!_layoutPending)
+            return;
+        RecordSamplingLayout(command);
+        _layoutPending = false;
+    }
+
+    private void RecordSamplingLayout(CommandBuffer command) =>
+        VulkanDynamicRendering.TransitionImageLayout2(
+            host.Vk,
+            command,
+            _image,
+            ImageAspectFlags.DepthBit,
+            ImageLayout.Undefined,
+            ImageLayout.ShaderReadOnlyOptimal,
+            PipelineStageFlags2.TopOfPipeBit,
+            PipelineStageFlags2.FragmentShaderBit,
+            AccessFlags2.None,
+            AccessFlags2.ShaderReadBit);
 
     /// <summary>
     /// Moves the atlas depth image into <see cref="ImageLayout.ShaderReadOnlyOptimal"/> at startup
@@ -63,17 +90,7 @@ internal sealed unsafe class VulkanLocalShadowAtlas(IVulkanPassHost host)
                 Flags = CommandBufferUsageFlags.OneTimeSubmitBit
             };
             VulkanResult.EnsureSuccess(vk.BeginCommandBuffer(command, &beginInfo), "vkBeginCommandBuffer(local shadow atlas layout)");
-            VulkanDynamicRendering.TransitionImageLayout2(
-                vk,
-                command,
-                _image,
-                ImageAspectFlags.DepthBit,
-                ImageLayout.Undefined,
-                ImageLayout.ShaderReadOnlyOptimal,
-                PipelineStageFlags2.TopOfPipeBit,
-                PipelineStageFlags2.FragmentShaderBit,
-                AccessFlags2.None,
-                AccessFlags2.ShaderReadBit);
+            RecordSamplingLayout(command);
             VulkanResult.EnsureSuccess(vk.EndCommandBuffer(command), "vkEndCommandBuffer(local shadow atlas layout)");
             var submit = new SubmitInfo
             {

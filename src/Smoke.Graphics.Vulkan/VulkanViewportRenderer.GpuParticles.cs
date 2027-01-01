@@ -44,12 +44,17 @@ public sealed unsafe partial class VulkanViewportRenderer
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         description?.Validate();
-        if (_gpuParticlePass is null && description is null)
-            return true;
-        if (_gpuParticlePass is not null && _device.Handle != 0)
-            EnsureSuccess(_vk!.DeviceWaitIdle(_device), "vkDeviceWaitIdle(gpu particles)");
-        _gpuParticlePass ??= new VulkanGpuParticlePass(this, MaxFramesInFlight);
-        _gpuParticlePass.SetSystem(description);
+        if (_gpuParticlePass is { } previous)
+        {
+            // Submitted frames may still draw the old system, so a new pass takes over.
+            _gpuParticlePass = null;
+            RetirePass(previous);
+        }
+        if (description is not null)
+        {
+            _gpuParticlePass = new VulkanGpuParticlePass(this, MaxFramesInFlight);
+            _gpuParticlePass.SetSystem(description);
+        }
         return true;
     }
 
