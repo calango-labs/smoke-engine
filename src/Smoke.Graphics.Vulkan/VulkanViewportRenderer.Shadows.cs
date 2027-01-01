@@ -356,6 +356,9 @@ public sealed unsafe partial class VulkanViewportRenderer
         }
     }
 
+    // The loading screen draws no casters and runs before the game configures the renderer, so it must not size the shadow images.
+    private bool DrawsShadows => _shadowsEnabled && !_loadingFrame;
+
     public ShadowCascadeUpdatePolicy ShadowCascadePolicy
     {
         get => _shadowCascadeCache.Policy;
@@ -499,7 +502,8 @@ public sealed unsafe partial class VulkanViewportRenderer
     {
         _shadowMap.SelectFormat();
         _shadowDescriptors.Create(_shadowMap.LinearFiltering);
-        _shadowMap.Create(ShadowsEnabled ? _shadowMapSize : 1);
+        // EnsureShadowImages gives it the configured size on the first frame that draws cascades.
+        _shadowMap.Create(1);
         _localShadowAtlas.Create(_shadowMap.Format, resolution: 1);
         _iblResources.Create();
         _deformationLatticeBuffer.Create();
@@ -631,7 +635,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         {
             ref readonly var light = ref _localLights[i];
             var spotSlot = -1;
-            if (ShadowsEnabled && localShadowCount < LocalShadowAtlasLayout.MaxShadowLights &&
+            if (DrawsShadows && localShadowCount < LocalShadowAtlasLayout.MaxShadowLights &&
                 ShadowCascadeFitter.FitSpotLight(in light, center, scale, out var spotMatrix, out var spotVolume))
             {
                 spotSlot = localShadowCount++;
@@ -766,7 +770,7 @@ public sealed unsafe partial class VulkanViewportRenderer
                 indices.CopyTo(new Span<uint>(&clusterPtr->Indices, indices.Length));
         }
 
-        if (!ShadowsEnabled)
+        if (!DrawsShadows)
             return 0;
 
         var request = new ShadowCascadeFitRequest(
