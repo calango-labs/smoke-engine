@@ -8,7 +8,8 @@ namespace Smoke.Networking;
 /// </summary>
 internal sealed class Connection
 {
-    private const int FragmentSize = Wire.MaxDatagramSize - Wire.ReliableHeaderSize;
+    public const int MaxDatagramPayload = Wire.MaxDatagramSize - Wire.TokenHeaderSize;
+    public const int FragmentSize = Wire.MaxDatagramSize - Wire.ReliableHeaderSize;
     private const int Window = 64;         // Fragments in flight. Matches the bits of an acknowledgement.
     private const int SendCapacity = 256;  // Fragments in flight or waiting. Divides 65536.
     private const int MaxBackoffShift = 3;
@@ -28,6 +29,7 @@ internal sealed class Connection
         public int Length;
         public bool Present;
         public bool Last;
+        public bool Replication;
     }
 
     private readonly IDatagramSocket _socket;
@@ -74,6 +76,11 @@ internal sealed class Connection
     public long LastReceived { get; private set; }
     public TimeSpan RoundTripTime => new(_smoothedRtt);
 
+    /// <summary>Takes replication data. Null unless the game uses replication.</summary>
+    public IReplicationSink? Replication { get; set; }
+
+    public int QueuedFragments => Queued;
+
     private int Queued => (ushort)(_sendNext - _sendBase);
 
     public bool Send(ReadOnlySpan<byte> data, NetworkDelivery delivery, long now)
@@ -91,6 +98,21 @@ internal sealed class Connection
         if (delivery != NetworkDelivery.ReliableOrdered)
             throw new ArgumentOutOfRangeException(nameof(delivery));
         ArgumentOutOfRangeException.ThrowIfGreaterThan(data.Length, NetworkOptions.MaxReliableMessageSize, nameof(data));
+        return Enqueue(data, 0, now);
+    }
+
+    /// <summary>Queues a replication message of at most one fragment on the reliable stream.</summary>
+    public bool SendReplication(ReadOnlySpan<byte> data, long now) => Enqueue(data, Wire.ReplicationMessage, now);
+
+    public void SendDatagram(byte type, ReadOnlySpan<byte> payload)
+    {
+        var packet = Header(type, Wire.TokenHeaderSize + payload.Length);
+        payload.CopyTo(packet[Wire.TokenHeaderSize..]);
+        _socket.Send(packet, Address);
+    }
+
+    private bool Enqueue(ReadOnlySpan<byte> data, byte flags, long now)
+    {
         var fragments = Math.Max(1, (data.Length + FragmentSize - 1) / FragmentSize);
         if (Queued + fragments > SendCapacity)
             return false;
@@ -103,7 +125,7 @@ internal sealed class Connection
             packet[0] = Wire.Reliable;
             Wire.WriteU64(packet, 1, Token);
             Wire.WriteU16(packet, 9, _sendNext);
-            packet[11] = i == fragments - 1 ? (byte)1 : (byte)0;
+            packet[11] = (byte)(flags | (i == fragments - 1 ? Wire.LastFragment : 0));
             part.CopyTo(packet[Wire.ReliableHeaderSize..]);
             _outgoing[slot] = new Outgoing { Length = packet.Length };
             _sendNext++;
@@ -130,8 +152,12 @@ internal sealed class Connection
                 return true;
             case Wire.Reliable when packet.Length >= Wire.ReliableHeaderSize:
                 LastReceived = now;
-                ReceiveFragment(Wire.ReadU16(packet, 9), packet[11] != 0, packet[Wire.ReliableHeaderSize..]);
+                ReceiveFragment(Wire.ReadU16(packet, 9), packet[11], packet[Wire.ReliableHeaderSize..]);
                 return Deliver();
+            case Wire.Snapshot or Wire.SnapshotAck:
+                LastReceived = now;
+                Replication?.ReceiveDatagram(Id, packet[0], packet[Wire.TokenHeaderSize..]);
+                return true;
             case Wire.Ack when packet.Length == Wire.AckSize:
                 LastReceived = now;
                 ReceiveAck(Wire.ReadU16(packet, 9), Wire.ReadU64(packet, 11), now);
@@ -161,7 +187,7 @@ internal sealed class Connection
             var total = _assembled + incoming.Length;
             if (total > _assembly.Length)
                 return false;
-            if (incoming.Last && !_events.CanAccept(total))
+            if (incoming.Last && !(incoming.Replication ? Replication?.CanAccept ?? true : _events.CanAccept(total)))
                 return true;
             _receiveData.AsSpan(slot * FragmentSize, incoming.Length).CopyTo(_assembly.AsSpan(_assembled));
             _incoming[slot] = default;
@@ -169,7 +195,10 @@ internal sealed class Connection
             _ackPending = true;
             if (incoming.Last)
             {
-                _events.Message(Id, NetworkDelivery.ReliableOrdered, _assembly.AsSpan(0, total));
+                if (incoming.Replication)
+                    Replication?.ReceiveReliable(Id, _assembly.AsSpan(0, total));
+                else
+                    _events.Message(Id, NetworkDelivery.ReliableOrdered, _assembly.AsSpan(0, total));
                 _assembled = 0;
             }
             else
@@ -211,7 +240,7 @@ internal sealed class Connection
             _socket.Send(packet, Address);
     }
 
-    private void ReceiveFragment(ushort sequence, bool last, ReadOnlySpan<byte> payload)
+    private void ReceiveFragment(ushort sequence, byte flags, ReadOnlySpan<byte> payload)
     {
         // Acknowledge duplicates too, because the earlier acknowledgement may be lost.
         _ackPending = true;
@@ -221,7 +250,13 @@ internal sealed class Connection
         if (_incoming[slot].Present)
             return;
         payload.CopyTo(_receiveData.AsSpan(slot * FragmentSize));
-        _incoming[slot] = new Incoming { Present = true, Last = last, Length = payload.Length };
+        _incoming[slot] = new Incoming
+        {
+            Present = true,
+            Last = (flags & Wire.LastFragment) != 0,
+            Replication = (flags & Wire.ReplicationMessage) != 0,
+            Length = payload.Length,
+        };
     }
 
     private void ReceiveAck(ushort next, ulong bits, long now)

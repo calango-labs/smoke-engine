@@ -47,7 +47,17 @@ public sealed class NetworkClient : IDisposable
         _open = open;
     }
 
+    private IReplicationReceiver? _replication;
+
     public NetworkClientState State { get; private set; }
+
+    internal void Attach(IReplicationReceiver replication)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_replication is not null)
+            throw new InvalidOperationException("The client already has a replication client.");
+        _replication = replication;
+    }
 
     /// <summary>The measured round trip time, or zero before the first measurement.</summary>
     public TimeSpan RoundTripTime => _connection?.RoundTripTime ?? TimeSpan.Zero;
@@ -62,6 +72,7 @@ public sealed class NetworkClient : IDisposable
         ArgumentNullException.ThrowIfNull(server);
         if (State != NetworkClientState.Disconnected)
             throw new InvalidOperationException("Disconnect before connecting again.");
+        _replication?.Reset();
         _socket?.Dispose();
         _socket = _open(server);
         _server = server.Serialize();
@@ -84,6 +95,7 @@ public sealed class NetworkClient : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentOutOfRangeException.ThrowIfLessThan(elapsed, TimeSpan.Zero);
         _now += elapsed.Ticks;
+        _replication?.Advance(elapsed);
         for (var i = 0; i < MaxDatagramsPerUpdate && State != NetworkClientState.Disconnected &&
              _socket!.TryReceive(_receive, _from!, out var length); i++)
             if (length is > 0 and <= Wire.MaxDatagramSize && _from!.Equals(_server))
@@ -103,7 +115,10 @@ public sealed class NetworkClient : IDisposable
             else if (!connection.Deliver())
                 Close(NetworkDisconnectReason.ProtocolError, NetworkDisconnectReason.ProtocolError);
             else
+            {
                 connection.Update(_now, _options.HeartbeatInterval.Ticks);
+                _replication?.Flush(connection);
+            }
         }
     }
 
@@ -168,7 +183,10 @@ public sealed class NetworkClient : IDisposable
                     break;
                 case Wire.Accept when packet.Length == Wire.AcceptSize && Wire.ReadU64(packet, 9) == _salt:
                     _connection = new Connection(_socket!, _events, _server!, 0, Wire.ReadU64(packet, 1),
-                        _options.InitialSequence, _now);
+                        _options.InitialSequence, _now)
+                    {
+                        Replication = _replication,
+                    };
                     State = NetworkClientState.Connected;
                     _events.Connected(0);
                     break;
@@ -200,6 +218,7 @@ public sealed class NetworkClient : IDisposable
             _connection?.SendDisconnect(notify);
         _connection = null;
         State = NetworkClientState.Disconnected;
+        _replication?.Reset();
         _events.Disconnected(0, reason);
     }
 }

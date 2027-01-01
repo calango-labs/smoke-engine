@@ -25,11 +25,12 @@ internal sealed class TestSession : IDisposable
     public List<Received> ServerEvents { get; } = [];
     public List<List<Received>> ClientEvents { get; } = [];
 
-    public NetworkClient AddClient(NetworkOptions? options = null)
+    public NetworkClient AddClient(NetworkOptions? options = null, Action<NetworkClient>? beforeConnect = null)
     {
         var client = new NetworkClient(options ?? Options, _ => Network.Open());
         Clients.Add(client);
         ClientEvents.Add([]);
+        beforeConnect?.Invoke(client);
         client.Connect(Server.LocalEndPoint);
         return client;
     }
