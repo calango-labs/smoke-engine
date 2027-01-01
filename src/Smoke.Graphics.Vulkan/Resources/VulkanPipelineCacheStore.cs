@@ -59,10 +59,13 @@ internal static class VulkanPipelineCacheStore
         return string.IsNullOrWhiteSpace(localAppData) ? null : Path.Combine(localAppData, "Smoke", "pipeline-cache");
     }
 
-    public static string GetCacheFilePath(string directory, in VulkanPipelineCacheIdentity identity)
+    /// <summary>Each application has its own file. In a shared one every game would load the pipelines of all the others.</summary>
+    public static string GetCacheFilePath(string directory, string application, in VulkanPipelineCacheIdentity identity)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
-        return Path.Combine(directory, $"vulkan-v{identity.VendorId:x4}-d{identity.DeviceId:x4}.smpc");
+        ArgumentException.ThrowIfNullOrWhiteSpace(application);
+        var name = string.Join("_", application.Split(Path.GetInvalidFileNameChars()));
+        return Path.Combine(directory, $"{name}-vulkan-v{identity.VendorId:x4}-d{identity.DeviceId:x4}.smpc");
     }
 
     public static bool TryLoad(string filePath, in VulkanPipelineCacheIdentity expectedIdentity, out byte[] payload, out byte[] payloadHash)

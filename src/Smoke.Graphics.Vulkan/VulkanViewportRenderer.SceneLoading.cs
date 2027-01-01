@@ -68,12 +68,25 @@ public sealed unsafe partial class VulkanViewportRenderer
         if (!_externalLoading && _loadIndex < _loadQueue.Count)
         {
             var start = Stopwatch.GetTimestamp();
-            while (_loadIndex < _loadQueue.Count && Stopwatch.GetElapsedTime(start).TotalMilliseconds < LoadingStepMilliseconds)
+            // Without a group every mesh would wait for its own GPU submission.
+            IMeshUploadBatch uploads = this;
+            var ownsGroup = !_groupUploads;
+            if (ownsGroup)
+                uploads.BeginMeshUploads();
+            try
             {
-                var id = _loadQueue[_loadIndex++];
-                // A batch may have been removed, or already uploaded as the shared-material source of an earlier one.
-                if (_deferredMeshBatches.TryGetValue(id, out var batch) && batch.Pending is not null)
-                    UploadBatch(batch);
+                while (_loadIndex < _loadQueue.Count && Stopwatch.GetElapsedTime(start).TotalMilliseconds < LoadingStepMilliseconds)
+                {
+                    var id = _loadQueue[_loadIndex++];
+                    // A batch may have been removed, or already uploaded as the shared-material source of an earlier one.
+                    if (_deferredMeshBatches.TryGetValue(id, out var batch) && batch.Pending is not null)
+                        UploadBatch(batch);
+                }
+            }
+            finally
+            {
+                if (ownsGroup)
+                    uploads.EndMeshUploads();
             }
         }
 

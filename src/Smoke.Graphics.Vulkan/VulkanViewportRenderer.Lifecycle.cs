@@ -171,7 +171,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         var cacheDirectory = VulkanPipelineCacheStore.ResolveDirectory(_pipelineCacheDirectory);
         _pipelineCachePath = cacheDirectory is null
             ? null
-            : VulkanPipelineCacheStore.GetCacheFilePath(cacheDirectory, in _pipelineCacheIdentity);
+            : VulkanPipelineCacheStore.GetCacheFilePath(cacheDirectory, AppDomain.CurrentDomain.FriendlyName, in _pipelineCacheIdentity);
 
         if (_pipelineCachePath is not null &&
             VulkanPipelineCacheStore.TryLoad(_pipelineCachePath, in _pipelineCacheIdentity, out var payload, out var payloadHash))

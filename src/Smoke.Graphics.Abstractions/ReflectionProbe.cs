@@ -90,13 +90,33 @@ public static class BrdfLutBuilder
         if (destinationRgPairs.Length < resolution * resolution * 2)
             throw new ArgumentException("Destination span must hold width * height * 2 Half values.", nameof(destinationRgPairs));
 
+        Span<float> cosPhi = stackalloc float[SampleCount];
+        Span<float> radicalInverse = stackalloc float[SampleCount];
+        for (var i = 0; i < SampleCount; i++)
+        {
+            cosPhi[i] = MathF.Cos(2f * MathF.PI * (i / (float)SampleCount));
+            radicalInverse[i] = RadicalInverseVdc((uint)i);
+        }
+
+        // The half vectors depend on roughness only, so a row shares them. Y is not needed because the view vector has none.
+        Span<float> halfX = stackalloc float[SampleCount];
+        Span<float> halfZ = stackalloc float[SampleCount];
         for (var y = 0; y < resolution; y++)
         {
             var roughness = Math.Clamp((y + 0.5f) / resolution, 0.02f, 1f);
+            var alpha = roughness * roughness;
+            var alpha2 = alpha * alpha;
+            for (var i = 0; i < SampleCount; i++)
+            {
+                var u2 = radicalInverse[i];
+                var cosTheta = MathF.Sqrt(MathF.Max((1f - u2) / MathF.Max(1f + (alpha2 - 1f) * u2, 1e-6f), 0f));
+                halfX[i] = cosPhi[i] * MathF.Sqrt(MathF.Max(1f - cosTheta * cosTheta, 0f));
+                halfZ[i] = cosTheta;
+            }
             for (var x = 0; x < resolution; x++)
             {
                 var nDotV = Math.Clamp((x + 0.5f) / resolution, 0.001f, 1f);
-                var (scale, bias) = IntegrateBrdf(nDotV, roughness);
+                var (scale, bias) = IntegrateBrdf(nDotV, alpha, halfX, halfZ);
                 var offset = (y * resolution + x) * 2;
                 destinationRgPairs[offset] = (Half)scale;
                 destinationRgPairs[offset + 1] = (Half)bias;
@@ -104,43 +124,39 @@ public static class BrdfLutBuilder
         }
     }
 
-    public static (float Scale, float Bias) IntegrateBrdf(float nDotV, float roughness)
+    private static (float Scale, float Bias) IntegrateBrdf(float nDotV, float alpha, ReadOnlySpan<float> halfX, ReadOnlySpan<float> halfZ)
     {
-        var v = new Vector3(MathF.Sqrt(MathF.Max(1f - nDotV * nDotV, 0f)), 0f, nDotV);
-        var a = 0f;
-        var b = 0f;
-        var alpha = roughness * roughness;
-        var alpha2 = alpha * alpha;
         // Split-sum IBL uses G_IBL k = roughness^2 / 2 (Karis 2013).
         var k = alpha * 0.5f;
-
-        for (uint i = 0; i < SampleCount; i++)
+        var g1V = nDotV / (nDotV * (1f - k) + k);
+        var viewX = new Vector<float>(MathF.Sqrt(MathF.Max(1f - nDotV * nDotV, 0f)));
+        var viewZ = new Vector<float>(nDotV);
+        var geometryK = new Vector<float>(k);
+        var geometryScale = new Vector<float>(1f - k);
+        var minimum = new Vector<float>(1e-5f);
+        var a = Vector<float>.Zero;
+        var b = Vector<float>.Zero;
+        // SampleCount is a multiple of every vector width.
+        for (var i = 0; i < SampleCount; i += Vector<float>.Count)
         {
-            var u1 = i / (float)SampleCount;
-            var u2 = RadicalInverseVdc(i);
-            var h = ImportanceSampleGgx(u1, u2, alpha2);
-            var vDotH = Vector3.Dot(v, h);
-            var l = 2f * vDotH * h - v;
+            var hX = new Vector<float>(halfX[i..]);
+            var hZ = new Vector<float>(halfZ[i..]);
+            var vDotH = viewX * hX + viewZ * hZ;
+            var nDotL = Vector.Max(2f * vDotH * hZ - viewZ, Vector<float>.Zero);
+            vDotH = Vector.Max(vDotH, Vector<float>.Zero);
 
-            var nDotL = MathF.Max(l.Z, 0f);
-            var nDotH = MathF.Max(h.Z, 0f);
-            var vDotHClamped = MathF.Max(vDotH, 0f);
-
-            if (nDotL > 0f)
-            {
-                var g1V = nDotV / (nDotV * (1f - k) + k);
-                var g1L = nDotL / (nDotL * (1f - k) + k);
-                var g = g1V * g1L;
-                var gVis = (g * vDotHClamped) / MathF.Max(nDotH * nDotV, 1e-5f);
-                var fc = MathF.Pow(1f - vDotHClamped, 5f);
-
-                a += (1f - fc) * gVis;
-                b += fc * gVis;
-            }
+            // Zero where the light is below the horizon, because nDotL is zero and k is positive.
+            var g = g1V * nDotL / (nDotL * geometryScale + geometryK);
+            var gVis = g * vDotH / Vector.Max(hZ * viewZ, minimum);
+            var oneMinus = Vector<float>.One - vDotH;
+            var squared = oneMinus * oneMinus;
+            var fc = squared * squared * oneMinus;
+            a += (Vector<float>.One - fc) * gVis;
+            b += fc * gVis;
         }
 
         const float invSamples = 1f / SampleCount;
-        return (Math.Clamp(a * invSamples, 0f, 1f), Math.Clamp(b * invSamples, 0f, 1f));
+        return (Math.Clamp(Vector.Sum(a) * invSamples, 0f, 1f), Math.Clamp(Vector.Sum(b) * invSamples, 0f, 1f));
     }
 
     private static float RadicalInverseVdc(uint bits)
@@ -151,14 +167,6 @@ public static class BrdfLutBuilder
         bits = ((bits & 0x0F0F0F0Fu) << 4) | ((bits & 0xF0F0F0F0u) >> 4);
         bits = ((bits & 0x00FF00FFu) << 8) | ((bits & 0xFF00FF00u) >> 8);
         return bits * 2.3283064365386963e-10f;
-    }
-
-    private static Vector3 ImportanceSampleGgx(float u1, float u2, float alpha2)
-    {
-        var phi = 2f * MathF.PI * u1;
-        var cosTheta = MathF.Sqrt(MathF.Max((1f - u2) / MathF.Max(1f + (alpha2 - 1f) * u2, 1e-6f), 0f));
-        var sinTheta = MathF.Sqrt(MathF.Max(1f - cosTheta * cosTheta, 0f));
-        return new Vector3(MathF.Cos(phi) * sinTheta, MathF.Sin(phi) * sinTheta, cosTheta);
     }
 }
 

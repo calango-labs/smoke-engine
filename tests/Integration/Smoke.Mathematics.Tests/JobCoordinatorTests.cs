@@ -52,6 +52,23 @@ public sealed class JobCoordinatorTests
         }
     }
 
+    [Fact]
+    public void DispatchReachesWorkersAroundTheMomentTheyGoToSleep()
+    {
+        using var jobs = new JobCoordinator(4);
+        var total = 0;
+        Action<int> execute = _ => Interlocked.Increment(ref total);
+        for (var i = 0; i < 2000; i++)
+        {
+            jobs.DispatchWorkers(4, execute);
+            Assert.Equal((i + 1) * 4, Volatile.Read(ref total));
+            // Gaps from zero to well past the time that idle workers spin.
+            Thread.SpinWait(i % 200 * 10);
+            if (i % 500 == 0)
+                Thread.Sleep(2);
+        }
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(4)]

@@ -144,7 +144,8 @@ internal sealed unsafe class VulkanMemoryBlockPool(Vk vk, Device device)
     private const ulong DirectGeometryBlockSize = 2 * MaxPooledBufferBytes;
     private const ulong MaxPooledImageBytes = BlockSize / 2;
     // Separate buffer and optimal-tiling image pools by key so linear/optimal resources never violate bufferImageGranularity.
-    private readonly Dictionary<(uint MemoryTypeIndex, bool IsImage), VulkanMemoryBlock> _open = [];
+    // The block size separates resident buffers from staging, so one small resident buffer never retains a staging block.
+    private readonly Dictionary<(uint MemoryTypeIndex, bool IsImage, ulong Size), VulkanMemoryBlock> _open = [];
     private readonly List<VulkanMemoryBlock> _blocks = [];
 
     /// <summary>Binds <paramref name="handle"/> into a shared block, or returns false when the buffer is too large for one.</summary>
@@ -192,7 +193,7 @@ internal sealed unsafe class VulkanMemoryBlockPool(Vk vk, Device device)
         out ulong offset)
     {
         var alignment = Math.Max(rawAlignment, 1UL);
-        var key = (memoryTypeIndex, isImage);
+        var key = (memoryTypeIndex, isImage, blockSize);
 
         VulkanMemoryBlock? found = null;
         offset = 0;
@@ -211,6 +212,7 @@ internal sealed unsafe class VulkanMemoryBlockPool(Vk vk, Device device)
                 var candidate = _blocks[i];
                 if (candidate.MemoryTypeIndex == memoryTypeIndex &&
                     candidate.IsImage == isImage &&
+                    candidate.Size == blockSize &&
                     !ReferenceEquals(candidate, openBlock) &&
                     candidate.TryAllocate(size, alignment, out offset))
                 {
@@ -254,7 +256,7 @@ internal sealed unsafe class VulkanMemoryBlockPool(Vk vk, Device device)
         block.ReturnRange(offset, size);
         if (block.Live > 0)
             return;
-        var key = (block.MemoryTypeIndex, block.IsImage);
+        var key = (block.MemoryTypeIndex, block.IsImage, block.Size);
         if (_open.TryGetValue(key, out var open) && ReferenceEquals(open, block))
         {
             // The open block keeps its allocation and starts over once it is empty.
@@ -304,7 +306,7 @@ internal sealed unsafe class VulkanMemoryBlockPool(Vk vk, Device device)
     {
         vk.FreeMemory(device, block.Memory, null);
         _blocks.Remove(block);
-        var key = (block.MemoryTypeIndex, block.IsImage);
+        var key = (block.MemoryTypeIndex, block.IsImage, block.Size);
         if (_open.TryGetValue(key, out var open) && ReferenceEquals(open, block))
             _open.Remove(key);
     }

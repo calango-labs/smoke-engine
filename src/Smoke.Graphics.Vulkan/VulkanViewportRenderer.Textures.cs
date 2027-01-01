@@ -274,9 +274,9 @@ public sealed unsafe partial class VulkanViewportRenderer
             uniformBytes += MaterialStride(NeedsUniformTail(in material), _minUniformBufferOffsetAlignment);
         resources.MaterialUniforms.ExcludeFromMeshUsage = true;
         CreateBuffer(uniformBytes, BufferUsageFlags.UniformBufferBit,
-            MemoryPropertyFlags.HostVisibleBit | MemoryPropertyFlags.HostCoherentBit, ref resources.MaterialUniforms);
+            MemoryPropertyFlags.HostVisibleBit | MemoryPropertyFlags.HostCoherentBit, ref resources.MaterialUniforms, suballocate: true);
         void* mapped = null;
-        EnsureSuccess(_vk!.MapMemory(_device, resources.MaterialUniforms.Memory, 0,
+        EnsureSuccess(_vk!.MapMemory(_device, resources.MaterialUniforms.Memory, resources.MaterialUniforms.MemoryOffset,
             uniformBytes, 0, &mapped), "vkMapMemory(material uniforms)");
         try
         {
