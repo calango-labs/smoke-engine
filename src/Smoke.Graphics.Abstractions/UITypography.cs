@@ -219,6 +219,13 @@ public readonly struct UIPanelQuad
     {
     }
 
+    /// <summary>A solid panel rotated about its centre, with a border blended in over the pixels inside its edges.</summary>
+    public UIPanelQuad(Vector2 minPosition, Vector2 maxPosition, UIColorRgba fillColor, UIColorRgba borderColor,
+        float borderThickness, float rotationRadians)
+        : this(minPosition, maxPosition, fillColor, borderColor, borderThickness, rotationRadians, null, false, 0)
+    {
+    }
+
     /// <summary>Samples the UI image in a normalized UV rectangle (min U, min V, max U, max V).</summary>
     public UIPanelQuad(Vector2 minPosition, Vector2 maxPosition, Vector4 imageUv, UIColorRgba borderColor,
         float borderThickness, bool circular = false)

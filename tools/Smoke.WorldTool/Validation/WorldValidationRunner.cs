@@ -929,7 +929,12 @@ public static class WorldValidationRunner
             var sizeW = maxW - minW;
             var centerW = (minW + maxW) * 0.5f;
 
-            if (e.IsWalkable && e.MeshName is not null && e.MeshName.Contains("Ramp", StringComparison.OrdinalIgnoreCase))
+            if (e.HasMeshCollider)
+            {
+                if (e.MeshGeometry is { } mesh)
+                    AddWorldMesh(physics, mesh, e.SurfaceTag);
+            }
+            else if (e.IsWalkable && e.MeshName is not null && e.MeshName.Contains("Ramp", StringComparison.OrdinalIgnoreCase))
             {
                 var width = MathF.Max(sizeW.X, 0.05f);
                 var horizLen = MathF.Max(sizeW.Z, 0.05f);
@@ -950,6 +955,12 @@ public static class WorldValidationRunner
             }
         }
         return physics;
+    }
+
+    private static void AddWorldMesh(PhysicsWorld physics, ValidationMeshGeometry mesh, uint surfaceTag)
+    {
+        var indices = Array.ConvertAll(mesh.Indices, static index => (uint)index);
+        physics.AddStaticMesh(mesh.WorldVertices, indices, Vector3.Zero, Quaternion.Identity, surfaceTag: surfaceTag);
     }
 
     private static NavMeshWorld BuildNavMesh(
