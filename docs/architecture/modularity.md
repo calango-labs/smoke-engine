@@ -76,6 +76,7 @@ flowchart LR
         RT2[SmokeRuntime.RunMainLoop] -->|interface check| PCD[IPipelineCacheDiagnostics]
         VK2[VulkanViewportRenderer] -.implements.-> PCD
         Asset2[StaticModelAsset.LoadCooked] -->|cooked-only path| SM2[.smasset reader]
+        Asset3[SkinnedModelAsset.LoadCooked] -->|cooked-only path| SM3[.smchar reader]
         VkInit2[VulkanScenePipelines.Create] -->|on demand| Sk2[Skinned / Sky / Debug / HiZ / Culler]
     end
 ```
@@ -97,7 +98,7 @@ Enforced by `tests/Integration/Smoke.Platform.Tests/ArchitectureModularityTests.
 4. **Detach on removal of the last consumer.** When `Untrack` removes the last consumer, reset the core field to `null` so buffers are reclaimable and per-step/per-contact checks return to a single null check.
 5. **Maintain cheap presence counters for filter-driven paths.** `_vehicleBodyCount` and `_triggerColliderCount` guard lateral scraping and trigger callbacks so worlds without vehicles or triggers skip those branches completely.
 6. **Defer optional GPU pipelines and targets.** In `Smoke.Graphics.Vulkan`, create skinned, sky, debug-draw, Hi-Z, and GPU-culler pipelines only when the corresponding feature is active; start directional shadow map, local shadow atlas, and volumetric cloud shadow map as 1×1 placeholders and upgrade strictly before `vkBeginCommandBuffer` when enabled; avoid blocking static depth pre-pass on unused skinned pipelines.
-7. **Provide cooked-only asset entry points.** Offline GLB import and cooking tools live in `Smoke.Assets.Authoring` (`StaticModelAuthoring.LoadGlb`, `AnimationPackAuthoring.LoadGlb`, `GlbMeshImporter`, `SceneAssetCooker`, `SceneBuilder`, `SkinnedMeshFitter`, `SkinnedMeshMerge`, `MeshVertexCacheOptimizer`). `Smoke.Assets` and `Smoke.Runtime` never reference `Smoke.Assets.Authoring`, enforced by `ArchitectureModularityTests`.
+7. **Provide cooked-only asset entry points.** Offline GLB import and cooking tools live in `Smoke.Assets.Authoring` (`StaticModelAuthoring.LoadGlb`, `AnimationPackAuthoring.LoadGlb`, `GlbMeshImporter`, `SceneAssetCooker`, `SceneBuilder`, `SkinnedMeshFitter`, `SkinnedMeshMerge`, `MeshVertexCacheOptimizer`). `Smoke.Assets` and `Smoke.Runtime` never reference `Smoke.Assets.Authoring`, enforced by `ArchitectureModularityTests`. Games load cooked `.smasset`, `.smchar` and `.smanim` files. The `smoke model cook`, `smoke character cook` and `smoke animation cook` commands write them from GLB files.
 8. **Make optional Vulkan shader modules build-conditional.** `SmokeVolumetricFog=false`, `SmokeVolumetricClouds=false`, and `SmokeGrass=false` omit their C# pass files, partial hooks, and embedded `.spv` shaders as one unit (saving ~351 KiB in Native AOT `BeaconRun.exe`). `SmokeLakeWater=false` omits the `LakeWater` material shader the same way. Games that use the NuGet package set the same properties, which remove the features when the game is trimmed or published with Native AOT.
 
 ## Lifecycle & Thread-Ownership Rules

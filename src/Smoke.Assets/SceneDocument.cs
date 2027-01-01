@@ -424,10 +424,12 @@ public sealed record SpatialSceneDump(int Version, SpatialEntityDump[] Entities)
         JsonSerializer.Serialize(dump, AssetJsonContext.Default.SpatialSceneDump);
 }
 
-[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true)]
+// Vector components are fields. Without them, material colors such as AttenuationColor would load as zero.
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true, IncludeFields = true)]
 [JsonSerializable(typeof(SceneDocument))]
 [JsonSerializable(typeof(SceneMapMetadata))]
 [JsonSerializable(typeof(CookedModelMetadata))]
+[JsonSerializable(typeof(CookedCharacterMetadata))]
 [JsonSerializable(typeof(SpatialSceneDump))]
 [JsonSerializable(typeof(SpatialEntityDump))]
 [JsonSerializable(typeof(SpatialBounds))]

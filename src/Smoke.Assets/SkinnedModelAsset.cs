@@ -7,7 +7,7 @@ using System.Numerics;
 namespace Smoke.Assets;
 
 /// <summary>A skinned model with its skeleton, clips and sockets. Immutable, so any number of characters and threads can share one.</summary>
-public sealed class SkinnedModelAsset
+public sealed partial class SkinnedModelAsset
 {
     private const float MaximumBoundsStep = 1f / 30f;
 
@@ -31,9 +31,9 @@ public sealed class SkinnedModelAsset
     {
     }
 
-    /// <summary>Takes the arrays without copying them, so models made by <see cref="WithClips"/> share their images.</summary>
+    /// <summary>Takes the arrays without copying them, so models made by <see cref="WithClips"/> share their images. Measures the bounds when omitted.</summary>
     private SkinnedModelAsset(float boundsMargin, SkinnedMeshData mesh, Skeleton skeleton, RgbaTextureImage[] images,
-        MeshTexture[] textures, AnimationClip[] clips, AssetSocketBinding[] sockets)
+        MeshTexture[] textures, AnimationClip[] clips, AssetSocketBinding[] sockets, BoundingBox3? animatedBounds = null)
     {
         ArgumentNullException.ThrowIfNull(mesh);
         ArgumentNullException.ThrowIfNull(skeleton);
@@ -60,7 +60,7 @@ public sealed class SkinnedModelAsset
         _clips = clips;
         _sockets = sockets;
         BoundsMargin = boundsMargin;
-        AnimatedBounds = MeasureBounds();
+        AnimatedBounds = animatedBounds ?? MeasureBounds();
     }
 
     /// <summary>The mesh in its bind pose.</summary>

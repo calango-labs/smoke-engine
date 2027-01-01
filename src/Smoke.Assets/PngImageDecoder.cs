@@ -1,6 +1,7 @@
 using Smoke.Graphics.Abstractions;
 using System.Buffers.Binary;
 using System.IO.Compression;
+using System.Runtime.ExceptionServices;
 
 namespace Smoke.Assets;
 
@@ -20,7 +21,7 @@ public sealed class PngImageDecoder : IImageDecoder
     public RgbaTextureImage Decode(ImportedImage image, TextureColorSpace? colorSpace = null)
     {
         if (image.Format != ImportedImageFormat.Png)
-            throw new NotSupportedException($"The AOT PNG decoder does not decode {image.Format} image '{image.Name}'. Cook textures offline or use the editor decoder.");
+            throw new NotSupportedException($"Image '{image.Name}' is a {image.Format}. Convert it to PNG.");
         return Decode(image.Bytes.Span, image.Name, colorSpace ?? image.ColorSpace);
     }
 
@@ -35,7 +36,15 @@ public sealed class PngImageDecoder : IImageDecoder
                 result[i] = Decode(source[i], colorSpace ?? source[i].ColorSpace);
             return result;
         }
-        Parallel.For(0, source.Length, i => result[i] = Decode(source[i], colorSpace ?? source[i].ColorSpace));
+        try
+        {
+            Parallel.For(0, source.Length, i => result[i] = Decode(source[i], colorSpace ?? source[i].ColorSpace));
+        }
+        catch (AggregateException exception)
+        {
+            // Callers tell a corrupt image from an unsupported one by the exception type.
+            ExceptionDispatchInfo.Throw(exception.Flatten().InnerExceptions[0]);
+        }
         return result;
     }
 

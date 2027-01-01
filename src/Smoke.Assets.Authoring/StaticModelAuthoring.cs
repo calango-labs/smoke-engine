@@ -3,7 +3,7 @@ using Smoke.Assets.Gltf;
 namespace Smoke.Assets;
 
 /// <summary>Authoring-time GLB import entry points kept out of the runtime <c>Smoke.Assets</c> assembly.</summary>
-public static class StaticModelAuthoring
+public static partial class StaticModelAuthoring
 {
     /// <summary>Loads a source GLB or a cooked model for scene projection.</summary>
     public static StaticModelAsset Load(string path) =>

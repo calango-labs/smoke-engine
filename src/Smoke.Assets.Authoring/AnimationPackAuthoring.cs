@@ -9,7 +9,10 @@ public static class AnimationPackAuthoring
     public static AnimationPack LoadGlb(string path, HumanoidRigProfile? profile = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        var pack = AnimationPack.FromScene(GlbMeshImporter.LoadScene(path), profile: profile);
+        var scene = GlbMeshImporter.LoadScene(path);
+        if (scene.Skins.IsEmpty)
+            throw new InvalidDataException($"'{path}' has no skeleton. Export the clips with their armature and skin.");
+        var pack = AnimationPack.FromScene(scene, profile: profile);
         var directionPath = Path.ChangeExtension(path, ".direction-only.txt");
         if (File.Exists(directionPath))
             pack._directionOnlyJoints = File.ReadAllLines(directionPath);
