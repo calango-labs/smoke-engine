@@ -15,6 +15,10 @@ public sealed class NetworkServer : IDisposable
 {
     private const int MaxDatagramsPerUpdate = 2048;
     private const int MaxKeyExchangesPerUpdate = 4;
+    private const int MaxAuthFailures = 4;
+    private const int MinDatagramShare = 64;
+    // Datagrams beyond a client's share are dropped unread and do not count, up to this many received in all.
+    private const int MaxReceivesPerUpdate = 4 * MaxDatagramsPerUpdate;
     private const int MinHandshakes = 32;
 
     /// <summary>A handshake with an address that answered the challenge.</summary>
@@ -24,7 +28,8 @@ public sealed class NetworkServer : IDisposable
         public required long Started { get; init; }
         public required byte[] Hello { get; init; }
         public required byte[] ServerHello { get; init; }
-        public KeySchedule? Keys; // Null once the handshake is decided.
+        public KeySchedule? Keys; // Null once the handshake is decided or abandoned.
+        public int Failures;
         public byte[]? Refusal;
         public byte[]? Auth; // The message that was accepted.
         public int ConnectionId;
@@ -34,7 +39,8 @@ public sealed class NetworkServer : IDisposable
     private readonly IDatagramTransport _transport;
     private readonly INetworkAuthenticator? _authenticator;
     private readonly NetworkServerKey? _key;
-    private readonly EventQueue _events = new();
+    private readonly EventQueue _events;
+    private readonly int _datagramShare;
     private readonly Connection?[] _connections;
     private readonly NetworkPlayer[] _players;
     private readonly Handshake?[] _handshakes;
@@ -71,6 +77,8 @@ public sealed class NetworkServer : IDisposable
         _transport = transport;
         _authenticator = authenticator;
         _key = key;
+        _events = new EventQueue(options.MaxClients);
+        _datagramShare = Math.Max(MinDatagramShare, MaxDatagramsPerUpdate / options.MaxClients);
         _connections = new Connection?[options.MaxClients];
         _players = new NetworkPlayer[options.MaxClients];
         _handshakes = new Handshake?[Math.Max(MinHandshakes, 2 * options.MaxClients)];
@@ -128,9 +136,12 @@ public sealed class NetworkServer : IDisposable
         for (var i = 0; i < _handshakes.Length; i++)
             if (_handshakes[i] is { } handshake && _now - handshake.Started > _options.Timeout.Ticks)
                 Forget(i);
-        for (var i = 0; i < MaxDatagramsPerUpdate && _transport.TryReceive(_receive, out _from, out var length); i++)
-            if (length is > 0 and <= Wire.MaxDatagramSize)
-                Handle(_receive.AsSpan(0, length));
+        foreach (var connection in _connections)
+            connection?.BeginUpdate();
+        for (int received = 0, handled = 0; received < MaxReceivesPerUpdate && handled < MaxDatagramsPerUpdate &&
+             _transport.TryReceive(_receive, out _from, out var length); received++)
+            if (length is <= 0 or > Wire.MaxDatagramSize || Handle(_receive.AsSpan(0, length)))
+                handled++;
 
         for (var i = 0; i < _connections.Length; i++)
         {
@@ -226,32 +237,36 @@ public sealed class NetworkServer : IDisposable
         return new UdpDatagramTransport(endPoint);
     }
 
-    private void Handle(ReadOnlySpan<byte> packet)
+    // False for a datagram dropped because its client had its share.
+    private bool Handle(ReadOnlySpan<byte> packet)
     {
         switch (packet[0])
         {
             case Wire.Hello when packet.Length == Wire.HelloSize:
                 HandleHello(packet);
-                return;
+                return true;
             case Wire.Response when packet.Length == Wire.HelloSize:
                 HandleResponse(packet);
-                return;
+                return true;
             case Wire.Auth when packet.Length is >= Wire.MinAuthSize and <= Wire.MaxAuthSize:
                 HandleAuth(packet);
-                return;
+                return true;
         }
 
         var index = IndexOf(_from);
         if (index < 0)
-            return;
+            return true;
         var connection = _connections[index]!;
+        if (!connection.TakeDatagram(_datagramShare))
+            return false;
         var valid = connection.Receive(packet, _now, out var disconnect);
         if (_connections[index] != connection)
-            return; // Handling the datagram dropped the client.
+            return true; // Handling the datagram dropped the client.
         if (disconnect is not null)
             Close(index, NetworkDisconnectReason.ClosedByRemote);
         else if (!valid)
             Close(index, NetworkDisconnectReason.ProtocolError, NetworkDisconnectReason.ProtocolError);
+        return true;
     }
 
     private void HandleHello(ReadOnlySpan<byte> packet)
@@ -323,7 +338,8 @@ public sealed class NetworkServer : IDisposable
             KeySchedule.WritePublicKey(ephemeral, serverHello.AsSpan(Wire.ServerKeyOffset));
             var agreement = KeySchedule.Agree(ephemeral, peer);
             var identity = IsPinned(packet) ? _key!.Agree(peer) : [];
-            keys = new KeySchedule(packet, serverHello.AsSpan(0, Wire.ServerHelloTagOffset), agreement, identity);
+            var serverKey = IsPinned(packet) ? _key!.PublicKey.Span : default;
+            keys = new KeySchedule(serverKey, packet, serverHello.AsSpan(0, Wire.ServerHelloTagOffset), agreement, identity);
             CryptographicOperations.ZeroMemory(agreement);
             CryptographicOperations.ZeroMemory(identity);
         }
@@ -376,19 +392,42 @@ public sealed class NetworkServer : IDisposable
             return;
         }
 
-        var keys = handshake.Keys!;
+        if (handshake.Keys is not { } keys)
+            return; // Abandoned after too many failures.
         var length = Wire.ReadU16(packet, 9);
         if (packet.Length != Wire.MinAuthSize + length)
             return;
-        var header = packet[..Wire.AuthHeaderSize];
-        var sealedCredential = packet.Slice(Wire.AuthHeaderSize, length + KeySchedule.TagSize);
         Span<byte> credential = stackalloc byte[ConnectCredentials.MaxDataSize];
-        credential = credential[..length];
-        if (!keys.TryOpenCredential(header, sealedCredential, credential))
-            return;
-
         Span<byte> secret = stackalloc byte[ConnectCredentials.SecretSize];
         secret.Clear();
+        try
+        {
+            Admit(handshake, keys, salt, packet, credential[..length], secret);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(credential);
+            CryptographicOperations.ZeroMemory(secret);
+        }
+    }
+
+    // The caller clears the credential and secret.
+    private void Admit(Handshake handshake, KeySchedule keys, ulong salt, ReadOnlySpan<byte> packet, Span<byte> credential,
+        Span<byte> secret)
+    {
+        var header = packet[..Wire.AuthHeaderSize];
+        var sealedCredential = packet.Slice(Wire.AuthHeaderSize, credential.Length + KeySchedule.TagSize);
+        if (!keys.TryOpenCredential(header, sealedCredential, credential))
+        {
+            // Each failure costs a decryption, so stop listening. The client starts over.
+            if (++handshake.Failures >= MaxAuthFailures)
+            {
+                keys.Dispose();
+                handshake.Keys = null;
+            }
+            return;
+        }
+
         var player = default(NetworkPlayer);
         if (_authenticator is not null && !_authenticator.TryAuthenticate(credential, secret, out player))
         {
@@ -398,7 +437,6 @@ public sealed class NetworkServer : IDisposable
 
         Span<byte> transcript = stackalloc byte[KeySchedule.HashSize];
         var channel = keys.Derive(packet[..^KeySchedule.TagSize], secret, isServer: true, transcript);
-        CryptographicOperations.ZeroMemory(secret);
         if (!channel.VerifyProof(transcript, packet[^KeySchedule.TagSize..]))
         {
             channel.Dispose();

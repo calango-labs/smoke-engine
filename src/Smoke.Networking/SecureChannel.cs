@@ -11,11 +11,15 @@ internal sealed class SecureChannel : IDisposable
     /// <summary>How far behind the newest counter a datagram may arrive.</summary>
     public const int ReplayWindow = 1024;
 
+    /// <summary>Failed decryptions after which the rest of an update's datagrams are dropped unread.</summary>
+    public const int MaxFailuresPerUpdate = 64;
+
     private readonly AesGcm _send;
     private readonly AesGcm _receive;
     private readonly ulong[] _seen = new ulong[ReplayWindow / 64];
     private ulong _next;
     private ulong _newest;
+    private int _failures;
     private bool _disposed;
 
     public SecureChannel(AesGcm send, AesGcm receive)
@@ -45,7 +49,7 @@ internal sealed class SecureChannel : IDisposable
     {
         counter = 0;
         length = datagram.Length - Wire.Overhead;
-        if (_disposed || length < 0 || length > payload.Length)
+        if (_disposed || length < 0 || length > payload.Length || _failures >= MaxFailuresPerUpdate)
             return false;
         counter = Wire.ReadU64(datagram, 1);
         if (!IsNew(counter))
@@ -59,11 +63,15 @@ internal sealed class SecureChannel : IDisposable
         }
         catch (AuthenticationTagMismatchException)
         {
+            _failures++;
             return false;
         }
         Mark(counter);
         return true;
     }
+
+    /// <summary>Starts the failure allowance of a new update.</summary>
+    public void ResetFailures() => _failures = 0;
 
     /// <summary>The client's proof that it derived the keys. It takes the first counter.</summary>
     public void SealProof(ReadOnlySpan<byte> transcript, Span<byte> tag)

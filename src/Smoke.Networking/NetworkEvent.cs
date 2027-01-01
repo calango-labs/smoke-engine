@@ -47,7 +47,8 @@ public enum NetworkDisconnectReason : byte
 public readonly struct NetworkEvent
 {
     internal NetworkEvent(NetworkEventType type, int connectionId, NetworkDelivery delivery,
-        NetworkDisconnectReason reason, byte[]? buffer, int length)
+        NetworkDisconnectReason reason, byte[]? buffer, int length,
+        EventQuota? quota = null)
     {
         Type = type;
         ConnectionId = connectionId;
@@ -55,6 +56,7 @@ public readonly struct NetworkEvent
         Reason = reason;
         Buffer = buffer;
         Length = length;
+        Quota = quota;
     }
 
     public NetworkEventType Type { get; }
@@ -75,4 +77,5 @@ public readonly struct NetworkEvent
 
     internal byte[]? Buffer { get; }
     internal int Length { get; }
+    internal EventQuota? Quota { get; } // The connection a message is charged to.
 }

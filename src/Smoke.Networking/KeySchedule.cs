@@ -19,14 +19,16 @@ internal sealed class KeySchedule : IDisposable
     private readonly AesGcm _server;
     private readonly AesGcm _client;
 
+    /// <param name="serverKey">The server's long-term public key, or empty when the client pins none.</param>
     /// <param name="hello">The client's whole hello with its cookie.</param>
     /// <param name="serverHello">The server's hello without its tag.</param>
     /// <param name="ephemeral">The agreement of the two ephemeral keys.</param>
     /// <param name="identity">The agreement with the server's long-term key, or empty when the client pins none.</param>
-    public KeySchedule(ReadOnlySpan<byte> hello, ReadOnlySpan<byte> serverHello, ReadOnlySpan<byte> ephemeral,
+    public KeySchedule(ReadOnlySpan<byte> serverKey, ReadOnlySpan<byte> hello, ReadOnlySpan<byte> serverHello, ReadOnlySpan<byte> ephemeral,
         ReadOnlySpan<byte> identity)
     {
-        Absorb("Smoke.Net handshake 1"u8, hello);
+        Absorb("Smoke.Net handshake 1"u8, serverKey);
+        Absorb(_transcript, hello);
         Absorb(_transcript, serverHello);
 
         Span<byte> material = stackalloc byte[2 * HashSize];

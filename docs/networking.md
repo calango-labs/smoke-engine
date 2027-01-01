@@ -255,7 +255,8 @@ Suite 1 of handshake version 1 is ECDH over NIST P-256, HKDF with SHA-256, and A
 Key schedule, where `||` concatenates, `DH(a, B)` is SHA-256 of the X coordinate of the shared point, `e` and `E` are the client's and server's ephemeral keys and `S` the server's long-term key:
 
 ```text
-h1  = SHA256("Smoke.Net handshake 1" || Response)                 the whole datagram
+h0  = SHA256("Smoke.Net handshake 1" || S)                        S only when flag bit 0 is set
+h1  = SHA256(h0 || Response)                                      the whole datagram
 h2  = SHA256(h1 || ServerHello without its tag)
 ikm = DH(e, E) || DH(e, S)                                        the second part only when flag bit 0 is set
 hs  = HKDF-Extract(salt = h2, ikm)
@@ -276,11 +277,11 @@ proof tag = AES-GCM(c2s, nonce 0, plaintext empty, aad = h4)
 
 The Hello and Challenge are not in the transcript. The Response repeats every field of the Hello and carries the cookie, so altering either side's view of them changes the keys or gets no answer. The handshake version, suite, game version, protocol id, settings signatures, salt, flags and both ephemeral keys are therefore bound to the keys, and a downgrade fails.
 
-A connected datagram is `type u8, counter u64, ciphertext, tag (16)`. The nonce is four zero bytes and the counter. The type and counter are the associated data. Each direction has its own key and counter, which grows with every datagram sealed, including retransmissions and repeated disconnects; the client's proof takes its counter 0. A receiver accepts a counter once, and no counter 1024 or more behind the newest. A datagram that fails either check is dropped without effect. A repeated handshake message is sent byte for byte as before, so no nonce seals two plaintexts.
+A connected datagram is `type u8, counter u64, ciphertext, tag (16)`. The nonce is four zero bytes and the counter. The type and counter are the associated data. Each direction has its own key and counter, which grows with every datagram sealed, including retransmissions and repeated disconnects; the client's proof takes its counter 0. A receiver accepts a counter once, and no counter 1024 or more behind the newest. A datagram that fails either check is dropped without effect. A repeated ServerHello, Auth or Refused is sent byte for byte as before, and a repeated Accept is sealed again with a new counter, so no nonce seals two plaintexts.
 
 The token is `format u8 (1), id (16, random), expiry i64 (Unix ms), ciphertext, tag (16)`. The ciphertext holds the player id u64, the secret (32) and the user data. Its key is `HKDF-SHA256(ikm = shared key, salt = id, info = "Smoke.Net connect token 1")`, its nonce zero, and its associated data the first 25 bytes followed by the protocol id u32.
 
-The server keeps one handshake for each address and at most `max(32, 2 * MaxClients)`, replacing the oldest, and forgets each after the timeout. In one `Update` it does at most four key exchanges, and one for each address. A client that has a Challenge and gets no further for half the timeout starts over with a new salt and ephemeral key.
+The server keeps one handshake for each address and at most `max(32, 2 * MaxClients)`, replacing the oldest, and forgets each after the timeout. In one `Update` it does at most four key exchanges, and one for each address. After four Auth messages of a handshake fail to decrypt, it ignores that handshake's Auth. A client that has a Challenge and gets no further for half the timeout starts over with a new salt and ephemeral key.
 
 New primitives, including a post-quantum or hybrid key exchange, get a new suite byte. A post-quantum key is larger than these messages, so that suite also changes their layout and needs a new handshake version.
 
@@ -288,6 +289,7 @@ New primitives, including a post-quantum or hybrid key exchange, get a new suite
 
 - **Man in the middle without a pinned key or a token secret**, as above.
 - **Denial of service.** An attacker on the path can drop or alter datagrams. One with a few real addresses can use up the key exchanges of each update or the handshake slots and delay joins. Denied messages are not authenticated: an attacker who sees a client's Hello can make the connect fail. A flood of datagrams still costs receive time. Rate limit at the network edge.
+- **Floods from a connected client or its address.** Each connection has a share of the events waiting for `TryReceive` (an equal part, at least 64 events and 256 KiB of buffers) and, on a server, of each update's datagrams (an equal part of 2048, at least 64). Beyond them unreliable messages are dropped and reliable ones wait. The socket's receive buffer and the 8192 datagrams a server reads in one update remain shared, so a fast enough sender still delays or loses the others' datagrams. Whoever can spoof a client's address can use up its share, and after 64 datagrams of a connection fail to decrypt in one update the rest of that update's are dropped unread. The connection is not closed, but times out if this never stops.
 - **Traffic analysis.** Addresses, sizes, timing, message types and counters are visible. The Hello shows the game and its versions.
 - **Endpoints.** A modified client holds its own keys and can send anything, so validate input. Encryption is no anti-cheat.
 - **Stolen secrets.** Whoever has the shared key can issue tokens. Whoever has a token and its secret can join once, as that player, before it expires. Whoever has the server key can pose as the server to clients that pin it, but cannot decrypt recorded connections, because each uses ephemeral keys.

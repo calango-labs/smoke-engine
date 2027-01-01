@@ -398,6 +398,25 @@ public sealed class SecurityTests
     }
 
     [Fact]
+    public void ThePinnedKeyIsPartOfTheTranscript()
+    {
+        var hello = new byte[Wire.HelloSize];
+        var serverHello = new byte[Wire.ServerHelloTagOffset];
+        var agreement = new byte[32];
+        var tag = new byte[KeySchedule.TagSize];
+        var pinned = new byte[KeySchedule.PublicKeySize];
+        using var server = new KeySchedule(pinned, hello, serverHello, agreement, agreement);
+        server.SealServerHello(tag);
+        var other = pinned.ToArray();
+        other[0] = 1;
+
+        using var same = new KeySchedule(pinned, hello, serverHello, agreement, agreement);
+        using var different = new KeySchedule(other, hello, serverHello, agreement, agreement);
+        Assert.True(same.VerifyServerHello(tag));
+        Assert.False(different.VerifyServerHello(tag));
+    }
+
+    [Fact]
     public void CredentialsAreChecked()
     {
         var options = new NetworkOptions { ProtocolId = ProtocolId };

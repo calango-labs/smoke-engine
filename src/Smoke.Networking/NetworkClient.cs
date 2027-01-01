@@ -24,13 +24,14 @@ public sealed class NetworkClient : IDisposable
     private const long RetryInterval = 100 * TimeSpan.TicksPerMillisecond;
 
     private readonly NetworkOptions _options;
-    private readonly EventQueue _events = new();
+    private readonly EventQueue _events = new(1);
     private readonly byte[] _receive = new byte[64 * 1024];
     private readonly byte[] _hello = new byte[Wire.HelloSize];
     private readonly byte[] _auth = new byte[Wire.MaxAuthSize];
     private readonly byte[] _secret = new byte[ConnectCredentials.SecretSize];
     private byte[] _credential = [];
     private ECDiffieHellman? _pinned; // The server's long-term public key, when the game gives one.
+    private byte[] _pinnedBytes = [];
     private ECDiffieHellman? _ephemeral;
     private KeySchedule? _keys;
     private SecureChannel? _channel; // The connection's keys until it exists.
@@ -171,6 +172,7 @@ public sealed class NetworkClient : IDisposable
         }
         Forget();
         _pinned = pinned;
+        _pinnedBytes = publicKey.ToArray();
         _credential = data.ToArray();
         secret.Span.CopyTo(_secret);
     }
@@ -222,6 +224,8 @@ public sealed class NetworkClient : IDisposable
         ArgumentOutOfRangeException.ThrowIfLessThan(elapsed, TimeSpan.Zero);
         _now += elapsed.Ticks;
         _replication?.Advance(elapsed);
+        _connection?.BeginUpdate();
+        _channel?.ResetFailures();
         for (var i = 0; i < MaxDatagramsPerUpdate && State != NetworkClientState.Disconnected &&
              _transport!.TryReceive(_receive, out var from, out var length); i++)
             if (length is > 0 and <= Wire.MaxDatagramSize && from == _server)
@@ -380,7 +384,7 @@ public sealed class NetworkClient : IDisposable
                 using var pinned = _pinned.PublicKey;
                 identity = KeySchedule.Agree(_ephemeral!, pinned);
             }
-            keys = new KeySchedule(_hello, packet[..Wire.ServerHelloTagOffset], agreement, identity);
+            keys = new KeySchedule(_pinnedBytes, _hello, packet[..Wire.ServerHelloTagOffset], agreement, identity);
             CryptographicOperations.ZeroMemory(agreement);
             CryptographicOperations.ZeroMemory(identity);
         }
@@ -429,6 +433,7 @@ public sealed class NetworkClient : IDisposable
         DiscardKeys();
         _pinned?.Dispose();
         _pinned = null;
+        _pinnedBytes = [];
         CryptographicOperations.ZeroMemory(_credential);
         CryptographicOperations.ZeroMemory(_secret);
         _credential = [];

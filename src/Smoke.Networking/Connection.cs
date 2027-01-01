@@ -50,6 +50,8 @@ internal sealed class Connection : IDisposable
     private ushort _expected;
     private bool _ackPending;
 
+    private readonly EventQuota _quota = new();
+    private int _datagrams; // Taken in this update.
     private ulong _unreliableNewest; // Counters grow in the order sent, so they also order unreliable messages.
     private long _smoothedRtt;
     private long _rttVariation;
@@ -80,6 +82,15 @@ internal sealed class Connection : IDisposable
     public IPredictionSink? Prediction { get; set; }
 
     public int QueuedFragments => Queued;
+
+    public void BeginUpdate()
+    {
+        _datagrams = 0;
+        _channel.ResetFailures();
+    }
+
+    /// <summary>False once this peer had its share of the update's datagrams.</summary>
+    public bool TakeDatagram(int share) => _datagrams++ < share;
 
     private int Queued => (ushort)(_sendNext - _sendBase);
 
@@ -145,10 +156,10 @@ internal sealed class Connection : IDisposable
         switch (type)
         {
             case Wire.Unreliable:
-                if (counter > _unreliableNewest && _events.CanAccept(payload.Length))
+                if (counter > _unreliableNewest && _events.CanAccept(_quota, payload.Length))
                 {
                     _unreliableNewest = counter;
-                    _events.Message(Id, NetworkDelivery.Unreliable, payload);
+                    _events.Message(_quota, Id, NetworkDelivery.Unreliable, payload);
                 }
                 return true;
             case Wire.Reliable when payload.Length >= Wire.ReliableHeaderSize:
@@ -189,7 +200,7 @@ internal sealed class Connection : IDisposable
             var total = _assembled + incoming.Length;
             if (total > _assembly.Length)
                 return false;
-            if (incoming.Last && !(incoming.Replication ? Replication?.CanAccept ?? true : _events.CanAccept(total)))
+            if (incoming.Last && !(incoming.Replication ? Replication?.CanAccept ?? true : _events.CanAccept(_quota, total)))
                 return true;
             _receiveData.AsSpan(slot * FragmentSize, incoming.Length).CopyTo(_assembly.AsSpan(_assembled));
             _incoming[slot] = default;
@@ -200,7 +211,7 @@ internal sealed class Connection : IDisposable
                 if (incoming.Replication)
                     Replication?.ReceiveReliable(Id, _assembly.AsSpan(0, total));
                 else
-                    _events.Message(Id, NetworkDelivery.ReliableOrdered, _assembly.AsSpan(0, total));
+                    _events.Message(_quota, Id, NetworkDelivery.ReliableOrdered, _assembly.AsSpan(0, total));
                 _assembled = 0;
             }
             else
