@@ -11,7 +11,6 @@ internal static unsafe class VulkanShaderLoader
         Vk vk,
         Device device,
         string resourceName,
-        System.Reflection.Assembly? assembly = null,
         string? overrideDirectory = null)
     {
         byte[] code;
@@ -30,7 +29,7 @@ internal static unsafe class VulkanShaderLoader
             }
         }
 
-        using var stream = (assembly ?? typeof(VulkanShaderLoader).Assembly).GetManifestResourceStream(resourceName)
+        using var stream = typeof(VulkanShaderLoader).Assembly.GetManifestResourceStream(resourceName)
             ?? throw new InvalidOperationException($"Embedded shader resource '{resourceName}' was not found.");
         code = new byte[stream.Length];
         stream.ReadExactly(code);

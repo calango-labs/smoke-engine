@@ -44,7 +44,7 @@ Use uppercase D for dimensionality in C# identifiers and file names, including c
 
 ## Review changes
 
-Read [.github/copilot-instructions.md](.github/copilot-instructions.md) and the applicable [module instructions](.github/instructions) when reviewing changes. Keep the generated CodeRabbit configuration synchronized with `./tools/scripts/review-guidance.ps1`. Follow [verification](docs/verification.md) for base comparisons and optional feature budgets.
+Read [.github/copilot-instructions.md](.github/copilot-instructions.md) and the applicable [module instructions](.github/instructions) when reviewing changes. Keep the generated CodeRabbit configuration synchronized with `./.github/scripts/review-guidance.ps1`. Follow [verification](docs/verification.md) for base comparisons and optional feature budgets.
 
 ## Verify the change
 

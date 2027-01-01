@@ -8,10 +8,9 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+. "$PSScriptRoot/gameplay-probe.ps1"
 
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../..')).Path
-$projectDir = Join-Path $PSScriptRoot 'Bench.OptionalGameplay'
-$csprojPath = Join-Path $projectDir 'Bench.OptionalGameplay.csproj'
 $benchRoot = Join-Path $repoRoot 'work/modular-capabilities-bench'
 if ([string]::IsNullOrWhiteSpace($RunId)) {
     $RunId = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + ([guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -22,37 +21,11 @@ New-Item -ItemType Directory -Force -Path $runRoot | Out-Null
 function Publish-And-Check {
     param(
         [string]$ProbeName,
-        [string]$AssemblyName,
         [string[]]$RequiredPatterns,
         [string[]]$ForbiddenPatterns
     )
-    $nativeDir = Join-Path $projectDir 'obj/Release/net11.0/win-x64/native'
-    $mapPath = Join-Path $nativeDir "$AssemblyName.map.xml"
-    if (Test-Path -LiteralPath $nativeDir) {
-        Get-ChildItem -LiteralPath $nativeDir -Filter "$AssemblyName.*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-    }
-
-    $outDir = Join-Path $runRoot $ProbeName
-    $startUtc = [datetime]::UtcNow
-    & dotnet publish $csprojPath -c Release -r win-x64 --self-contained -p:TrimMode=full -o $outDir "-p:Probe=$ProbeName" | Out-Host
-    if ($LASTEXITCODE) { throw "$ProbeName publish failed (exit=$LASTEXITCODE)" }
-
-    $exePath = Join-Path $outDir "$AssemblyName.exe"
-    $rawJson = & $exePath
-    if ($LASTEXITCODE) { throw "$ProbeName execution failed (exit=$LASTEXITCODE)" }
-    $metrics = $rawJson | ConvertFrom-Json
-    $exeBytes = (Get-Item -LiteralPath $exePath).Length
-
-    if (-not (Test-Path -LiteralPath $mapPath -PathType Leaf)) {
-        throw "Map not found for $ProbeName at $mapPath"
-    }
-    $mapItem = Get-Item -LiteralPath $mapPath
-    if ($mapItem.LastWriteTimeUtc -lt $startUtc.AddSeconds(-2)) {
-        throw "Stale map detected for $ProbeName at $mapPath"
-    }
-
-    [xml]$doc = Get-Content -LiteralPath $mapPath -Raw
-    $nodes = $doc.ObjectNodes.ChildNodes
+    $probe = Invoke-GameplayProbe -ProbeName $ProbeName -OutputDir (Join-Path $runRoot $ProbeName)
+    $nodes = $probe.Nodes
     $nodeNames = @($nodes | ForEach-Object { $_.Name })
 
     $requiredCounts = [ordered]@{}
@@ -74,33 +47,30 @@ function Publish-And-Check {
     }
 
     $archivedMap = Join-Path $runRoot "$ProbeName.map.xml"
-    Copy-Item -LiteralPath $mapPath -Destination $archivedMap -Force
+    Copy-Item -LiteralPath $probe.Map.FullName -Destination $archivedMap -Force
 
     return [ordered]@{
         probe = $ProbeName
-        executableBytes = $exeBytes
+        executableBytes = $probe.ExecutableBytes
         archivedMapPath = $archivedMap
         requiredSymbols = $requiredCounts
         forbiddenSymbols = $forbiddenCounts
-        metrics = $metrics
+        metrics = $probe.Metrics
     }
 }
 
 $residency = Publish-And-Check `
     -ProbeName 'ResidencyOnly' `
-    -AssemblyName 'Bench.ResidencyOnly' `
     -RequiredPatterns @('SceneResidencyController') `
     -ForbiddenPatterns @('ModularEquipmentAssembly', 'EquipmentUpgradeTracker', 'EncounterDirector', 'CinematicSequencer')
 
 $equipment = Publish-And-Check `
     -ProbeName 'EquipmentOnly' `
-    -AssemblyName 'Bench.EquipmentOnly' `
     -RequiredPatterns @('ModularEquipmentAssembly', 'EquipmentUpgradeTracker') `
     -ForbiddenPatterns @('SceneResidencyController', 'StageCatalog', 'StageTransitionCoordinator', 'EncounterDirector', 'CinematicSequencer')
 
 $integrated = Publish-And-Check `
     -ProbeName 'IntegratedLoop' `
-    -AssemblyName 'Bench.IntegratedLoop' `
     -RequiredPatterns @('SceneResidencyController', 'StageTransitionCoordinator', 'CheckpointCoordinator', 'WorldSequenceRunner', 'ModularEquipmentAssembly', 'EquipmentUpgradeTracker', 'ImpactResolver', 'EncounterDirector', 'CinematicSequencer') `
     -ForbiddenPatterns @()
 
@@ -117,10 +87,5 @@ $report = [ordered]@{
     integratedLoop = $integrated
 }
 
-$json = $report | ConvertTo-Json -Depth 12
-$runReport = Join-Path $runRoot 'report.json'
-$latestReport = Join-Path $benchRoot 'report.json'
-Set-Content -LiteralPath $runReport -Value $json
-Set-Content -LiteralPath $latestReport -Value $json
-Write-Output "Wrote modular capabilities report to $runReport"
+Write-ProbeReport $report $runRoot $benchRoot
 Write-Output "ResidencyOnly: $($residency.executableBytes) B | EquipmentOnly: $($equipment.executableBytes) B | IntegratedLoop: $($integrated.executableBytes) B"

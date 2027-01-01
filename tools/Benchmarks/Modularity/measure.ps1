@@ -1,7 +1,7 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$Label,
-    [string]$OutDir = "tools/Benchmarks/Modularity/results",
+    [string]$OutDir = "work/modularity",
     [switch]$IncludeTools
 )
 
@@ -11,24 +11,23 @@ $outPath = Join-Path $repoRoot $OutDir
 New-Item -ItemType Directory -Force -Path $outPath | Out-Null
 $reportFile = Join-Path $outPath "$Label.txt"
 
-$projects = @(
-    "tools/Benchmarks/Modularity/Bench.MinimalAot.cs",
-    "tools/Benchmarks/Modularity/Bench.CoreMath.cs",
-    "tools/Benchmarks/Modularity/Bench.PhysicsEmpty.cs",
-    "tools/Benchmarks/Modularity/Bench.PhysicsRigidBodies.cs",
-    "tools/Benchmarks/Modularity/Bench.PhysicsCharacters.cs",
-    "tools/Benchmarks/Modularity/Bench.PhysicsVehiclesNoContacts.cs",
-    "tools/Benchmarks/Modularity/Bench.PhysicsVehiclesWithContacts.cs",
-    "tools/Benchmarks/Modularity/Bench.PhysicsFull.cs"
-)
+# RuntimeMetrics runs separately below. Fail if a native probe loses its AOT setting.
+function Get-NativeApps($Directory, $Pattern) {
+    $apps = @(Get-ChildItem -LiteralPath $Directory -File -Filter $Pattern |
+        Where-Object Name -ne 'Bench.RuntimeMetrics.cs' |
+        Sort-Object Name)
+    if (!$apps.Count) { throw "No Native AOT applications in $Directory" }
+    foreach ($app in $apps) {
+        if (!(Select-String -LiteralPath $app.FullName -Pattern '^#:property\s+PublishAot=true\s*$' -Quiet)) {
+            throw "Expected #:property PublishAot=true in $($app.Name)"
+        }
+        $app
+    }
+}
 
+$projects = @(Get-NativeApps $PSScriptRoot 'Bench.*.cs')
 if ($IncludeTools) {
-    $projects += @(
-        "tools/Aot/Smoke.Audio.Aot.cs",
-        "tools/Aot/Smoke.Networking.Aot.cs",
-        "tools/Aot/Smoke.Physics.Aot.cs",
-        "tools/Aot/Smoke.Platform.Aot.cs"
-    )
+    $projects += Get-NativeApps (Join-Path $repoRoot 'tools/Aot') '*.Aot.cs'
 }
 
 $lines = [System.Collections.Generic.List[string]]::new()
@@ -38,8 +37,8 @@ $lines.Add("SDK: $(dotnet --version)")
 $lines.Add("")
 
 foreach ($proj in $projects) {
-    $fullProj = Join-Path $repoRoot $proj
-    $name = [System.IO.Path]::GetFileNameWithoutExtension($proj)
+    $fullProj = $proj.FullName
+    $name = $proj.BaseName
     $pubDir = Join-Path $outPath "publish\$Label\$name"
     Write-Host "Publishing $name..."
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -86,7 +85,7 @@ foreach ($proj in $projects) {
 
 $lines.Add("")
 Write-Host "Running Bench.RuntimeMetrics..."
-$rtOut = & dotnet run -c Release --no-launch-profile --file (Join-Path $repoRoot "tools/Benchmarks/Modularity/Bench.RuntimeMetrics.cs") 2>&1
+$rtOut = & dotnet run -c Release --no-launch-profile --file (Join-Path $PSScriptRoot "Bench.RuntimeMetrics.cs") 2>&1
 if ($LASTEXITCODE) { throw ($rtOut -join [Environment]::NewLine) }
 foreach ($l in $rtOut) { $lines.Add("$l") }
 

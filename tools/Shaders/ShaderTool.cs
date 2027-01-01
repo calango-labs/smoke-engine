@@ -40,9 +40,6 @@ static void Compile(string root)
     var validator = FindTool("spirv-val") ?? throw new FileNotFoundException("Install spirv-val from SPIRV-Tools.");
     var directory = Path.Combine(root, ShaderCookManifest.DirectoryPath);
     var shaders = ShaderCookManifest.Shaders(directory).ToArray();
-    if (Directory.Exists(Path.Combine(root, "tools/Smoke.Graphics.Aot")))
-        shaders = [.. shaders, new(Path.Combine(directory, "taa.comp"),
-            Path.Combine(root, "tools/Smoke.Graphics.Aot/taa.motion.comp.spv"), "-DMOTION_READBACK")];
 
     // Keep the previous build intact if any compilation or validation fails.
     var staging = Directory.CreateTempSubdirectory("smoke-shaders-");

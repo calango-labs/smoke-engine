@@ -7,19 +7,14 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-$project = Join-Path $PSScriptRoot 'Bench.OptionalGameplay'
+. "$PSScriptRoot/gameplay-probe.ps1"
 $out = Join-Path $PSScriptRoot '../../../work/optional-ci'
 $report = Join-Path $out 'report.json'
 New-Item -ItemType Directory -Force -Path $out | Out-Null
-dotnet publish $project -c Release -r win-x64 --self-contained -o $out
-if ($LASTEXITCODE) { throw 'Optional gameplay publish failed' }
-$exe = Join-Path $out 'Bench.OptionalGameplay.exe'
-$metrics = & $exe
-if ($LASTEXITCODE -or $metrics -notmatch 'allocatedBytes=0 ') { throw "Host check failed $metrics" }
-
-$map = Join-Path $project 'obj/Release/net11.0/win-x64/native/Bench.OptionalGameplay.map.xml'
-[xml]$document = Get-Content -LiteralPath $map -Raw
-$nodes = $document.ObjectNodes.ChildNodes
+$probe = Invoke-GameplayProbe -ProbeName EmptyHost -OutputDir $out
+$metrics = $probe.Metrics
+if ($metrics -notmatch 'allocatedBytes=0 ') { throw "Host check failed $metrics" }
+$nodes = $probe.Nodes
 $methods = @($nodes | Where-Object { $_.LocalName -eq 'MethodCode' })
 if (-not ($methods.Name -match 'Smoke_Hosting_GameHost__Initialize') -or
     -not ($methods.Name -match 'Smoke_Hosting_GameHost__StepFrame')) {
@@ -43,7 +38,7 @@ foreach ($method in $methods) {
         $byType[$owner] += [long]$method.Length
     }
 }
-$bytes = (Get-Item -LiteralPath $exe).Length
+$bytes = $probe.ExecutableBytes
 $result = [ordered]@{
     sdk = (dotnet --version)
     rid = 'win-x64'
@@ -57,19 +52,12 @@ $result = [ordered]@{
     unexpectedSymbols = $unexpected
 }
 if ($BaselineRoot) {
-    # Publish exactly the same consumer against both source trees, including on the first PR.
-    $reference = Join-Path $out 'reference-project'
     $baseSrc = (Resolve-Path -LiteralPath (Join-Path $BaselineRoot 'src')).Path
-    $baseOut = Join-Path $out 'reference'
-    New-Item -ItemType Directory -Path $reference -Force | Out-Null
-    Copy-Item "$project/Program.cs","$project/Bench.OptionalGameplay.csproj" -Destination $reference
-    dotnet publish $reference -c Release -r win-x64 --self-contained -o $baseOut "-p:ProbeSource=$baseSrc"
-    if ($LASTEXITCODE) { throw 'Reference publish failed' }
-    $baseExe = Join-Path $baseOut 'Bench.OptionalGameplay.exe'
-    $baseMetrics = & $baseExe
-    if ($LASTEXITCODE -or $baseMetrics -notmatch 'startupBytes=(\d+) ') { throw 'Reference measurement failed' }
+    $base = Invoke-GameplayProbe -ProbeName EmptyHost -OutputDir (Join-Path $out 'reference') -SourceRoot $baseSrc
+    $baseMetrics = $base.Metrics
+    if ($baseMetrics -notmatch 'startupBytes=(\d+) ') { throw 'Reference measurement failed' }
     $result.referenceStartupBytes = [long]$Matches[1]
-    $result.referenceExecutableBytes = (Get-Item -LiteralPath $baseExe).Length
+    $result.referenceExecutableBytes = $base.ExecutableBytes
     $result.growthBytes = $bytes - $result.referenceExecutableBytes
     $result.referenceWorkload = $baseMetrics
 }

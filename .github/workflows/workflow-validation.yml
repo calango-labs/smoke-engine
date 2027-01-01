@@ -42,4 +42,4 @@ jobs:
           "$RUNNER_TEMP/actionlint" -color
       - name: Check module coverage and reviewer configuration
         shell: pwsh
-        run: ./tools/scripts/review-guidance.ps1 -Check
+        run: ./.github/scripts/review-guidance.ps1 -Check
