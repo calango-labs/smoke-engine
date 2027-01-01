@@ -225,6 +225,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             batch.Geometry = UploadGeometry(mesh.Vertices.Span, MemoryMarshal.AsBytes(indices),
                 mesh.Materials.Span, pending.Images.Span, pending.Textures.Span, MemoryMarshal.AsBytes(packedSlice),
                 sharedMaterials: shared, bounds: batch.Bounds, ownerSkinnedBatch: batch);
+            PrepareMeshMetadata(batch.Geometry, mesh);
         }
         finally
         {
@@ -269,10 +270,12 @@ public sealed unsafe partial class VulkanViewportRenderer
         // Skinned variants belong to the same swapchain. Starting a generation here cancels pending scene variants.
         var generation = asyncCompiler?.CurrentGeneration ?? 0;
         var fragmentShader = VulkanShaderLoader.CreateModule(_vk!, _device, "Smoke.Graphics.Vulkan.Shaders.viewport.frag.spv", overrideDirectory: _shaderOverrideDirectory);
+        ShaderModule simpleFragmentShader = default;
         ShaderModule prelimFragmentShader = default;
         ShaderModule depthMaskFragmentShader = default;
         try
         {
+            simpleFragmentShader = VulkanShaderLoader.CreateModule(_vk!, _device, VulkanAsyncPipelineCompiler.SimpleFragmentResource, overrideDirectory: _shaderOverrideDirectory);
             depthMaskFragmentShader = VulkanShaderLoader.CreateModule(_vk!, _device, "Smoke.Graphics.Vulkan.Shaders.viewport.depth.mask.frag.spv", overrideDirectory: _shaderOverrideDirectory);
             if (asyncCompiler is not null)
                 prelimFragmentShader = VulkanShaderLoader.CreateModule(_vk!, _device, "Smoke.Graphics.Vulkan.Shaders.viewport.prelim.frag.spv", overrideDirectory: _shaderOverrideDirectory);
@@ -282,11 +285,13 @@ public sealed unsafe partial class VulkanViewportRenderer
                 Offset = 0,
                 Size = (uint)sizeof(SceneConstants)
             };
-            CreateSkinnedPipeline(fragmentShader, prelimFragmentShader, depthMaskFragmentShader, pushRange, asyncCompiler, generation);
+            CreateSkinnedPipeline(fragmentShader, simpleFragmentShader, prelimFragmentShader, depthMaskFragmentShader, pushRange, asyncCompiler, generation);
         }
         finally
         {
             _vk!.DestroyShaderModule(_device, fragmentShader, null);
+            if (simpleFragmentShader.Handle != 0)
+                _vk.DestroyShaderModule(_device, simpleFragmentShader, null);
             if (prelimFragmentShader.Handle != 0)
                 _vk.DestroyShaderModule(_device, prelimFragmentShader, null);
             if (depthMaskFragmentShader.Handle != 0)
@@ -297,6 +302,7 @@ public sealed unsafe partial class VulkanViewportRenderer
     /// <summary>Creates the skinned variant of the instanced pipeline from the shared pipeline state.</summary>
     private void CreateSkinnedPipeline(
         ShaderModule fragmentShader,
+        ShaderModule simpleFragmentShader,
         ShaderModule prelimFragmentShader,
         ShaderModule depthMaskFragmentShader,
         PushConstantRange pushRange,
@@ -306,11 +312,12 @@ public sealed unsafe partial class VulkanViewportRenderer
             _vk!, _device, _pipelineCache, asyncCompiler, generation,
             _baseColorLayout, _shadowSetLayout, _paletteLayout, _bindlessTable.SetLayout,
             _hdrFormat, _depthFormat, _msaaSamples,
-            fragmentShader, prelimFragmentShader, depthMaskFragmentShader,
+            fragmentShader, simpleFragmentShader, prelimFragmentShader, depthMaskFragmentShader,
             pushRange, (uint)sizeof(GpuSkinnedInstance),
             ref _skinnedPipelineLayout, out _prelimSkinnedPipeline, out _pipelines.SkinnedOpaque,
             out _pipelines.SkinnedBlend,
-            out _pipelines.SkinnedDepthEqual, out _pipelines.SkinnedDepthOnly, out _pipelines.SkinnedDepthMask,
+            out _pipelines.SkinnedDepthEqual, out _pipelines.SkinnedSimpleOpaque, out _pipelines.SkinnedSimpleDepthEqual,
+            out _pipelines.SkinnedDepthOnly, out _pipelines.SkinnedDepthMask,
             ref _skinnedShadowPipeline, ref _skinnedMaskedShadowPipeline,
             CreateShadowPipeline,
             _shaderOverrideDirectory);
@@ -320,6 +327,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             _vk!, _device,
             ref _prelimSkinnedPipeline,
             ref _pipelines.SkinnedOpaque, ref _pipelines.SkinnedBlend, ref _pipelines.SkinnedDepthEqual,
+            ref _pipelines.SkinnedSimpleOpaque, ref _pipelines.SkinnedSimpleDepthEqual,
             ref _pipelines.SkinnedDepthOnly, ref _pipelines.SkinnedDepthMask,
             ref _skinnedShadowPipeline, ref _skinnedMaskedShadowPipeline,
             ref _skinnedPipelineLayout);
@@ -574,7 +582,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         _paletteDescriptors.UpdateBuffer(slot, _paletteRing.GetBuffer(slot).Handle);
 
     private int RecordSkinnedCommands(SceneConstants sceneConstants, bool translucentPass, bool useDepthEqual,
-        ref bool hasTranslucent, ref int drawnBatches, ref long submittedTriangles)
+        ref bool hasTranslucent, ref int drawnBatches, ref long submittedTriangles, OpaqueShader minimumShader = OpaqueShader.Full)
     {
         var draws = 0;
         var firstInstance = 0;
@@ -588,6 +596,9 @@ public sealed unsafe partial class VulkanViewportRenderer
             defaultPipeline = _prelimSkinnedPipeline;
             _asyncPipelineCompiler.RecordFallbackDraw();
         }
+        var simplePipeline = translucentPass || minimumShader == OpaqueShader.Full
+            ? default
+            : useDepthEqual ? _pipelines.SkinnedSimpleDepthEqual : _pipelines.SkinnedSimpleOpaque;
         Pipeline boundPipeline = default;
         BindShadowAndPaletteSets();
         VkBuffer* vertexBuffers = stackalloc VkBuffer[3];
@@ -598,6 +609,7 @@ public sealed unsafe partial class VulkanViewportRenderer
                 continue;
             var geometry = batch.Geometry!;
             var materials = batch.Materials.Span;
+            var batchPipeline = simplePipeline.Handle != 0 && geometry.OpaqueShader >= minimumShader ? simplePipeline : defaultPipeline;
             var batchDraws = false;
             for (var level = 0; level < batch.LevelCount; level++)
             {
@@ -614,7 +626,7 @@ public sealed unsafe partial class VulkanViewportRenderer
                             hasTranslucent = true;
                         continue;
                     }
-                    var targetPipeline = defaultPipeline;
+                    var targetPipeline = batchPipeline;
                     if (material.CustomShader.IsValid && _customMaterialPipelines is not null)
                     {
                         var colorMode = translucentPass
