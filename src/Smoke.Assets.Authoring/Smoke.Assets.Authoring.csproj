@@ -15,4 +15,9 @@
     <ProjectReference Include="../Smoke.Graphics.Abstractions/Smoke.Graphics.Abstractions.csproj" />
   </ItemGroup>
 
+  <!-- Reads JPEG textures. Cooked files store them decoded, so games do not need it. -->
+  <ItemGroup>
+    <PackageReference Include="StbImageSharp" />
+  </ItemGroup>
+
 </Project>

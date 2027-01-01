@@ -20,10 +20,10 @@ public sealed record StaticModelAsset(MeshData Mesh, RgbaTextureImage[] Images, 
     public const int CookedVersion = 2;
 
     /// <summary>Cooked file-name tag; bumped whenever a cook adds data so older cooked copies are not reused.</summary>
-    public const string CookedLayoutTag = "c4";
+    public const string CookedLayoutTag = "c5";
     private const string ColliderEntryName = "colliders.bin";
     private const int MaximumColliders = 4096;
-    private const int MaximumMetadataBytes = 16 * 1024 * 1024;
+    internal const int MaximumMetadataBytes = 16 * 1024 * 1024;
     private const int MaximumTextureBytes = 256 * 1024 * 1024;
 
     // Zip entries default to the current time, which would make identical cooks differ. 1980 is the zip minimum, and
@@ -312,38 +312,55 @@ public sealed record StaticModelAsset(MeshData Mesh, RgbaTextureImage[] Images, 
         };
     }
 
+    /// <summary>Writes a cooked <c>.smasset</c>. Images that are already cooked, such as those of a loaded model, are stored as they are.</summary>
     public Task WriteCookedAsync(string path, CancellationToken cancellationToken, bool compressTextures = false)
     {
         return AtomicFile.ReplaceAsync(path, (stream, token) =>
         {
             using var archive = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true);
-            using (var metadata = CreateEntry(archive, "model.json", CompressionLevel.Fastest))
-                JsonSerializer.Serialize(metadata, CreateCookedMetadata(Mesh.Name), AssetJsonContext.Default.CookedModelMetadata);
-            WriteArray(archive, "vertices.bin", Mesh.Vertices.Span);
-            WriteArray(archive, "indices.bin", Mesh.Indices.Span);
-            if (!Colliders.IsEmpty)
-                WriteArray(archive, ColliderEntryName, Colliders.Span);
-            if (Lod1Mesh is { } lod1)
-            {
-                WriteArray(archive, "lod1.vertices.bin", lod1.Vertices.Span);
-                WriteArray(archive, "lod1.indices.bin", lod1.Indices.Span);
-            }
-            if (Lod2Mesh is { } lod2)
-            {
-                WriteArray(archive, "lod2.vertices.bin", lod2.Vertices.Span);
-                WriteArray(archive, "lod2.indices.bin", lod2.Indices.Span);
-            }
-            for (var index = 0; index < Images.Length; index++)
-            {
-                token.ThrowIfCancellationRequested();
-                using var texture = CreateEntry(archive, $"textures/{index}.smkt", CompressionLevel.NoCompression);
-                var format = compressTextures
-                    ? SelectGpuTextureFormat(index, Mesh.Materials.Span, Textures, Images[index])
-                    : TexturePixelFormat.Rgba8;
-                CookedTexture.CookFromRgba(Images[index], generateMipmaps: true, format: format).Write(texture);
-            }
+            WriteEntries(archive, compressTextures, token);
             return Task.CompletedTask;
         }, cancellationToken: cancellationToken);
+    }
+
+    /// <summary>Writes the entries of a cooked model, which a cooked character also contains.</summary>
+    internal void WriteEntries(ZipArchive archive, bool compressTextures, CancellationToken cancellationToken) =>
+        WriteEntries(archive, index =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ref readonly var image = ref Images[index];
+            if (image.PixelFormat != TexturePixelFormat.Rgba8 || image.MipCount > 1)
+                return CookedTexture.FromGpuImage(in image);
+            var format = compressTextures
+                ? SelectGpuTextureFormat(index, Mesh.Materials.Span, Textures, image)
+                : TexturePixelFormat.Rgba8;
+            return CookedTexture.CookFromRgba(image, generateMipmaps: true, format: format);
+        });
+
+    private void WriteEntries(ZipArchive archive, Func<int, CookedTexture> cookImage)
+    {
+        using (var metadata = CreateEntry(archive, "model.json", CompressionLevel.Fastest))
+            JsonSerializer.Serialize(metadata, CreateCookedMetadata(Mesh.Name), AssetJsonContext.Default.CookedModelMetadata);
+        WriteArray(archive, "vertices.bin", Mesh.Vertices.Span);
+        WriteArray(archive, "indices.bin", Mesh.Indices.Span);
+        if (!Colliders.IsEmpty)
+            WriteArray(archive, ColliderEntryName, Colliders.Span);
+        if (Lod1Mesh is { } lod1)
+        {
+            WriteArray(archive, "lod1.vertices.bin", lod1.Vertices.Span);
+            WriteArray(archive, "lod1.indices.bin", lod1.Indices.Span);
+        }
+        if (Lod2Mesh is { } lod2)
+        {
+            WriteArray(archive, "lod2.vertices.bin", lod2.Vertices.Span);
+            WriteArray(archive, "lod2.indices.bin", lod2.Indices.Span);
+        }
+        for (var index = 0; index < Images.Length; index++)
+        {
+            var cooked = cookImage(index);
+            using var texture = CreateEntry(archive, $"textures/{index}.smkt", CompressionLevel.NoCompression);
+            cooked.Write(texture);
+        }
     }
 
     /// <summary>
@@ -361,29 +378,7 @@ public sealed record StaticModelAsset(MeshData Mesh, RgbaTextureImage[] Images, 
         {
             using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536))
             using (var archive = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: false))
-            {
-                using (var metadata = CreateEntry(archive, "model.json", CompressionLevel.Fastest))
-                    JsonSerializer.Serialize(metadata, CreateCookedMetadata(Mesh.Name), AssetJsonContext.Default.CookedModelMetadata);
-                WriteArray(archive, "vertices.bin", Mesh.Vertices.Span);
-                WriteArray(archive, "indices.bin", Mesh.Indices.Span);
-                if (!Colliders.IsEmpty)
-                    WriteArray(archive, ColliderEntryName, Colliders.Span);
-                if (Lod1Mesh is { } lod1)
-                {
-                    WriteArray(archive, "lod1.vertices.bin", lod1.Vertices.Span);
-                    WriteArray(archive, "lod1.indices.bin", lod1.Indices.Span);
-                }
-                if (Lod2Mesh is { } lod2)
-                {
-                    WriteArray(archive, "lod2.vertices.bin", lod2.Vertices.Span);
-                    WriteArray(archive, "lod2.indices.bin", lod2.Indices.Span);
-                }
-                for (var index = 0; index < Images.Length; index++)
-                {
-                    using var texture = CreateEntry(archive, $"textures/{index}.smkt", CompressionLevel.NoCompression);
-                    CookedTexture.FromGpuImage(in Images[index]).Write(texture);
-                }
-            }
+                WriteEntries(archive, index => CookedTexture.FromGpuImage(in Images[index]));
             File.Move(tempPath, path, overwrite: true);
         }
         catch
@@ -466,7 +461,7 @@ public sealed record StaticModelAsset(MeshData Mesh, RgbaTextureImage[] Images, 
         Lod1Mesh?.Primitives.ToArray(), Lod2Mesh?.Primitives.ToArray(),
         Sockets.IsEmpty ? null : CookedSocketEntry.FromSockets(Sockets.Span));
 
-    private static Stream CreateEntry(ZipArchive archive, string name, CompressionLevel compressionLevel)
+    internal static Stream CreateEntry(ZipArchive archive, string name, CompressionLevel compressionLevel)
     {
         var entry = archive.CreateEntry(name, compressionLevel);
         entry.LastWriteTime = CookedEntryTime;
@@ -476,6 +471,12 @@ public sealed record StaticModelAsset(MeshData Mesh, RgbaTextureImage[] Images, 
     private static StaticModelAsset ReadCooked(string path)
     {
         using var archive = ZipFile.OpenRead(path);
+        return ReadEntries(archive);
+    }
+
+    /// <summary>Reads what <see cref="WriteEntries(ZipArchive, bool, CancellationToken)"/> wrote.</summary>
+    internal static StaticModelAsset ReadEntries(ZipArchive archive)
+    {
         using var metadata = GetEntry(archive, "model.json", MaximumMetadataBytes).Open();
         var model = JsonSerializer.Deserialize(metadata, AssetJsonContext.Default.CookedModelMetadata);
         if (model is not { Version: LegacyCookedVersion or CookedVersion, Primitives: not null, Materials: not null, Textures: not null, ImageCount: >= 0 and <= 4096 })
@@ -541,7 +542,7 @@ public sealed record StaticModelAsset(MeshData Mesh, RgbaTextureImage[] Images, 
         }
     }
 
-    private static ZipArchiveEntry GetEntry(ZipArchive archive, string name, int maximumBytes)
+    internal static ZipArchiveEntry GetEntry(ZipArchive archive, string name, int maximumBytes)
     {
         var entry = archive.GetEntry(name);
         if (entry is null || entry.Length > maximumBytes)
@@ -551,7 +552,7 @@ public sealed record StaticModelAsset(MeshData Mesh, RgbaTextureImage[] Images, 
 
     private const int ArrayFrameHeaderSize = 5;
 
-    private static void WriteArray<T>(ZipArchive archive, string name, ReadOnlySpan<T> values) where T : unmanaged
+    internal static void WriteArray<T>(ZipArchive archive, string name, ReadOnlySpan<T> values) where T : unmanaged
     {
         var rawBytes = MemoryMarshal.AsBytes(values);
         Span<byte> header = stackalloc byte[ArrayFrameHeaderSize];
@@ -583,7 +584,7 @@ public sealed record StaticModelAsset(MeshData Mesh, RgbaTextureImage[] Images, 
         stream.Write(rawBytes);
     }
 
-    private static T[] ReadArray<T>(ZipArchive archive, string name, int maximumCount, int version) where T : unmanaged
+    internal static T[] ReadArray<T>(ZipArchive archive, string name, int maximumCount, int version) where T : unmanaged
     {
         var size = Unsafe.SizeOf<T>();
         var maximumBytes = checked(maximumCount * size);

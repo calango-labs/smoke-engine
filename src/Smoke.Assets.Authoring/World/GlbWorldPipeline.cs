@@ -684,18 +684,15 @@ public static class GlbWorldPipeline
         RgbaTextureImage[] decodedImages;
         try
         {
-            decodedImages = PngImageDecoder.Instance.DecodeAll(images);
+            decodedImages = SourceImageDecoder.Instance.DecodeAll(images);
         }
-        catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or AggregateException)
+        catch (Exception ex) when (ex is InvalidDataException or NotSupportedException)
         {
-            var root = ex is AggregateException agg ? agg.Flatten().InnerExceptions[0] : ex;
-            if (root is not (InvalidDataException or NotSupportedException))
-                throw;
             findings.Add(new WorldDiagnostic(
-                root is NotSupportedException ? "GLB_UNSUPPORTED_FEATURE" : "GLB_IMPORT_ERROR",
+                ex is NotSupportedException ? "GLB_UNSUPPORTED_FEATURE" : "GLB_IMPORT_ERROR",
                 WorldValidationSeverity.Error,
-                root is NotSupportedException ? WorldValidationCategory.UnsupportedFeature : WorldValidationCategory.InputFailure,
-                root.Message,
+                ex is NotSupportedException ? WorldValidationCategory.UnsupportedFeature : WorldValidationCategory.InputFailure,
+                ex.Message,
                 RelativeFile: source.RelativePath,
                 RegionId: source.RegionId,
                 Field: "images"));

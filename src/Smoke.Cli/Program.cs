@@ -1,3 +1,4 @@
+using Smoke.Cli.Models;
 using System.CommandLine;
 using System.Globalization;
 using System.Text.Json;
@@ -14,6 +15,8 @@ public static class Program
         var root = new RootCommand("Smoke Engine command line. Exits with 0 on success, 1 when the input does not pass, 2 for invalid arguments or input and 3 for operational failures.")
         {
             WorldCommand.Create(),
+            ModelCommand.CreateModel(),
+            ModelCommand.CreateCharacter(),
             CaptureCommand.Create(),
             ShaderCommand.Create()
         };
@@ -30,7 +33,7 @@ public static class Program
             }
             return await parsed.InvokeAsync(new InvocationConfiguration { EnableDefaultExceptionHandler = false }).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is ArgumentException or FileNotFoundException or DirectoryNotFoundException or InvalidDataException or JsonException)
+        catch (Exception ex) when (ex is ArgumentException or FileNotFoundException or DirectoryNotFoundException or InvalidDataException or NotSupportedException or JsonException)
         {
             Console.Error.WriteLine($"Input/argument error: {ex.Message}");
             return ExitCodes.InvalidArgumentsOrInput;

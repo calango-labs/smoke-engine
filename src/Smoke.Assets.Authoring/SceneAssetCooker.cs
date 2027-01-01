@@ -56,7 +56,7 @@ public static class SceneAssetCooker
                         var bytes = new byte[input.Length];
                         await input.ReadExactlyAsync(bytes, cancellationToken).ConfigureAwait(false);
                         var imported = GlbMeshImporter.LoadScene(bytes, Path.GetFileNameWithoutExtension(modelPath));
-                        var asset = StaticModelAsset.FromImportedScene(imported, decoder ?? PngImageDecoder.Instance);
+                        var asset = StaticModelAsset.FromImportedScene(imported, decoder ?? SourceImageDecoder.Instance);
                         await asset.WriteCookedAsync(target, cancellationToken, compressTextures).ConfigureAwait(false);
                     }
                     prepared++;
