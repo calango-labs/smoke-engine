@@ -1,6 +1,7 @@
 using Silk.NET.Vulkan;
 using Smoke.Graphics.Abstractions;
 using Smoke.Mathematics;
+using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
 
 namespace Smoke.Graphics.Vulkan;
@@ -46,6 +47,8 @@ public sealed unsafe partial class VulkanViewportRenderer
         public DescriptorPool DescriptorPool;
         // Only real mesh images are allocated per mesh; unset slots share owner's default 1x1 textures.
         public readonly SampledImage[] Images = new SampledImage[imageCount];
+        // Parallel to Images, with null for the images this mesh owns. Null when it shares none.
+        public SharedImage?[]? SharedImages;
         public readonly DescriptorSet[] MaterialDescriptors = new DescriptorSet[materialCount];
         public int[] BindlessTextureSlots = [];
         public int[] BindlessMaterialSlots = [];
@@ -94,8 +97,13 @@ public sealed unsafe partial class VulkanViewportRenderer
                         owner._bindlessTable.ReleaseTexture(texSlot);
                 }
                 if (DescriptorPool.Handle != 0) vk.DestroyDescriptorPool(device, DescriptorPool, null);
-                foreach (var image in Images)
-                    owner.DestroySampledImage(image);
+                for (var i = 0; i < Images.Length; i++)
+                {
+                    if (SharedImages?[i] is { } shared)
+                        owner.ReleaseSharedImage(shared);
+                    else
+                        owner.DestroySampledImage(Images[i]);
+                }
                 owner.DestroyBuffer(MaterialUniforms);
             }
             owner.DestroyBuffer(Vertices);
@@ -105,6 +113,54 @@ public sealed unsafe partial class VulkanViewportRenderer
             MorphBufferOwner?.Dispose();
             MorphBufferOwner = null;
         }
+    }
+
+    private sealed class SharedImage(RgbaTextureImage source, SampledImage image)
+    {
+        public readonly RgbaTextureImage Source = source;
+        public readonly SampledImage Image = image;
+        public int Uses = 1;
+    }
+
+    private Dictionary<RgbaTextureImage, SharedImage>? _sharedImages;
+
+    // Streaming replaces an image according to the distance of one mesh.
+    private bool CanShare(in RgbaTextureImage image) => image.IsShared && !(_mipStreaming.Enabled && image.MipCount > 1);
+
+    private bool TryGetSharedImage(in RgbaTextureImage image, [NotNullWhen(true)] out SharedImage? shared)
+    {
+        shared = null;
+        return _sharedImages is not null && CanShare(in image) && _sharedImages.TryGetValue(image, out shared);
+    }
+
+    private void AcquireSharedImages(MeshResources resources, ReadOnlySpan<RgbaTextureImage> images)
+    {
+        for (var i = 0; i < images.Length; i++)
+        {
+            if (!TryGetSharedImage(in images[i], out var shared))
+                continue;
+            shared.Uses++;
+            resources.Images[i] = shared.Image;
+            (resources.SharedImages ??= new SharedImage?[images.Length])[i] = shared;
+        }
+    }
+
+    private void PublishSharedImage(MeshResources resources, int index, in RgbaTextureImage source)
+    {
+        if (!CanShare(in source))
+            return;
+        var shared = new SharedImage(source, resources.Images[index]);
+        // A mesh that lists the same image twice keeps the second copy to itself.
+        if ((_sharedImages ??= []).TryAdd(source, shared))
+            (resources.SharedImages ??= new SharedImage?[resources.Images.Length])[index] = shared;
+    }
+
+    private void ReleaseSharedImage(SharedImage shared)
+    {
+        if (--shared.Uses > 0)
+            return;
+        _sharedImages!.Remove(shared.Source);
+        DestroySampledImage(in shared.Image);
     }
 
     private void DestroySampledImage(in SampledImage image) =>
@@ -138,13 +194,14 @@ public sealed unsafe partial class VulkanViewportRenderer
         return mip > 0 ? source.SliceFromMip(mip) : source;
     }
 
-    private Silk.NET.Vulkan.Buffer PackMeshImages(ReadOnlySpan<RgbaTextureImage> images, List<GpuBuffer> staging)
+    private Silk.NET.Vulkan.Buffer PackMeshImages(ReadOnlySpan<RgbaTextureImage> images, SharedImage?[]? shared, List<GpuBuffer> staging)
     {
         if (!_groupUploads || images.Length < 2 || (HostImageCopyEnabled && _hostImageCopy is { IsSupported: true }))
             return default;
         ulong size = 0;
-        foreach (ref readonly var image in images)
-            size += ImageStride(InitialImage(in image).Pixels.Length);
+        for (var i = 0; i < images.Length; i++)
+            if (shared?[i] is null)
+                size += ImageStride(InitialImage(in images[i]).Pixels.Length);
         if (size == 0)
             return default;
         GpuBuffer buffer = default;
@@ -161,9 +218,11 @@ public sealed unsafe partial class VulkanViewportRenderer
             try
             {
                 ulong offset = 0;
-                foreach (ref readonly var image in images)
+                for (var i = 0; i < images.Length; i++)
                 {
-                    var pixels = InitialImage(in image).Pixels.Span;
+                    if (shared?[i] is not null)
+                        continue;
+                    var pixels = InitialImage(in images[i]).Pixels.Span;
                     pixels.CopyTo(new Span<byte>((byte*)mapped + offset, pixels.Length));
                     offset += ImageStride(pixels.Length);
                 }
@@ -189,7 +248,8 @@ public sealed unsafe partial class VulkanViewportRenderer
 #if SMOKE_UPLOAD_DIAGNOSTICS
         var start = StartUploadMeasurement();
 #endif
-        var packed = PackMeshImages(images, staging);
+        AcquireSharedImages(resources, images);
+        var packed = PackMeshImages(images, resources.SharedImages, staging);
         ulong offset = 0;
         var streamOrchestrator = _mipStreaming.Enabled ? _mipStreamingOrchestrator : null;
         var streamBindings = _mipStreaming.Enabled ? _streamableBindings : null;
@@ -212,6 +272,8 @@ public sealed unsafe partial class VulkanViewportRenderer
         for (var index = 0; index < images.Length; index++)
         {
             ref readonly var source = ref images[index];
+            if (resources.SharedImages?[index] is not null)
+                continue;
             if (streamableEntries is not null && source.MipCount > 1)
             {
                 var tailTopMip = ComputeInitialStreamTopMip(in source);
@@ -253,6 +315,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             {
                 RecordMeshImageUpload(command, in source, ref resources.Images[index], staging, packed, offset);
                 offset += ImageStride(source.Pixels.Length);
+                PublishSharedImage(resources, index, in source);
             }
         }
 

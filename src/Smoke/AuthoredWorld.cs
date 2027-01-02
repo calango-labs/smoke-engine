@@ -217,11 +217,12 @@ public sealed class AuthoredWorld
         var root = Path.GetDirectoryName(indexPath)!;
 
         var visuals = new Dictionary<string, MeshVisual>(StringComparer.Ordinal);
+        var textures = new Dictionary<string, RgbaTextureImage>(StringComparer.Ordinal);
         foreach (var shared in index.SharedAssets)
         {
             ct.ThrowIfCancellationRequested();
             var path = index.ResolveSafePath(root, shared.AssetRelativePath);
-            var asset = Read(path, "asset", StaticModelAsset.LoadCooked);
+            var asset = Read(path, "asset", file => StaticModelAsset.LoadCooked(file, textures));
             visuals.Add(shared.AssetHash, asset.ToVisual());
         }
 

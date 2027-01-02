@@ -39,6 +39,12 @@ public readonly record struct RgbaTextureImage(int Width, int Height, ReadOnlyMe
     /// </summary>
     public int LayerCount { get; init; } = 1;
 
+    /// <summary>
+    /// Lets the renderer keep one GPU copy for all the meshes that use this same image and <see cref="Pixels"/> memory. The
+    /// pixels must not change afterwards. Images with mips keep a copy per mesh while mip streaming is enabled.
+    /// </summary>
+    public bool IsShared { get; init; }
+
     /// <summary>Total byte size of <see cref="Pixels"/> expected for this image's dimensions, mips and layers.</summary>
     public int ExpectedByteSize => checked(GetMipChainByteSize(Width, Height, MipCount, PixelFormat) * LayerCount);
 

@@ -216,6 +216,9 @@ public static class GlbWorldOptimizer
         var rejectedByQualityGate = false;
         var rejectionReason = string.Empty;
 
+        var textures = new CookedTextureStore(candDir);
+        var refTextures = new Dictionary<string, RgbaTextureImage>(StringComparer.Ordinal);
+        var candTextures = new HashSet<string>(StringComparer.Ordinal);
         var newSharedEntries = new List<CookedSharedAssetEntry>(refIndex.SharedAssets.Length);
 
         foreach (var assetEntry in refIndex.SharedAssets)
@@ -225,7 +228,7 @@ public static class GlbWorldOptimizer
             var srcBytes = new FileInfo(srcAssetPath).Length;
             refTotalBytes += srcBytes;
 
-            var model = StaticModelAsset.LoadCooked(srcAssetPath);
+            var model = StaticModelAsset.LoadCooked(srcAssetPath, refTextures);
             var workingMesh = model.Mesh;
             var origVerts = workingMesh.Vertices.Span;
             var origTris = workingMesh.Indices.Length / 3;
@@ -342,7 +345,9 @@ public static class GlbWorldOptimizer
                 Sockets = model.Sockets
             };
             var destAssetPath = Path.Combine(candDir, assetEntry.AssetRelativePath.Replace('/', Path.DirectorySeparatorChar));
-            await candModel.WriteCookedAsync(destAssetPath, cancellationToken, options.CompressTextures).ConfigureAwait(false);
+            var textureHashes = await candModel.WriteCookedAsync(destAssetPath, options.CompressTextures, textures, cancellationToken)
+                .ConfigureAwait(false);
+            candTextures.UnionWith(textureHashes);
             var destBytes = new FileInfo(destAssetPath).Length;
             candTotalBytes += destBytes;
 
@@ -351,9 +356,13 @@ public static class GlbWorldOptimizer
                 VertexCount = workingMesh.Vertices.Length,
                 TriangleCount = finalTris,
                 CompressedBytes = destBytes,
+                TextureHashes = textureHashes,
                 ContentSha256 = await GlbWorldPipeline.ComputeFileSha256Async(destAssetPath, cancellationToken).ConfigureAwait(false)
             });
         }
+
+        refTotalBytes += SumTextureBytes(refDir, refTextures.Keys);
+        candTotalBytes += SumTextureBytes(candDir, candTextures);
 
         // If any quality gate failed, do NOT publish candidate index!
         if (rejectedByQualityGate)
@@ -432,6 +441,9 @@ public static class GlbWorldOptimizer
             InvariantsPreserved: true,
             Attempts: [.. attempts]);
     }
+
+    private static long SumTextureBytes(string worldDirectory, IEnumerable<string> hashes) =>
+        hashes.Sum(hash => new FileInfo(Path.Combine(worldDirectory, CookedTextureStore.GetRelativePath(hash))).Length);
 
     private static (Vector3 Min, Vector3 Max) ComputeMeshBounds(ReadOnlySpan<MeshVertex> vertices)
     {

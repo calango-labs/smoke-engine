@@ -23,4 +23,6 @@ dotnet smoke capture compare work/run --references tests/approved --diff work/di
 
 Games load the cooked files with `StaticModelAsset.LoadCooked`, `SkinnedModelAsset.LoadCooked` and `AnimationPack.Load`. Textures in source GLBs must be PNG.
 
+`world cook` stores the textures that its models share once, in `textures` next to `assets`. Keep both folders together.
+
 Run `dotnet smoke <group> --help` for its commands. Every command exits with 0 on success, 1 when the input does not pass, 2 for invalid arguments or input and 3 for operational failures.

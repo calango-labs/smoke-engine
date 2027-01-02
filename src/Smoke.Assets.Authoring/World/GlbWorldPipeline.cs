@@ -46,7 +46,8 @@ public static class GlbWorldPipeline
         int MaterialCount,
         int TextureCount,
         long EstimatedCpuBytes,
-        long EstimatedGpuBytes);
+        long EstimatedGpuBytes,
+        IReadOnlyList<(string Hash, long CpuBytes, long GpuBytes)> Images);
 
     private sealed record AnalyzedRegion(
         RegionSource Source,
@@ -151,6 +152,7 @@ public static class GlbWorldPipeline
                     allAssets.TryAdd(hash, work);
             }
 
+            var textures = new CookedTextureStore(fullOutput);
             var sharedEntries = new List<CookedSharedAssetEntry>(allAssets.Count);
             foreach (var assetWork in allAssets.Values.OrderBy(static a => a.AssetHash, StringComparer.Ordinal))
             {
@@ -162,13 +164,18 @@ public static class GlbWorldPipeline
                 var contentSha256 = existed && recordedSha256 is not null
                     ? await ComputeFileSha256Async(targetPath, cancellationToken).ConfigureAwait(false)
                     : null;
+                var textureHashes = previousAsset?.TextureHashes;
+                var intact = contentSha256 is not null && textureHashes is not null &&
+                    string.Equals(contentSha256, recordedSha256, StringComparison.Ordinal);
+                for (var i = 0; intact && i < textureHashes!.Length; i++)
+                    intact = await textures.IsIntactAsync(textureHashes[i], cancellationToken).ConfigureAwait(false);
 
-                if (contentSha256 is not null && string.Equals(contentSha256, recordedSha256, StringComparison.Ordinal))
+                if (intact)
                 {
                     reusedAssets++;
                     decisions.Add(new WorldCookAssetDecision(
                         "asset", assetWork.MeshName, assetWork.AssetHash, WorldCookAction.Reused,
-                        "Content, options, and format version hash matched and the existing .smasset is intact."));
+                        "Content, options, and format version hash matched and the existing .smasset and its textures are intact."));
                 }
                 else
                 {
@@ -177,7 +184,8 @@ public static class GlbWorldPipeline
                     var model = options.LodTriangleRatios.Length == 0
                         ? assetWork.Asset
                         : StaticModelAuthoring.AddLods(assetWork.Asset, options.LodTriangleRatios);
-                    await model.WriteCookedAsync(stagedAsset, cancellationToken, options.CompressTextures).ConfigureAwait(false);
+                    textureHashes = await model.WriteCookedAsync(stagedAsset, options.CompressTextures, textures, cancellationToken)
+                        .ConfigureAwait(false);
                     cancellationToken.ThrowIfCancellationRequested();
 
                     contentSha256 = await ComputeFileSha256Async(stagedAsset, cancellationToken).ConfigureAwait(false);
@@ -185,7 +193,7 @@ public static class GlbWorldPipeline
 
                     preparedAssets++;
                     var reason = existed || previousAsset is not null
-                        ? "Existing .smasset is missing, damaged or has no recorded content hash; rebuilt."
+                        ? "Existing .smasset or one of its textures is missing, damaged or has no recorded content hash; rebuilt."
                         : previousIndex is not null && previousIndex.OptionsHash != optionsHash
                             ? "Cook options changed; invalidated and rebuilt .smasset."
                             : "New or modified mesh/material/texture content hash.";
@@ -206,7 +214,8 @@ public static class GlbWorldPipeline
                     compressedBytes,
                     assetWork.EstimatedCpuBytes,
                     assetWork.EstimatedGpuBytes,
-                    contentSha256));
+                    contentSha256,
+                    textureHashes));
             }
 
             var regionEntries = new List<CookedWorldRegionEntry>(analyzedRegions.Count);
@@ -296,6 +305,11 @@ public static class GlbWorldPipeline
             {
                 if (!File.Exists(cookedIndex.ResolveSafePath(fullOutput, a.AssetRelativePath)))
                     throw new IOException($"Staged shared asset missing before commit: '{a.AssetRelativePath}'.");
+                foreach (var hash in a.TextureHashes ?? [])
+                {
+                    if (!File.Exists(Path.Combine(fullOutput, CookedSharedAssetEntry.GetTextureRelativePath(hash))))
+                        throw new IOException($"Cooked texture '{hash}' missing before commit.");
+                }
             }
 
             if (options.BeforeCommitAsync is not null)
@@ -631,8 +645,11 @@ public static class GlbWorldPipeline
 
         var uniqueVertices = globalAssetsByHash.Values.Sum(static a => a.VertexCount);
         var uniqueTriangles = globalAssetsByHash.Values.Sum(static a => a.TriangleCount);
-        var globalCpu = globalAssetsByHash.Values.Sum(static a => a.EstimatedCpuBytes);
-        var globalGpu = globalAssetsByHash.Values.Sum(static a => a.EstimatedGpuBytes);
+        var globalCpu = 0L;
+        var globalGpu = 0L;
+        var globalImages = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var asset in globalAssetsByHash.Values)
+            AddEstimates(asset, globalImages, ref globalCpu, ref globalGpu);
         var globalMips = options.GenerateMipmaps ? globalGpu / 4 : 0;
 
         var report = BuildReport(
@@ -758,7 +775,7 @@ public static class GlbWorldPipeline
         var totalPrimitives = 0;
         var regionCpuBytes = 0L;
         var regionGpuBytes = 0L;
-        var regionMipBytes = 0L;
+        var regionImages = new HashSet<string>(StringComparer.Ordinal);
 
         for (var m = 0; m < meshes.Length; m++)
         {
@@ -821,10 +838,9 @@ public static class GlbWorldPipeline
             uniqueVertices += assetWork.VertexCount;
             uniqueTriangles += assetWork.TriangleCount;
             totalPrimitives += assetWork.PrimitiveCount;
-            regionCpuBytes += assetWork.EstimatedCpuBytes;
-            regionGpuBytes += assetWork.EstimatedGpuBytes;
-            regionMipBytes += options.GenerateMipmaps ? assetWork.EstimatedGpuBytes / 4 : 0;
+            AddEstimates(assetWork, regionImages, ref regionCpuBytes, ref regionGpuBytes);
         }
+        var regionMipBytes = options.GenerateMipmaps ? regionGpuBytes / 4 : 0;
 
         // Process all scene nodes
         var entities = new CookedRegionEntity[nodes.Length];
@@ -1186,6 +1202,20 @@ public static class GlbWorldPipeline
         return false;
     }
 
+    /// <summary>Adds a model, and the images that no earlier model with the same <paramref name="images"/> set uses.</summary>
+    private static void AddEstimates(PreparedAssetWork asset, HashSet<string> images, ref long cpuBytes, ref long gpuBytes)
+    {
+        cpuBytes += asset.EstimatedCpuBytes;
+        gpuBytes += asset.EstimatedGpuBytes;
+        foreach (var image in asset.Images)
+        {
+            if (images.Add(image.Hash))
+                continue;
+            cpuBytes -= image.CpuBytes;
+            gpuBytes -= image.GpuBytes;
+        }
+    }
+
     private static PreparedAssetWork BuildStandaloneMeshAsset(
         ImportedMesh mesh,
         ReadOnlySpan<MeshMaterial> sceneMaterials,
@@ -1257,18 +1287,21 @@ public static class GlbWorldPipeline
             [.. localMaterials]);
 
         var staticModel = new StaticModelAsset(meshData, [.. localImages], [.. localTextures]);
-        var recipe = $"smasset-v{StaticModelAsset.CookedVersion}{StaticModelAsset.CookedLayoutTag}|c={options.CompressTextures}|m={options.GenerateMipmaps}|{DescribeLods(options)}";
+        var recipe = $"smasset-v{StaticModelAsset.CookedVersion}{StaticModelAsset.CookedLayoutTag}|c={options.CompressTextures}|m={options.GenerateMipmaps}|t=shared|{DescribeLods(options)}";
         var assetHash = staticModel.ComputeCookedContentHash(recipe, CollectionsMarshal.AsSpan(localImageHashes));
         var relPath = $"assets/{assetHash}{StaticModelAsset.CookedExtension}";
 
         var vertBytes = (long)mesh.Vertices.Length * VertexStrideBytes;
         var idxBytes = (long)mesh.Indices.Length * sizeof(uint);
-        var texBytes = 0L;
-        foreach (var img in localImages)
-            texBytes += img.Pixels.Length;
+        var images = new (string Hash, long CpuBytes, long GpuBytes)[localImages.Count];
+        for (var i = 0; i < images.Length; i++)
+        {
+            var bytes = (long)localImages[i].Pixels.Length;
+            images[i] = (localImageHashes[i], bytes, options.GenerateMipmaps ? (long)(bytes * 1.3333) : bytes);
+        }
 
-        var estCpu = vertBytes + idxBytes + texBytes;
-        var estGpu = vertBytes + idxBytes + (options.GenerateMipmaps ? (long)(texBytes * 1.3333) : texBytes);
+        var estCpu = vertBytes + idxBytes + images.Sum(static i => i.CpuBytes);
+        var estGpu = vertBytes + idxBytes + images.Sum(static i => i.GpuBytes);
 
         return new PreparedAssetWork(
             assetHash,
@@ -1281,7 +1314,8 @@ public static class GlbWorldPipeline
             localMaterials.Count,
             localTextures.Count,
             estCpu,
-            estGpu);
+            estGpu,
+            images);
     }
 
     private static bool ValidateGlbContainer(

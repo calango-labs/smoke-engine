@@ -125,6 +125,98 @@ public sealed class GlbWorldCookCacheTests : IDisposable
             .Order());
     }
 
+    private static ImportedImage Image(string name, byte shade) =>
+        new(name, ImportedImageFormat.Png, PngImageWriter.Encode([.. Enumerable.Range(0, 8 * 8 * 4).Select(i => i % 4 == 3 ? (byte)255 : (byte)(shade + i))], 8, 8));
+
+    /// <summary>Two different meshes with one texture, and a third with another texture.</summary>
+    private static GlbSceneSpec TexturedWorld(byte shade = 10) => new("w", [Node("a", 0), Node("b", 1, 5f), Node("c", 2, 10f)],
+        [Mesh("a", Whole(0)), Mesh("b", new MeshPrimitive(0, 3, 0), new MeshPrimitive(3, 6, 0)), Mesh("c", Whole(1))],
+        [Material("x") with { BaseColorTextureIndex = 0 }, Material("y") with { BaseColorTextureIndex = 1 }],
+        [Image("shared", shade), Image("other", 90)],
+        [new MeshTexture(0, default), new MeshTexture(1, default)]);
+
+    private static string[] TextureFiles(CookRun cook) =>
+        [.. System.IO.Directory.GetFiles(Path.Combine(cook.Directory, "textures")).Order(StringComparer.Ordinal)];
+
+    [Fact]
+    public async Task SharedTexture_IsStoredOnceAndReused()
+    {
+        var first = await Cook("out", TexturedWorld());
+        Assert.Equal(2, TextureFiles(first).Length);
+        Assert.Equal(2, first.Result.WorldIndex!.SharedAssets.SelectMany(a => a.TextureHashes!).Distinct().Count());
+        AssertAssetCounts(await Cook("out", TexturedWorld()), prepared: 0, reused: 3, "the same world");
+
+        var textures = new Dictionary<string, RgbaTextureImage>();
+        var models = first.Result.WorldIndex.SharedAssets
+            .Select(a => StaticModelAsset.LoadCooked(Path.Combine(first.Directory, a.AssetRelativePath), textures))
+            .ToDictionary(m => m.Mesh.Name);
+        Assert.Equal(2, textures.Count);
+        Assert.True(models["a"].Images[0].IsShared);
+        Assert.Equal(models["a"].Images[0], models["b"].Images[0]);
+        Assert.NotEqual(models["a"].Images[0], models["c"].Images[0]);
+
+        var alone = Load(first, first.Result.WorldIndex.SharedAssets.Single(a => a.MeshName == "b"));
+        Assert.True(alone.Images[0].Pixels.Span.SequenceEqual(models["b"].Images[0].Pixels.Span));
+        await alone.WriteCookedAsync(Path.Combine(_root, "alone.smasset"), Token);
+        Assert.True(StaticModelAsset.LoadCooked(Path.Combine(_root, "alone.smasset")).Images[0].Pixels.Span
+            .SequenceEqual(alone.Images[0].Pixels.Span));
+    }
+
+    [Fact]
+    public async Task SharedTextureChange_RebuildsOnlyItsModels()
+    {
+        var before = await Cook("out", TexturedWorld());
+        var beforeIndex = before.Result.WorldIndex!;
+        var edited = await Cook("out", TexturedWorld(shade: 20));
+        AssertAssetCounts(edited, prepared: 2, reused: 1, "a changed texture");
+
+        var clean = await Cook("clean", TexturedWorld(shade: 20));
+        Assert.Equal(clean.Result.WorldIndex!.SharedAssets.Select(a => (a.AssetHash, a.ContentSha256, string.Join(' ', a.TextureHashes!))),
+            edited.Result.WorldIndex!.SharedAssets.Select(a => (a.AssetHash, a.ContentSha256, string.Join(' ', a.TextureHashes!))));
+        foreach (var file in TextureFiles(clean))
+            AssertSameBytes(File.ReadAllBytes(file), File.ReadAllBytes(Path.Combine(edited.Directory, "textures", Path.GetFileName(file))), file);
+
+        // A game that still holds the previous index can finish loading it.
+        Assert.All(beforeIndex.SharedAssets, a => Load(before, a));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DamagedSharedTexture_IsRejectedByTheGameAndRebuiltByTheCook(bool missing)
+    {
+        var cook = await Cook("out", TexturedWorld());
+        var hash = cook.Result.WorldIndex!.SharedAssets.Single(a => a.MeshName == "a").TextureHashes![0];
+        var path = Path.Combine(cook.Directory, CookedSharedAssetEntry.GetTextureRelativePath(hash));
+        var original = File.ReadAllBytes(path);
+        if (missing)
+        {
+            File.Delete(path);
+            Assert.Contains(hash, (await Assert.ThrowsAsync<FileNotFoundException>(() => AuthoredWorld.LoadAsync(cook.Result.IndexPath!, Token))).Message);
+        }
+        else
+        {
+            File.WriteAllBytes(path, [.. original.AsSpan(0, original.Length - 1), (byte)~original[^1]]);
+            Assert.Contains(hash, (await Assert.ThrowsAsync<InvalidDataException>(() => AuthoredWorld.LoadAsync(cook.Result.IndexPath!, Token))).Message);
+        }
+
+        // The first model that uses the texture restores it for the other one.
+        AssertAssetCounts(await Cook("out", TexturedWorld()), prepared: 1, reused: 2, "a damaged texture");
+        AssertSameBytes(original, File.ReadAllBytes(path), "rebuilt texture");
+        await AuthoredWorld.LoadAsync(cook.Result.IndexPath!, Token);
+    }
+
+    [Fact]
+    public async Task OptimizedWorld_KeepsItsTexturesShared()
+    {
+        var cook = await Cook("out", TexturedWorld());
+        var candidate = Path.Combine(_root, "optimized");
+        var report = await GlbWorldOptimizer.OptimizeCookedWorldAsync(cook.Result.IndexPath!, candidate, cancellationToken: Token);
+        Assert.True(report.Accepted, report.DecisionReason);
+        Assert.Equal(2, System.IO.Directory.GetFiles(Path.Combine(candidate, "textures")).Length);
+        await AuthoredWorld.LoadAsync(report.CandidateIndexPath!, Token);
+    }
+
     [Fact]
     public async Task LevelsOfDetail_AreCookedOnceAndFollowTheOption()
     {

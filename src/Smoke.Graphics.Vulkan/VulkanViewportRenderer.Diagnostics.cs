@@ -18,13 +18,15 @@ public sealed unsafe partial class VulkanViewportRenderer : IViewportRendererDia
     {
         var seen = new HashSet<MeshResources>();
         var entries = new List<MeshMemoryRecord>();
+        var seenImages = new HashSet<ulong>();
         void Add(string name, MeshResources? mesh, MeshMemoryCategory category)
         {
             if (mesh is null || !seen.Add(mesh))
                 return;
             ulong images = 0;
             foreach (var image in mesh.Images)
-                images += image.AllocatedBytes;
+                if (seenImages.Add(image.Handle.Handle))
+                    images += image.AllocatedBytes;
             entries.Add(new(name, mesh.Vertices.AllocatedBytes + mesh.Indices.AllocatedBytes + mesh.SkinWeights.AllocatedBytes,
                 images, mesh.MaterialUniforms.AllocatedBytes, mesh.StaticBatchUses, category));
         }

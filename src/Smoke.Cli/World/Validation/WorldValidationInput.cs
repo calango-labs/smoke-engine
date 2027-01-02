@@ -190,6 +190,7 @@ internal static class WorldValidationLoader
 
         if (checkManifest)
         {
+            var textureHashes = new HashSet<string>(StringComparer.Ordinal);
             foreach (var asset in index.SharedAssets)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -204,6 +205,19 @@ internal static class WorldValidationLoader
                         Message: $"Shared cooked asset '{asset.AssetRelativePath}' (hash '{asset.AssetHash}') does not exist.",
                         ElementId: asset.AssetHash,
                         RelativeFile: asset.AssetRelativePath));
+                }
+                foreach (var texture in asset.TextureHashes ?? [])
+                {
+                    var texturePath = CookedSharedAssetEntry.GetTextureRelativePath(texture);
+                    if (!textureHashes.Add(texture) || File.Exists(index.ResolveSafePath(worldDir, texturePath)))
+                        continue;
+                    diagnostics.Add(new WorldValidationDiagnosticItem(
+                        Code: "COOKED_TEXTURE_MISSING",
+                        Severity: "error",
+                        Group: "structure",
+                        Message: $"Cooked texture '{texturePath}' does not exist.",
+                        ElementId: asset.AssetHash,
+                        RelativeFile: texturePath));
                 }
             }
         }
