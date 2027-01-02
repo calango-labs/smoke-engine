@@ -48,6 +48,9 @@ public sealed class DebugDrawList
     /// <summary>Number of overlay line segments recorded since the last <see cref="Clear"/>.</summary>
     public int OverlayLineCount => _overlayLineCount;
 
+    /// <summary>Number of line segments that did not fit since the last <see cref="Clear"/>.</summary>
+    public int DroppedLineCount { get; private set; }
+
     /// <summary>Active depth-tested line-list vertices (2 per segment).</summary>
     public ReadOnlySpan<DebugLineVertex> DepthTestedVertices =>
         _depthTestedVertices.AsSpan(0, _depthTestedLineCount * 2);
@@ -61,6 +64,7 @@ public sealed class DebugDrawList
     {
         _depthTestedLineCount = 0;
         _overlayLineCount = 0;
+        DroppedLineCount = 0;
     }
 
     /// <summary>Appends a single 3D line segment, returning <c>false</c> when the target buffer is full.</summary>
@@ -72,7 +76,10 @@ public sealed class DebugDrawList
         if (depthTested)
         {
             if (_depthTestedLineCount >= MaxDepthTestedLines)
+            {
+                DroppedLineCount++;
                 return false;
+            }
 
             var offset = _depthTestedLineCount * 2;
             _depthTestedVertices[offset] = new DebugLineVertex(start, color);
@@ -82,7 +89,10 @@ public sealed class DebugDrawList
         }
 
         if (_overlayLineCount >= MaxOverlayLines)
+        {
+            DroppedLineCount++;
             return false;
+        }
 
         var overlayOffset = _overlayLineCount * 2;
         _overlayVertices[overlayOffset] = new DebugLineVertex(start, color);
