@@ -32,7 +32,11 @@ public sealed partial class PhysicsWorld
                 return true;
             }
 
-            return a.Mobility == CollidableMobility.Dynamic || b.Mobility == CollidableMobility.Dynamic;
+            if (a.Mobility != CollidableMobility.Dynamic && b.Mobility != CollidableMobility.Dynamic)
+                return false;
+            if (world._usesContinuousCollision)
+                world.ExtendContinuousMargin(a, b, ref speculativeMargin);
+            return true;
         }
 
         public readonly bool AllowContactGeneration(int workerIndex, CollidablePair pair,
@@ -89,7 +93,10 @@ public sealed partial class PhysicsWorld
                 }
             }
 
-            pairMaterial = new PairMaterialProperties(friction, maxRecoveryVelocity, new SpringSettings(30f, 1f));
+            var spring = world._usesContinuousCollision && world.IsFastContinuousImpact(pair, ref manifold)
+                ? world.FastImpactSpring
+                : new SpringSettings(30f, 1f);
+            pairMaterial = new PairMaterialProperties(friction, maxRecoveryVelocity, spring);
             return true;
         }
 
