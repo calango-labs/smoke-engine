@@ -13,7 +13,7 @@ namespace Smoke.Platform.Tests;
 public sealed class AssetReloaderTests : IDisposable
 {
     private static readonly TimeSpan Settle = TimeSpan.FromMilliseconds(50);
-    private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(5);
 
     // The temporary folder of macOS is a symbolic link.
     private readonly string _root = Directory.CreateDirectory(
@@ -217,11 +217,14 @@ public sealed class AssetReloaderTests : IDisposable
         var path = Write("value.txt", "1");
         using var reloader = new AssetReloader();
         reloader.Watch(path, 1, ReadNumber, static _ => { });
-        reloader.Poll();
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 10_000; i++)
-            reloader.Poll();
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+        // macOS can still announce the write above during the first rounds.
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < 10_000; i++)
+                reloader.Poll();
+            return GC.GetAllocatedBytesForCurrentThread() == before;
+        }, Deadline), "Every round of polls allocated.");
     }
 
     private sealed class TuningGame(string path) : Game

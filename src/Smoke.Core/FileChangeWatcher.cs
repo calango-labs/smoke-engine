@@ -21,6 +21,9 @@ public sealed class FileChangeWatcher : IDisposable
     private readonly record struct Stamp(long Length, DateTime Written);
     private readonly record struct FileEvent(Folder? Folder, string Path, long Time);
 
+    /// <summary>A file that waits for its writes to settle. Unless it is known to have changed, its stamp decides.</summary>
+    private readonly record struct Pending(long Time, bool IsChanged);
+
     private sealed class Folder(string path)
     {
         public string Path { get; } = path;
@@ -49,7 +52,7 @@ public sealed class FileChangeWatcher : IDisposable
     private readonly TimeSpan _settleTime;
     private readonly Dictionary<string, Folder> _folders = new(PathComparer);
     private readonly Dictionary<string, Stamp> _stamps = new(PathComparer);
-    private readonly Dictionary<string, long> _pending = new(PathComparer);
+    private readonly Dictionary<string, Pending> _pending = new(PathComparer);
     private readonly ConcurrentQueue<FileEvent> _events = new();
     private long _lastRestore;
     private bool _hasWork;
@@ -76,7 +79,7 @@ public sealed class FileChangeWatcher : IDisposable
         bool isListening = EnsureListening(folder);
         folder.Files.Add(fullPath);
         if (isListening)
-            _stamps[fullPath] = ReadStamp(fullPath);
+            _stamps.TryAdd(fullPath, ReadStamp(fullPath));
     }
 
     /// <summary>Watches the files of a folder, which does not have to exist yet.</summary>
@@ -115,12 +118,13 @@ public sealed class FileChangeWatcher : IDisposable
         bool isComplete = RestoreFolders();
         while (_events.TryDequeue(out var change))
             Record(in change);
-        while (path is null && TakeSettled(out var settled))
+        while (path is null && TakeSettled(out var settled, out bool isChanged))
         {
             var stamp = ReadStamp(settled);
+            isChanged |= !_stamps.TryGetValue(settled, out var known) || known != stamp;
             _stamps[settled] = stamp;
             // Temporary files are gone by the time they settle.
-            if (stamp != default)
+            if (isChanged && stamp != default)
                 path = settled;
         }
         if (!isComplete || _pending.Count > 0)
@@ -240,18 +244,29 @@ public sealed class FileChangeWatcher : IDisposable
         return isComplete;
     }
 
+    private void SetPending(string file, long time, bool isChanged)
+    {
+        isChanged |= _pending.TryGetValue(file, out var pending) && pending.IsChanged;
+        _pending[file] = new(time, isChanged);
+    }
+
     private void Record(in FileEvent change)
     {
         if (change.Folder is not { } folder)
         {
-            _pending[change.Path] = change.Time;
+            SetPending(change.Path, change.Time, isChanged: true);
             return;
         }
         // A folder can arrive with its files, which then raise no events of their own.
         if (folder.IsRecursive && Directory.Exists(change.Path))
             Scan(folder, change.Path, report: true);
         else if (folder.Includes(change.Path))
-            _pending[folder.Files.TryGetValue(change.Path, out var registered) ? registered : change.Path] = change.Time;
+        {
+            // macOS can announce a write from before the file was registered. Elsewhere events are always new, and two quick writes of
+            // the same size can have equal stamps.
+            SetPending(folder.Files.TryGetValue(change.Path, out var registered) ? registered : change.Path, change.Time,
+                isChanged: !OperatingSystem.IsMacOS());
+        }
     }
 
     /// <summary>Reads the state of the watched files below <paramref name="root"/> and optionally reports those that differ.</summary>
@@ -283,21 +298,23 @@ public sealed class FileChangeWatcher : IDisposable
             if (!report)
                 _stamps.TryAdd(file, stamp);
             else if (stamp != default && (!_stamps.TryGetValue(file, out var known) || known != stamp))
-                _pending[file] = Stopwatch.GetTimestamp();
+                SetPending(file, Stopwatch.GetTimestamp(), isChanged: true);
         }
     }
 
-    private bool TakeSettled([NotNullWhen(true)] out string? path)
+    private bool TakeSettled([NotNullWhen(true)] out string? path, out bool isChanged)
     {
-        foreach (var (file, time) in _pending)
+        foreach (var (file, pending) in _pending)
         {
-            if (Stopwatch.GetElapsedTime(time) < _settleTime)
+            if (Stopwatch.GetElapsedTime(pending.Time) < _settleTime)
                 continue;
             _pending.Remove(file);
             path = file;
+            isChanged = pending.IsChanged;
             return true;
         }
         path = null;
+        isChanged = false;
         return false;
     }
 

@@ -6,7 +6,7 @@ namespace Smoke.Mathematics.Tests;
 public sealed class FileChangeWatcherTests : IDisposable
 {
     private static readonly TimeSpan Settle = TimeSpan.FromMilliseconds(100);
-    private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(5);
 
     // The temporary folder of macOS is a symbolic link.
     private readonly string _root = Directory.CreateDirectory(
@@ -165,6 +165,23 @@ public sealed class FileChangeWatcherTests : IDisposable
     }
 
     [Fact]
+    public void AnEventWithoutAChangeIsNotReportedOnMacOS()
+    {
+        Assert.SkipUnless(OperatingSystem.IsMacOS(), "Only macOS announces writes from before the registration.");
+        string same = Write("a.bin"), changed = Write("b.bin");
+        using var watcher = new FileChangeWatcher(Settle);
+        watcher.WatchFile(same);
+        watcher.WatchFile(changed);
+
+        // Raises events like those that macOS delivers late, for a write before the file was registered.
+        var written = File.GetLastWriteTimeUtc(same);
+        File.WriteAllText(same, "first");
+        File.SetLastWriteTimeUtc(same, written);
+        File.WriteAllText(changed, "changed");
+        Assert.All(WaitFor(watcher, changed), path => Assert.Equal(changed, path));
+    }
+
+    [Fact]
     public void LostEventsAreRecoveredFromTheFiles()
     {
         string changed = Write("a.bin"), same = Write("b.bin");
@@ -191,13 +208,16 @@ public sealed class FileChangeWatcherTests : IDisposable
         using var watcher = new FileChangeWatcher();
         watcher.WatchFile(path);
         watcher.WatchDirectory(_root);
-        Assert.False(watcher.TryGetChanged(out _));
-
-        var before = GC.GetAllocatedBytesForCurrentThread();
         var changes = 0;
-        for (var i = 0; i < 10_000; i++)
-            changes += watcher.TryGetChanged(out _) ? 1 : 0;
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+
+        // macOS can still announce the write above during the first rounds.
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < 10_000; i++)
+                changes += watcher.TryGetChanged(out _) ? 1 : 0;
+            return GC.GetAllocatedBytesForCurrentThread() == before;
+        }, Deadline), "Every round of polls allocated.");
         Assert.Equal(0, changes);
     }
 
