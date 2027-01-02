@@ -8,6 +8,9 @@ public readonly struct HearingRange
 {
     private readonly double _radiusSquared;
 
+    /// <summary>Farthest distance heard.</summary>
+    public float Radius => (float)Math.Sqrt(_radiusSquared);
+
     /// <param name="radius">Maximum audible distance in the caller's world units.</param>
     public HearingRange(float radius)
     {

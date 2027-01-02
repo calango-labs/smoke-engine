@@ -133,6 +133,17 @@ public sealed partial class PhysicsWorld
             ref var sphere = ref _simulation.Shapes.GetShape<Sphere>(index.Index);
             visitor.Sphere(pose.Position, sphere.Radius);
         }
+        else if (index.Type == Compound.Id)
+        {
+            ref var compound = ref _simulation.Shapes.GetShape<Compound>(index.Index);
+            for (var i = 0; i < compound.ChildCount; i++)
+            {
+                ref var child = ref compound.GetChild(i);
+                var childPose = new RigidPose(pose.Position + Vector3.Transform(child.LocalPosition, pose.Orientation),
+                    pose.Orientation * child.LocalOrientation);
+                VisitPrimitive(visitor, child.ShapeIndex, in childPose, isStatic, isCharacter, isTrigger);
+            }
+        }
     }
 
     private static bool Intersects(in BoundingBox bounds, Vector3 min, Vector3 max) =>

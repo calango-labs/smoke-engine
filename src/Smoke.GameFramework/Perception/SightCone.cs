@@ -9,6 +9,11 @@ public readonly struct SightCone
     private readonly float _rangeSquared;
     private readonly float _halfAngleCosine;
 
+    /// <summary>Farthest distance seen.</summary>
+    public float Range => MathF.Sqrt(_rangeSquared);
+    /// <summary>Cosine of the angle between the facing direction and each side.</summary>
+    public float HalfAngleCosine => _halfAngleCosine;
+
     private SightCone(float rangeSquared, float halfAngleCosine, bool _)
     {
         _rangeSquared = rangeSquared;
