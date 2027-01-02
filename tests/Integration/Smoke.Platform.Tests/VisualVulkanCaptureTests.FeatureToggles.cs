@@ -1,6 +1,7 @@
 using Smoke.Graphics.Abstractions;
 using Smoke.Graphics.Vulkan;
 using Smoke.Platform.Tests.VisualTesting;
+using Smoke.Testing;
 using System.Numerics;
 using Xunit;
 
@@ -25,13 +26,13 @@ public sealed partial class VisualVulkanCaptureTests
             var grass = new GrassFieldDescription(new GrassFieldStyle(), new ushort[32 * 32], 32, 32, Vector2.One, 0f, 1f, cover, 32, 1f);
             LocalLight[] spot =
                 [LocalLight.Spot(new(0f, 8f, -6f), -Vector3.UnitY, new(1f, 0.5f, 0.2f), 60f, 30f, 0.4f, 0.8f, castsShadow: true)];
-            VisualCaptureStage<VisualBeaconFlightScene>[] stages =
+            GameCaptureStage<VisualBeaconFlightScene>[] stages =
             [
                 new("before", "game", camera, Path.Combine(path.FullName, "a.png")),
                 new("toggling", "game", camera, Path.Combine(path.FullName, "b.png"), _ => toggling = true),
                 new("after", "game", camera, Path.Combine(path.FullName, "c.png"), _ => toggling = false)
             ];
-            var result = await VisualVulkanCaptureSession.CaptureAsync(
+            var result = await VisualCaptureHost.CaptureAsync(
                 VisualBeaconFlightScene.ApproachAsync, static g => g.World, stages, warmupFrames: 24,
                 drawAdditional: (_, renderer) =>
                 {
@@ -68,13 +69,13 @@ public sealed partial class VisualVulkanCaptureTests
             var allocatedBefore = true;
             var allocatedAfter = false;
             var camera = VisualBeaconFlightScene.GameplayCamera;
-            VisualCaptureStage<VisualBeaconFlightScene>[] stages =
+            GameCaptureStage<VisualBeaconFlightScene>[] stages =
             [
                 new("before", "game", camera, Path.Combine(path.FullName, "a.png")),
                 new("enabled", "game", camera, Path.Combine(path.FullName, "b.png"), _ => enabled = true),
                 new("after", "game", camera, Path.Combine(path.FullName, "c.png"), _ => enabled = false)
             ];
-            var result = await VisualVulkanCaptureSession.CaptureAsync(
+            var result = await VisualCaptureHost.CaptureAsync(
                 VisualBeaconFlightScene.ApproachAsync, static g => g.World, stages, warmupFrames: 24,
                 drawAdditional: (_, renderer) =>
                 {

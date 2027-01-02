@@ -83,11 +83,11 @@ public sealed partial class VisualVulkanCaptureTests
         var root = SkinnedOutputDirectory("character-ragdoll");
         await using var session = await GameTestSession<RagdollGame>.CreateAsync(static () => new RagdollGame(),
             cancellationToken: TestContext.Current.CancellationToken);
-        var stages = new List<VisualCaptureStage<RagdollGame>>();
+        var stages = new List<GameCaptureStage<RagdollGame>>();
         foreach (var (name, steps) in (ReadOnlySpan<(string, int)>)[("1-last-animated", RagdollGame.Fall - 1), ("2-first-simulated", 2), ("3-falling", 26), ("4-rest", 260)])
             stages.Add(new(name, "front", Look(new(4f, 3.2f, 7f), new(0f, 0.7f, -0.6f), 50f), Path.Combine(root, name + ".png"),
                 ConfigureStageRenderer: (_, _) => session.StepFrames(steps, 1d / 60d)));
-        var result = await VisualVulkanCaptureSession.CaptureExistingSessionAsync(session, static g => g.World, stages, width: 1280, height: 720,
+        var result = await GameCapture.CaptureAsync(session, static g => g.World, stages, width: 1280, height: 720,
             configureRenderer: static (renderer, preset) => VisualDeterministicRenderer.Configure(renderer, preset),
             cancellationToken: TestContext.Current.CancellationToken);
         Assert.All(result.Captures, static c => Assert.True(c.Succeeded, $"{c.ErrorCode}: {c.ErrorMessage}"));

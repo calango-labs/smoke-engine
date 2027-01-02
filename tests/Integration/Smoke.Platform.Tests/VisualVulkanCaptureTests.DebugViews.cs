@@ -101,7 +101,7 @@ public sealed partial class VisualVulkanCaptureTests
             var eye = new Vector3(0f, 13f, 15f);
             var camera = Look(eye, new(0f, 0f, 0.5f), 55f);
             var dropped = new int[layers.Length];
-            var stages = layers.Select((layer, i) => new VisualCaptureStage<DebugViewGame>($"{i}-{layer}", "yard", camera, Path.Combine(folder, $"{i}-{layer}.png"),
+            var stages = layers.Select((layer, i) => new GameCaptureStage<DebugViewGame>($"{i}-{layer}", "yard", camera, Path.Combine(folder, $"{i}-{layer}.png"),
                 ConfigureStageRenderer: (game, renderer) =>
                 {
                     game.Views.Layers = layer;
@@ -110,7 +110,7 @@ public sealed partial class VisualVulkanCaptureTests
                     game.Show(renderer);
                     dropped[i] = game.Views.DroppedLines;
                 })).ToArray();
-            var result = await VisualVulkanCaptureSession.CaptureAsync(
+            var result = await VisualCaptureHost.CaptureAsync(
                 ct => GameTestSession<DebugViewGame>.CreateAsync(static () => new DebugViewGame(), cancellationToken: ct),
                 static game => game.World, stages, width: 960, height: 600, cancellationToken: TestContext.Current.CancellationToken);
 

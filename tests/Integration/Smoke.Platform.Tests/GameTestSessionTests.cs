@@ -63,6 +63,58 @@ public sealed class GameTestSessionTests
         protected override void Unload() => Log.Add("Unload");
     }
 
+    private sealed class InputLogGame : Game
+    {
+        public List<InputEvent> Log { get; } = [];
+
+        protected override void Update(float deltaTime) { }
+
+        protected internal override bool HandleInput(in InputEvent input)
+        {
+            Log.Add(input);
+            return true;
+        }
+    }
+
+    [Fact]
+    public async Task MouseActsWhereThePointerIs()
+    {
+        await using var session = await GameTestSession<InputLogGame>.CreateAsync(static () => new InputLogGame(), cancellationToken: TestContext.Current.CancellationToken);
+        session.MoveMouse(120f, 40f);
+        session.ClickMouse(MouseButton.Right);
+        session.MoveMouseBy(-5f, 2f);
+        session.ScrollMouse(-1f);
+        Assert.Equal(
+        [
+            new(InputEventKind.MousePosition, X: 120f, Y: 40f),
+            new(InputEventKind.MouseButton, 1, 120f, 40f, IsDown: true),
+            new(InputEventKind.MouseButton, 1, 120f, 40f),
+            new(InputEventKind.MouseDelta, X: -5f, Y: 2f),
+            new(InputEventKind.MouseWheel, Y: -1f)
+        ], session.Game.Log);
+        Assert.Throws<ArgumentOutOfRangeException>(() => session.MoveMouse(float.NaN, 0f));
+    }
+
+    [Fact]
+    public async Task HoldKeysChangesOnlyWhatDiffers()
+    {
+        await using var session = await GameTestSession<InputLogGame>.CreateAsync(static () => new InputLogGame(), cancellationToken: TestContext.Current.CancellationToken);
+        session.KeyDown(KeyCode.Space);
+        session.HoldKeys(KeyCode.W, KeyCode.A);
+        session.HoldKeys(KeyCode.W, KeyCode.D);
+        Assert.Equal([(KeyCode.Space, true), (KeyCode.W, true), (KeyCode.A, true), (KeyCode.A, false), (KeyCode.D, true)], Keys());
+
+        // Losing focus releases every key, so the next call presses them again.
+        session.SetWindowFocus(false);
+        session.SetWindowFocus(true);
+        session.Game.Log.Clear();
+        session.HoldKeys(KeyCode.W);
+        session.HoldKeys();
+        Assert.Equal([(KeyCode.W, true), (KeyCode.W, false)], Keys());
+
+        IEnumerable<(KeyCode, bool)> Keys() => session.Game.Log.Where(static e => e.Kind == InputEventKind.Key).Select(static e => (e.Key, e.IsDown));
+    }
+
     [Fact]
     public async Task BeaconFlightScenarioIsRepeatableAcrossRestartAndIndependentSessions()
     {

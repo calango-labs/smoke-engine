@@ -35,6 +35,8 @@ public sealed class GameTestSession<TGame> : IAsyncDisposable
 
     private readonly FixedStepInputEdgeConsumer _edgeConsumer;
 
+    private readonly List<KeyCode> _heldKeys = [];
+    private Vector2 _pointer;
     private Vector3? _movementOverride;
     private long _commandSequence;
     private int _droppedCommands;
@@ -268,6 +270,65 @@ public sealed class GameTestSession<TGame> : IAsyncDisposable
         return keepOpen;
     }
 
+    /// <summary>Holds exactly these keys. Presses the ones that are up and releases those that the call before it held and are not listed.</summary>
+    public void HoldKeys(params ReadOnlySpan<KeyCode> keys)
+    {
+        ThrowIfDisposed();
+        for (var i = _heldKeys.Count - 1; i >= 0; i--)
+        {
+            var key = _heldKeys[i];
+            if (keys.Contains(key))
+                continue;
+            _heldKeys.RemoveAt(i);
+            if (_keyboard.IsDown(key))
+                KeyUp(key);
+        }
+        foreach (var key in keys)
+        {
+            if (!_heldKeys.Contains(key))
+                _heldKeys.Add(key);
+            if (!_keyboard.IsDown(key))
+                KeyDown(key);
+        }
+    }
+
+    /// <summary>Moves the pointer to a position in window pixels. Buttons and the wheel act there.</summary>
+    public void MoveMouse(float x, float y)
+    {
+        ArgumentOutOfRangeException.ThrowIfNotFinite(x);
+        ArgumentOutOfRangeException.ThrowIfNotFinite(y);
+        InjectInput(new InputEvent(InputEventKind.MousePosition, X: x, Y: y));
+    }
+
+    /// <summary>Turns the view in a game that locks the pointer. Positive is right and down, in pixels.</summary>
+    public void MoveMouseBy(float deltaX, float deltaY)
+    {
+        ArgumentOutOfRangeException.ThrowIfNotFinite(deltaX);
+        ArgumentOutOfRangeException.ThrowIfNotFinite(deltaY);
+        InjectInput(new InputEvent(InputEventKind.MouseDelta, X: deltaX, Y: deltaY));
+    }
+
+    public void MouseButtonDown(MouseButton button = MouseButton.Left) => SendMouseButton(button, true);
+
+    public void MouseButtonUp(MouseButton button = MouseButton.Left) => SendMouseButton(button, false);
+
+    /// <summary>Presses and releases a button at the pointer. A game that reads the button once per step needs a step in between.</summary>
+    public void ClickMouse(MouseButton button = MouseButton.Left)
+    {
+        MouseButtonDown(button);
+        MouseButtonUp(button);
+    }
+
+    /// <summary>Turns the wheel. Positive is away from the player.</summary>
+    public void ScrollMouse(float notches)
+    {
+        ArgumentOutOfRangeException.ThrowIfNotFinite(notches);
+        InjectInput(new InputEvent(InputEventKind.MouseWheel, X: 0f, Y: notches));
+    }
+
+    private void SendMouseButton(MouseButton button, bool isDown) =>
+        InjectInput(new InputEvent(InputEventKind.MouseButton, (int)button, _pointer.X, _pointer.Y, isDown));
+
     public void GamepadConnect(int controllerIndex = 0) =>
         InjectInput(InputEvent.FromGamepadConnected(true, controllerIndex));
 
@@ -337,6 +398,8 @@ public sealed class GameTestSession<TGame> : IAsyncDisposable
         _keyboard.Process(in input);
         _gamepad.Process(in input);
 
+        if (input.Kind == InputEventKind.MousePosition)
+            _pointer = new(input.X, input.Y);
         if (input.Kind == InputEventKind.Focus && !input.IsDown)
             _movementOverride = null;
         else if (input.Kind == InputEventKind.Key && input.IsDown && !input.IsRepeat && input.Key == KeyCode.R)

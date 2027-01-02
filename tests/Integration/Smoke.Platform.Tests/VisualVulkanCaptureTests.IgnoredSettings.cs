@@ -1,5 +1,6 @@
 using Smoke.Graphics.Abstractions;
 using Smoke.Platform.Tests.VisualTesting;
+using Smoke.Testing;
 using Xunit;
 
 namespace Smoke.Platform.Tests;
@@ -18,12 +19,12 @@ public sealed partial class VisualVulkanCaptureTests
             var observed = new IgnoredRenderSettings[2];
             var stage = 0;
             var camera = VisualBeaconFlightScene.GameplayCamera;
-            VisualCaptureStage<VisualBeaconFlightScene>[] stages =
+            GameCaptureStage<VisualBeaconFlightScene>[] stages =
             [
                 new("ignored", "game", camera, Path.Combine(path.FullName, "a.png")),
                 new("supported", "game", camera, Path.Combine(path.FullName, "b.png"), _ => stage = 1)
             ];
-            await VisualVulkanCaptureSession.CaptureAsync(
+            await VisualCaptureHost.CaptureAsync(
                 VisualBeaconFlightScene.ApproachAsync, static g => g.World, stages, warmupFrames: 6,
                 drawAdditional: (_, renderer) =>
                 {

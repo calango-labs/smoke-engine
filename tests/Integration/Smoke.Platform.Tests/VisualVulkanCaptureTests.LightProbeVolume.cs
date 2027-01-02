@@ -1,6 +1,7 @@
 using Smoke.Graphics.Abstractions;
 using Smoke.Inspection.Visual;
 using Smoke.Platform.Tests.VisualTesting;
+using Smoke.Testing;
 using Xunit;
 
 namespace Smoke.Platform.Tests;
@@ -18,13 +19,13 @@ public sealed partial class VisualVulkanCaptureTests
             var volume = new LightProbeVolume(new(-100f), new(100f), 1, 1, 1,
                 [SphericalHarmonicsL2.FromConstant(new(8f, 0f, 0f))]);
             var camera = VisualBeaconFlightScene.GameplayCamera;
-            VisualCaptureStage<VisualBeaconFlightScene>[] stages =
+            GameCaptureStage<VisualBeaconFlightScene>[] stages =
             [
                 new("before", "game", camera, Path.Combine(path.FullName, "a.png")),
                 new("during", "game", camera, Path.Combine(path.FullName, "b.png"), _ => show = true),
                 new("after", "game", camera, Path.Combine(path.FullName, "c.png"), _ => show = false)
             ];
-            var result = await VisualVulkanCaptureSession.CaptureAsync(
+            var result = await VisualCaptureHost.CaptureAsync(
                 VisualBeaconFlightScene.ApproachAsync, static g => g.World, stages,
                 drawAdditional: (_, renderer) => {
                     renderer.PostProcessingEnabled = true;

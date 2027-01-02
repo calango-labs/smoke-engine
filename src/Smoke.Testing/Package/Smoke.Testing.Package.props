@@ -10,9 +10,7 @@
   </PropertyGroup>
   <ItemGroup>
     <None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="" />
-    <!-- Only the package bundles the inspection library. Smoke.Testing itself does not use it. -->
-    <ProjectReference Include="../Smoke.Inspection/Smoke.Inspection.csproj" />
-    <!-- Calango.Smoke carries every engine assembly, so it is the only dependency. -->
+    <!-- Calango.Smoke carries every engine assembly except the inspection library, which this package bundles. -->
     <ProjectReference Update="@(ProjectReference)" PrivateAssets="all" />
     <ProjectReference Update="../Smoke/Smoke.csproj" PrivateAssets="none" />
   </ItemGroup>

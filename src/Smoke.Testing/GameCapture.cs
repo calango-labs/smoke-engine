@@ -1,17 +1,12 @@
 using Smoke.Graphics.Abstractions;
-using Smoke.Graphics.Vulkan;
 using Smoke.Hosting;
 using Smoke.Inspection.Visual;
 using Smoke.Mathematics;
-using Smoke.Platform;
-using Smoke.Platform.Windows;
-using Smoke.Runtime;
-using Smoke.Testing;
 
-namespace Smoke.Platform.Tests.VisualTesting;
+namespace Smoke.Testing;
 
-/// <summary>One scheduled capture step inside a single Vulkan capture session for any <see cref="Game"/>.</summary>
-public sealed record VisualCaptureStage<TGame>(
+/// <summary>One frame to capture with <see cref="GameCapture"/>. The actions run once, before the warm-up frames of the stage.</summary>
+public sealed record GameCaptureStage<TGame>(
     string Checkpoint,
     string View,
     Camera3D Camera,
@@ -21,97 +16,69 @@ public sealed record VisualCaptureStage<TGame>(
     Action<TGame, IViewportRenderer>? ConfigureStageRenderer = null)
     where TGame : Game;
 
-/// <summary>Result of running a real Vulkan capture session.</summary>
-public sealed record VisualVulkanSessionResult(
+/// <summary>What <see cref="GameCapture"/> captured, with one outcome per stage that ran.</summary>
+public sealed record GameCaptureResult(
     bool ReadbackSupported,
     bool ReadbackRestored,
     GraphicsDeviceInfo? Device,
     string? SurfaceFormat,
     VisualTemporalStabilizationInfo? TemporalStabilization,
-    IReadOnlyList<VisualCaptureOutcome> Captures);
-
-/// <summary>Probes Vulkan 1.3+ readback capability without altering shipping runtime paths.</summary>
-public static class VisualVulkanProbe
+    IReadOnlyList<VisualCaptureOutcome> Captures)
 {
-    public static VisualHardwareAvailability Probe()
-    {
-        if (!OperatingSystem.IsWindows())
-            return new VisualHardwareAvailability(false, $"Current OS '{Environment.OSVersion.Platform}' has no headless Win32 Vulkan readback probe configured.", null);
-
-        try
-        {
-            using var window = new WindowsApplicationWindow("Smoke Visual Probe", 64, 64, resizable: false);
-            using var renderer = new VulkanViewportRenderer(
-                VulkanSurfaceTarget.Win32(window.Handle, window.ModuleHandle),
-                validation: false,
-                pipelineCacheDirectory: "off");
-            var device = renderer.GetSelectedDevice();
-            var supported = renderer.FrameReadbackSupported;
-            return supported
-                ? new VisualHardwareAvailability(true, "Vulkan transferable RGBA8/BGRA8 swapchain readback available.", device)
-                : new VisualHardwareAvailability(false, $"Vulkan device '{device.Name}' surface does not support transferable RGBA8/BGRA8 readback.", device);
-        }
-        catch (Exception ex)
-        {
-            return new VisualHardwareAvailability(false, ex.Message, null);
-        }
-    }
+    /// <summary>Describes the captures in a visual report.</summary>
+    public VisualCaptureMetadata BuildMetadata(int width, int height, GraphicsQualityLevel preset = GraphicsQualityLevel.High, int seed = 0, int warmupFrames = 4) =>
+        new(
+            Backend: "vulkan",
+            DeviceName: Device?.Name ?? "unknown",
+            ApiVersion: Device?.ApiVersion,
+            IsDiscrete: Device?.IsDiscrete,
+            VendorId: Device?.VendorId,
+            DeviceId: Device?.DeviceId,
+            DriverVersion: Device?.DriverVersion,
+            SurfaceFormat: SurfaceFormat,
+            ColorSpace: SurfaceFormat?.Contains("Unorm", StringComparison.OrdinalIgnoreCase) == true
+                ? TextureColorSpace.Linear
+                : TextureColorSpace.Srgb,
+            Orientation: VisualImageOrientation.TopDown,
+            PixelFormat: TexturePixelFormat.Rgba8,
+            Width: width,
+            Height: height,
+            Preset: preset.ToString(),
+            Seed: seed,
+            WarmupFrames: warmupFrames,
+            TemporalStabilization: TemporalStabilization);
 }
 
 /// <summary>
-/// Generic, reusable Vulkan visual capture runner over <see cref="SmokeRuntime.RunAsync"/>.
-/// Captures any <see cref="Game"/> driven by <see cref="GameTestSession{TGame}"/> without coupling to a specific fixture.
+/// Saves rendered frames of a game that a <see cref="GameTestSession{TGame}"/> drives, without a visible window.
+/// A test project that does not use it never loads the graphics backend.
 /// </summary>
-public static class VisualVulkanCaptureSession
+public static class GameCapture
 {
-    /// <summary>Runs every stage in one renderer session and reads back one frame per stage.</summary>
+    /// <summary>Renders the scene of the session once per stage and saves a PNG for each. The game does not advance, and its own <c>Draw</c> does not run.</summary>
     /// <remarks>
-    /// Validation messages reach only <paramref name="validationMessageHandler"/>. Without it, <paramref name="vulkanValidation"/>
-    /// enables the layer but nothing observes its messages. A layer that was requested and is unavailable is reported the same way.
+    /// Opens a hidden window, so it needs a desktop and a GPU with Vulkan. A device that cannot read frames back yields
+    /// <see cref="GameCaptureResult.ReadbackSupported"/> false and one failed capture. Validation messages reach only
+    /// <paramref name="validationMessageHandler"/>. Without it, <paramref name="vulkanValidation"/> enables the layer but nothing
+    /// observes its messages. A layer that was requested and is unavailable is reported the same way.
     /// </remarks>
-    public static async Task<VisualVulkanSessionResult> CaptureAsync<TGame>(
-        Func<CancellationToken, ValueTask<GameTestSession<TGame>>> sessionFactory,
-        Func<TGame, GameScene> sceneSelector,
-        IReadOnlyList<VisualCaptureStage<TGame>> stages,
-        uint width = 640,
-        uint height = 360,
-        GraphicsQualityLevel preset = GraphicsQualityLevel.High,
-        int warmupFrames = 4,
-        TimeSpan? perStageTimeout = null,
-        Func<IViewportRenderer, GraphicsQualityLevel, VisualTemporalStabilizationInfo>? configureRenderer = null,
-        Action<TGame, IViewportRenderer>? drawAdditional = null,
-        bool vulkanValidation = false,
-        Action<string>? validationMessageHandler = null,
-        CancellationToken cancellationToken = default)
-        where TGame : Game
-    {
-        ArgumentNullException.ThrowIfNull(sessionFactory);
-        ArgumentNullException.ThrowIfNull(sceneSelector);
-        ArgumentNullException.ThrowIfNull(stages);
-        if (stages.Count == 0)
-            throw new ArgumentException("At least one capture stage is required.", nameof(stages));
-
-        await using var session = await sessionFactory(cancellationToken).ConfigureAwait(false);
-        return await CaptureExistingSessionAsync(
-            session,
-            sceneSelector,
-            stages,
-            width,
-            height,
-            preset,
-            warmupFrames,
-            perStageTimeout,
-            configureRenderer,
-            drawAdditional,
-            vulkanValidation,
-            validationMessageHandler,
-            cancellationToken).ConfigureAwait(false);
-    }
-
-    public static async Task<VisualVulkanSessionResult> CaptureExistingSessionAsync<TGame>(
+    /// <param name="session">The game to look at, in its current state.</param>
+    /// <param name="sceneSelector">Finds the scene to draw.</param>
+    /// <param name="stages">The frames to capture, in order.</param>
+    /// <param name="width">Width of every image in pixels.</param>
+    /// <param name="height">Height of every image in pixels.</param>
+    /// <param name="preset">Quality passed to <paramref name="configureRenderer"/>.</param>
+    /// <param name="warmupFrames">Frames drawn before each capture, after loading.</param>
+    /// <param name="perStageTimeout">Time allowed for each stage. Defaults to 15 seconds.</param>
+    /// <param name="configureRenderer">Sets up light and effects. Defaults to <see cref="VisualDeterministicRenderer.Configure"/>.</param>
+    /// <param name="drawAdditional">Draws what the scene does not contain, such as the HUD.</param>
+    /// <param name="vulkanValidation">Enables the Vulkan validation layer.</param>
+    /// <param name="validationMessageHandler">Receives validation messages.</param>
+    /// <param name="cancellationToken">Ends the capture.</param>
+    public static async Task<GameCaptureResult> CaptureAsync<TGame>(
         GameTestSession<TGame> session,
         Func<TGame, GameScene> sceneSelector,
-        IReadOnlyList<VisualCaptureStage<TGame>> stages,
+        IReadOnlyList<GameCaptureStage<TGame>> stages,
         uint width = 640,
         uint height = 360,
         GraphicsQualityLevel preset = GraphicsQualityLevel.High,
@@ -147,20 +114,14 @@ public static class VisualVulkanCaptureSession
 
         try
         {
-            await SmokeRuntime.RunAsync(
+            await HiddenWindow.RunAsync(
                 "Smoke Visual Capture",
                 checked((int)width),
                 checked((int)height),
                 app,
+                vulkanValidation,
                 validationMessageHandler,
-                options: new RuntimeOptions
-                {
-                    ShowWindow = false,
-                    Resizable = false,
-                    VulkanValidation = vulkanValidation,
-                    PipelineCacheDirectory = "off"
-                },
-                cancellationToken: cancellationToken).ConfigureAwait(false);
+                cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -170,40 +131,12 @@ public static class VisualVulkanCaptureSession
         return app.BuildResult();
     }
 
-    public static VisualCaptureMetadata BuildCaptureMetadata(
-        VisualVulkanSessionResult session,
-        int width,
-        int height,
-        GraphicsQualityLevel preset = GraphicsQualityLevel.High,
-        int seed = 0,
-        int warmupFrames = 4) =>
-        new(
-            Backend: "vulkan",
-            DeviceName: session.Device?.Name ?? "unknown",
-            ApiVersion: session.Device?.ApiVersion,
-            IsDiscrete: session.Device?.IsDiscrete,
-            VendorId: session.Device?.VendorId,
-            DeviceId: session.Device?.DeviceId,
-            DriverVersion: session.Device?.DriverVersion,
-            SurfaceFormat: session.SurfaceFormat,
-            ColorSpace: session.SurfaceFormat?.Contains("Unorm", StringComparison.OrdinalIgnoreCase) == true
-                ? TextureColorSpace.Linear
-                : TextureColorSpace.Srgb,
-            Orientation: VisualImageOrientation.TopDown,
-            PixelFormat: TexturePixelFormat.Rgba8,
-            Width: width,
-            Height: height,
-            Preset: preset.ToString(),
-            Seed: seed,
-            WarmupFrames: warmupFrames,
-            TemporalStabilization: session.TemporalStabilization);
-
     private sealed class CaptureSessionApplication<TGame>(
         TGame game,
         GameScene world,
         int frameIndex,
         int simulationStep,
-        IReadOnlyList<VisualCaptureStage<TGame>> stages,
+        IReadOnlyList<GameCaptureStage<TGame>> stages,
         uint width,
         uint height,
         GraphicsQualityLevel preset,
@@ -211,7 +144,7 @@ public static class VisualVulkanCaptureSession
         TimeSpan perStageTimeout,
         Func<IViewportRenderer, GraphicsQualityLevel, VisualTemporalStabilizationInfo> configureRenderer,
         Action<TGame, IViewportRenderer>? drawAdditional,
-        CancellationToken cancellationToken) : IRuntimeApplication<IViewportRenderer>
+        CancellationToken cancellationToken) : IHiddenWindowFrames
         where TGame : Game
     {
         private readonly VisualCaptureOutcome?[] _outcomes = new VisualCaptureOutcome?[stages.Count];
@@ -227,13 +160,10 @@ public static class VisualVulkanCaptureSession
         private VisualTemporalStabilizationInfo? _temporalStabilization;
         private VisualCaptureController? _activeController;
 
-        public void Prepare(Action<float> reportProgress) => reportProgress(1f);
-
         public void Initialize(IViewportRenderer renderer)
         {
             _device = renderer.GetSelectedDevice();
-            if (renderer is VulkanViewportRenderer vulkan)
-                _surfaceFormat = vulkan.SurfaceFormat.ToString();
+            _surfaceFormat = renderer.SurfaceFormat;
 
             _readbackSupported = renderer.FrameReadbackSupported;
             _previousReadbackEnabled = renderer.FrameReadbackEnabled;
@@ -252,23 +182,17 @@ public static class VisualVulkanCaptureSession
             StartStage(renderer, 0);
         }
 
-        public bool ProcessInput(IViewportRenderer renderer, in InputEvent input) => true;
-
-        public void Update(IViewportRenderer renderer, bool drawable)
+        public void Draw(IViewportRenderer renderer)
         {
-            if (!drawable)
-                return;
-
             world.Draw(renderer);
             drawAdditional?.Invoke(game, renderer);
             if (_stageIndex < stages.Count)
                 renderer.SetCamera(stages[_stageIndex].Camera);
         }
 
-        public bool OnPresented(IApplicationWindow window, IViewportRenderer renderer, RuntimeFrameTiming timing)
+        public bool OnPresented(IViewportRenderer renderer)
         {
-            if (renderer is VulkanViewportRenderer vulkan && vulkan.SurfaceFormat != Silk.NET.Vulkan.Format.Undefined)
-                _surfaceFormat = vulkan.SurfaceFormat.ToString();
+            _surfaceFormat = renderer.SurfaceFormat ?? _surfaceFormat;
 
             if (!_readbackSupported || _activeController is null)
                 return false;
@@ -309,8 +233,7 @@ public static class VisualVulkanCaptureSession
 
             renderer.FrameReadbackEnabled = _previousReadbackEnabled;
             _readbackRestored = renderer.FrameReadbackEnabled == _previousReadbackEnabled;
-            if (renderer is VulkanViewportRenderer vulkan && vulkan.SurfaceFormat != Silk.NET.Vulkan.Format.Undefined)
-                _surfaceFormat = vulkan.SurfaceFormat.ToString();
+            _surfaceFormat = renderer.SurfaceFormat ?? _surfaceFormat;
         }
 
         private void ClearStageOverlays(IViewportRenderer renderer)
@@ -385,7 +308,7 @@ public static class VisualVulkanCaptureSession
             }
         }
 
-        public VisualVulkanSessionResult BuildResult()
+        public GameCaptureResult BuildResult()
         {
             List<VisualCaptureOutcome> ordered = new(_outcomes.Length);
             foreach (var outcome in _outcomes)

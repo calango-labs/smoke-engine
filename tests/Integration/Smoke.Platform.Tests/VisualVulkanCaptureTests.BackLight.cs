@@ -44,8 +44,8 @@ public sealed partial class VisualVulkanCaptureTests
         await using var session = await GameTestSession<BackLitGame>.CreateAsync(() => new BackLitGame(),
             cancellationToken: TestContext.Current.CancellationToken);
         session.StepFrames(1, 1d / 60d, cancellationToken: TestContext.Current.CancellationToken);
-        var result = await VisualVulkanCaptureSession.CaptureExistingSessionAsync(session, static game => game.World,
-            [new VisualCaptureStage<BackLitGame>("street", "front", Look(new(0f, 1.7f, 6f), new(0f, 1.5f, 0f), 60f), Path.Combine(root, "street.png"))],
+        var result = await GameCapture.CaptureAsync(session, static game => game.World,
+            [new GameCaptureStage<BackLitGame>("street", "front", Look(new(0f, 1.7f, 6f), new(0f, 1.5f, 0f), 60f), Path.Combine(root, "street.png"))],
             width: 960, height: 540, warmupFrames: 4,
             configureRenderer: (renderer, preset) =>
             {

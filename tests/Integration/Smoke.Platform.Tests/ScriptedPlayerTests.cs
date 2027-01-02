@@ -95,22 +95,13 @@ public sealed class ScriptedPlayerTests(ITestOutputHelper output)
         }
     }
 
-    private static DriveControls<Road> Keys() => new()
-    {
-        Pose = static game => new(game.Truck.State.Position with { Y = 0f }, game.Truck.State.Forward, game.Truck.State.ForwardSpeedMetersPerSecond),
-        Apply = static (session, intent) =>
+    private static DriveControls<Road> Keys(GameTestSession<Road> session) =>
+        DriveControls<Road>.FromVehicle(session, static game => game.Truck) with
         {
-            var speed = session.Game.Truck.State.ForwardSpeedMetersPerSecond;
-            Hold(session, KeyCode.W, intent.Throttle > 0.05f);
-            Hold(session, KeyCode.S, intent.Throttle < -0.3f || (intent.TargetSpeed < 0f && speed > intent.TargetSpeed));
-            Hold(session, KeyCode.D, intent.Steer > 0.12f);
-            Hold(session, KeyCode.A, intent.Steer < -0.12f);
-        },
-        Physics = static game => game.World,
-        Length = 4.74f,
-        Width = 1.96f,
-        MinTurningRadius = 5.5f,
-    };
+            Physics = static game => game.World,
+            // The driver still brushes cars at some places with any radius, so these places are checked with a fixed one.
+            MinTurningRadius = 5.5f
+        };
 
     private static void Hold<T>(GameTestSession<T> session, KeyCode key, bool down) where T : Game
     {
@@ -154,7 +145,7 @@ public sealed class ScriptedPlayerTests(ITestOutputHelper output)
 
         await using var session = await StartRoad();
         var clock = Stopwatch.StartNew();
-        Assert.True(new ScriptedPlayer<Road>(session) { Drive = Keys() }.DriveTo(Home, WayHome));
+        Assert.True(new ScriptedPlayer<Road>(session) { Drive = Keys(session) }.DriveTo(Home, WayHome));
         output.WriteLine($"Scripted: {session.TotalSimulatedSeconds:F1} s simulated in {clock.Elapsed.TotalSeconds:F1} s, hardest {session.Game.HardestHit:F2} at {session.Game.HitAt}");
         Assert.InRange(Vector3.Distance(session.Game.Truck.State.Position with { Y = 0f }, Home), 0f, 2f);
         Assert.InRange(session.Game.HardestHit, 0f, 0.6f);
@@ -170,7 +161,7 @@ public sealed class ScriptedPlayerTests(ITestOutputHelper output)
     {
         await using var session = await StartRoad();
         session.Game.Car(x, z, yaw);
-        Assert.True(new ScriptedPlayer<Road>(session) { Drive = Keys() }.DriveTo(Home, WayHome));
+        Assert.True(new ScriptedPlayer<Road>(session) { Drive = Keys(session) }.DriveTo(Home, WayHome));
         output.WriteLine($"{session.TotalSimulatedSeconds:F1} s, hardest {session.Game.HardestHit:F2} at {session.Game.HitAt}");
         Assert.InRange(session.Game.HardestHit, 0f, 0.6f);
         Assert.Equal(0, session.Game.Touches);
@@ -180,7 +171,7 @@ public sealed class ScriptedPlayerTests(ITestOutputHelper output)
     public async Task TruckFacingTheWrongWayTurnsAroundInTheRoad()
     {
         await using var session = await StartRoad(static () => new Road { Start = new(0f, 0.9f, 0f), StartYaw = -MathF.PI / 2f });
-        Assert.True(new ScriptedPlayer<Road>(session) { Drive = Keys() }.DriveTo(new(-60f, 0f, 0f)));
+        Assert.True(new ScriptedPlayer<Road>(session) { Drive = Keys(session) }.DriveTo(new(-60f, 0f, 0f)));
         output.WriteLine($"{session.TotalSimulatedSeconds:F1} s, hardest {session.Game.HardestHit:F2} at {session.Game.HitAt}");
         Assert.InRange(session.Game.HardestHit, 0f, 0.6f);
         Assert.Equal(0, session.Game.Touches);
@@ -192,7 +183,7 @@ public sealed class ScriptedPlayerTests(ITestOutputHelper output)
         await using var session = await StartRoad();
         var game = session.Game;
         game.Crossing = game.World.AddKinematicBox(new(2f, 1.8f, 3f), new(0f, 0.9f, 12f), Quaternion.Identity);
-        var player = new ScriptedPlayer<Road>(session) { Drive = Keys() };
+        var player = new ScriptedPlayer<Road>(session) { Drive = Keys(session) };
         Assert.False(player.DriveTo(Home, WayHome, until: static g => g.Truck.State.Position.X < 28f));
         game.CrossingSpeed = 3f;
         Assert.True(player.DriveTo(Home, [new(-70f, 0f, 0f)]));
@@ -207,7 +198,7 @@ public sealed class ScriptedPlayerTests(ITestOutputHelper output)
         await using var session = await StartRoad();
         session.Game.World.AddStaticBox(new(1f, 2f, 9f), new(10f, 1f, 0f));
         var error = Assert.Throws<SimulationExpectationException>(() =>
-            new ScriptedPlayer<Road>(session) { Drive = Keys() }.DriveTo(Home, WayHome));
+            new ScriptedPlayer<Road>(session) { Drive = Keys(session) }.DriveTo(Home, WayHome));
         output.WriteLine(error.Message);
         Assert.Equal(SimulationWaitFailureKind.NoPath, error.FailureKind);
         Assert.Contains("static box of 9.0 x 1.0 m at (10.0, 0.0) blocks the way", error.Message);
@@ -221,7 +212,7 @@ public sealed class ScriptedPlayerTests(ITestOutputHelper output)
         await using var session = await StartRoad();
         session.Game.World.AddStaticBox(new(1f, 2f, 9f), new(10f, 1f, 0f));
         var error = Assert.Throws<SimulationExpectationException>(() =>
-            new ScriptedPlayer<Road>(session) { Drive = Keys() with { Physics = null, MaxReverseSpeed = 0f } }.DriveTo(Home, [new(0f, 0f, 0f)], maxSeconds: 300f));
+            new ScriptedPlayer<Road>(session) { Drive = Keys(session) with { Physics = null, MaxReverseSpeed = 0f } }.DriveTo(Home, [new(0f, 0f, 0f)], maxSeconds: 300f));
         output.WriteLine(error.Message);
         Assert.NotEqual(SimulationWaitFailureKind.Timeout, error.FailureKind);
         Assert.True(session.TotalSimulatedSeconds < 40d);
@@ -269,7 +260,7 @@ public sealed class ScriptedPlayerTests(ITestOutputHelper output)
         {
             if (input.Kind == InputEventKind.MouseDelta)
                 Yaw -= input.X * 0.01f;
-            else if (input.Kind == InputEventKind.Key && input.Key == KeyCode.Up)
+            else if (input.Kind == InputEventKind.Key && input.Key == KeyCode.W)
                 _walks = input.IsDown;
             return true;
         }
@@ -292,19 +283,39 @@ public sealed class ScriptedPlayerTests(ITestOutputHelper output)
         Walk = new()
         {
             Pose = static game => new(game.Body.State.Position, game.Forward),
-            Apply = static (session, intent) =>
-            {
-                if (intent.IsMoving)
-                {
-                    var turn = MathF.IEEERemainder(MathF.Atan2(-intent.Direction.X, -intent.Direction.Z) - session.Game.Yaw, MathF.Tau);
-                    session.InjectInput(new InputEvent(InputEventKind.MouseDelta, X: -Math.Clamp(turn, -0.3f, 0.3f) / 0.01f));
-                }
-                Hold(session, KeyCode.Up, intent.IsMoving);
-            },
+            Apply = KeyboardControls.WalkWithMouse(static (Yard game) => game.Forward, 0.01f),
             Navigation = static game => game.Query,
             Physics = static game => game.World,
         }
     };
+
+    [Fact]
+    public async Task VehicleControlsComeFromItsSettings()
+    {
+        await using var session = await StartRoad();
+        session.AdvanceBy(1, cancellationToken: TestContext.Current.CancellationToken);
+        var controls = DriveControls<Road>.FromVehicle(session, static game => game.Truck);
+        Assert.Equal((4.74f, 1.96f), (controls.Length, controls.Width));
+        Assert.InRange(controls.MinTurningRadius, 5f, 6f);
+        Assert.InRange(controls.Pose(session.Game).Position.Y, -0.02f, 0.02f);
+    }
+
+    [Theory]
+    [InlineData(0f, -1f, "W")]
+    [InlineData(1f, 0f, "D")]
+    [InlineData(-1f, 0f, "A")]
+    [InlineData(0f, 1f, "S")]
+    [InlineData(0.7f, -0.7f, "W,D")]
+    [InlineData(-0.7f, 0.7f, "A,S")]
+    [InlineData(0f, 0f, "")]
+    public async Task KeysComeClosestToTheWay(float x, float z, string expected)
+    {
+        await using var session = await StartYard();
+        session.KeyDown(KeyCode.Space);
+        KeyboardControls.Walk(static (Yard _) => -Vector3.UnitZ)(session, new(new(x, 0f, z)));
+        Assert.Equal(expected, string.Join(',', new[] { KeyCode.W, KeyCode.A, KeyCode.S, KeyCode.D }.Where(session.Keyboard.IsDown)));
+        Assert.True(session.Keyboard.IsDown(KeyCode.Space));
+    }
 
     private static ValueTask<GameTestSession<Yard>> StartYard() =>
         GameTestSession<Yard>.CreateAsync(static () => new Yard(), cancellationToken: TestContext.Current.CancellationToken);
@@ -324,7 +335,7 @@ public sealed class ScriptedPlayerTests(ITestOutputHelper output)
         Assert.True(Walker(session).WalkTo(target));
         output.WriteLine($"{session.TotalSimulatedSeconds:F1} s");
         Assert.InRange(Vector3.Distance(session.Game.Body.State.Position, target), 0f, 0.55f);
-        Assert.False(session.Keyboard.IsDown(KeyCode.Up));
+        Assert.False(session.Keyboard.IsDown(KeyCode.W));
     }
 
     [Fact]
@@ -396,7 +407,7 @@ public sealed class ScriptedPlayerTests(ITestOutputHelper output)
                 var seed = recording.Setup.Seed;
                 if (seed == 2)
                     recording.Apply("close_road", "26");
-                var player = new ScriptedPlayer<Road>(recording.Session) { Drive = Keys() };
+                var player = new ScriptedPlayer<Road>(recording.Session) { Drive = Keys(recording.Session) };
                 player.DriveTo(new(20f, 0f, 0f), WayHome.AsSpan(0, 5));
                 arrived[seed] = recording.Session.Game.Truck.State.Position.Z;
             }, folder, maxParallelism: maxParallelism, cancellationToken: ct));
