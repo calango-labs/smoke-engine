@@ -57,4 +57,55 @@ public sealed class SmokeCliTests
         Assert.Equal(ExitCodes.InvalidArgumentsOrInput, exitCode);
         Assert.Contains("--help", error, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void NewCreatesAGameAndNeverOverwrites()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            // Other files, such as those of a new repository, may already be there.
+            var readme = Path.Combine(directory.FullName, "README.md");
+            File.WriteAllText(readme, "mine");
+            var project = Path.Combine(directory.FullName, "src", "Snow-Race", "Snow-Race.csproj");
+            Directory.CreateDirectory(Path.GetDirectoryName(project)!);
+            File.WriteAllText(project, "mine");
+            var (exitCode, _, error) = Run("new", "Snow-Race", "--out", directory.FullName);
+            Assert.Equal(ExitCodes.InvalidArgumentsOrInput, exitCode);
+            Assert.Contains(project, error, StringComparison.Ordinal);
+            Assert.Equal("mine", File.ReadAllText(project));
+            Assert.Equal(2, directory.GetFiles("*", SearchOption.AllDirectories).Length);
+
+            File.Delete(project);
+            (exitCode, _, error) = Run("new", "Snow-Race", "--out", directory.FullName);
+            Assert.Equal(ExitCodes.Success, exitCode);
+            Assert.Empty(error);
+            var files = directory.GetFiles("*", SearchOption.AllDirectories);
+            Assert.Equal(
+            [
+                ".gitignore", "Directory.Build.props", "Directory.Packages.props", "README.md", "Snow-Race.slnx",
+                "src/Snow-Race/MainGame.cs", "src/Snow-Race/Program.cs", "src/Snow-Race/Snow-Race.csproj",
+                "tests/Snow-Race.Tests/MainGameTests.cs", "tests/Snow-Race.Tests/Snow-Race.Tests.csproj"
+            ], files.Select(f => Path.GetRelativePath(directory.FullName, f.FullName).Replace('\\', '/')).Order(StringComparer.Ordinal));
+            Assert.All(files, static f => Assert.DoesNotMatch("SmokeGame|SMOKE_VERSION", File.ReadAllText(f.FullName)));
+            var version = typeof(Smoke.Cli.Program).Assembly.GetName().Version!.ToString(3);
+            Assert.Contains($"<SmokeVersion>{version}", File.ReadAllText(Path.Combine(directory.FullName, "Directory.Packages.props")), StringComparison.Ordinal);
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Theory]
+    [InlineData("../Game")]
+    [InlineData("1Game")]
+    [InlineData("My Game")]
+    [InlineData("Game.")]
+    [InlineData("Smoke")]
+    [InlineData("smoke.Race")]
+    [InlineData("Calango.Smoke")]
+    public void NewRejectsNamesThatCannotBeProjects(string name)
+    {
+        var (exitCode, _, error) = Run("new", name, "--out", Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")));
+        Assert.Equal(ExitCodes.InvalidArgumentsOrInput, exitCode);
+        Assert.Contains(name, error, StringComparison.Ordinal);
+    }
 }

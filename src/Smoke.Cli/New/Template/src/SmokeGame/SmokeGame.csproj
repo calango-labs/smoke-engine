@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <PublishAot>true</PublishAot>
+  </PropertyGroup>
+  <!-- Optional renderer effects. Set one to true when the game uses it. -->
+  <PropertyGroup>
+    <SmokeVolumetricFog>false</SmokeVolumetricFog>
+    <SmokeVolumetricClouds>false</SmokeVolumetricClouds>
+    <SmokeLakeWater>false</SmokeLakeWater>
+    <SmokeGrass>false</SmokeGrass>
+    <SmokeGpuParticles>false</SmokeGpuParticles>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="SmokeGame.Tests" />
+    <PackageReference Include="Calango.Smoke" />
+  </ItemGroup>
+</Project>

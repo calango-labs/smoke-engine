@@ -8,9 +8,12 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>smoke</ToolCommandName>
     <PackageId>Calango.Smoke.Cli</PackageId>
-    <Description>Command line for the Smoke engine. Validates and cooks game worlds and checks test captures without a GPU.</Description>
+    <Description>Command line for the Smoke engine. Creates games, validates and cooks game worlds and checks test captures without a GPU.</Description>
   </PropertyGroup>
   <ItemGroup>
+    <!-- The files that "smoke new" writes. tests/Packaging builds and tests them. -->
+    <Compile Remove="New/Template/**" />
+    <EmbeddedResource Include="New/Template/**" LogicalName="new/%(RecursiveDir)%(Filename)%(Extension)" />
     <None Include="README.md" Pack="true" PackagePath="" />
     <PackageReference Include="System.CommandLine" />
     <ProjectReference Include="../Smoke.Assets/Smoke.Assets.csproj" />
