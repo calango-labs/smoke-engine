@@ -4,6 +4,9 @@
     <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Smoke" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../Smoke.Core/Smoke.Core.csproj" />
     <ProjectReference Include="../Smoke.Graphics.Abstractions/Smoke.Graphics.Abstractions.csproj" />
     <ProjectReference Include="../Smoke.Mathematics/Smoke.Mathematics.csproj" />

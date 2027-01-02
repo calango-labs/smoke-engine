@@ -33,6 +33,8 @@ public sealed class CharacterAnimator
     public void FireTrigger(int id) => _triggers |= TriggerBit(id);
     public void ClearTriggers(uint mask) => _triggers &= ~mask;
     public int ActionClip => _actionLayer.Clip;
+    /// <summary>The playback of the action, for a character that changes its clips while it runs.</summary>
+    internal ref CharacterLayerPlayback ActionPlayback => ref _actionLayer;
     public void PlayAction(int clip) => _actionLayer.Play(clip);
     public void CancelAction() => _actionLayer.Cancel();
     /// <summary>
@@ -68,20 +70,35 @@ public struct CharacterLayerPlayback
 {
     private int _clip;
     private float _elapsed;
-    private bool _started;
     private float? _seek;
 
     public bool Active { get; private set; }
     public readonly int Clip => Active ? _clip : -1;
+    /// <summary>The normalized time up to which markers were reported, or -1 before the first advance.</summary>
+    internal float ReportedTime { get; private set; }
+    /// <summary>Whether <see cref="Continue"/> was called since the clip started.</summary>
+    internal bool IsContinued { get; private set; }
 
     public void Play(int clip)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(clip);
         _clip = clip;
         _elapsed = 0f;
-        _started = false;
         _seek = null;
+        ReportedTime = -1f;
+        IsContinued = false;
         Active = true;
+    }
+
+    /// <summary>
+    /// Keeps the elapsed time for a clip with another duration. The next advance looks at every marker up to the current time again,
+    /// so the caller leaves out those already reported.
+    /// </summary>
+    internal void Continue(float duration)
+    {
+        _elapsed = MathF.Min(_elapsed, duration);
+        ReportedTime = -1f;
+        IsContinued = true;
     }
 
     public void Cancel() => this = default;
@@ -109,11 +126,10 @@ public struct CharacterLayerPlayback
             sample = Evaluate(_clip, _elapsed, duration, fadeIn, fadeOut);
             return 0;
         }
-        var previous = _started ? _elapsed / duration : -1f;
-        _started = true;
+        var previous = ReportedTime;
         _elapsed = MathF.Min(_seek ?? _elapsed + deltaSeconds, duration);
         _seek = null;
-        var current = _elapsed / duration;
+        var current = ReportedTime = _elapsed / duration;
         var count = 0;
         foreach (ref readonly var marker in markers)
         {

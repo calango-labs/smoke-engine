@@ -25,17 +25,17 @@ namespace Smoke.Characters;
 /// Use the character from the scene's owning thread. Its updates do not allocate.
 /// </para>
 /// </remarks>
-public sealed class AnimatedCharacter
+public sealed partial class AnimatedCharacter
 {
     private readonly record struct Attachment(Entity Entity, AssetSocketBinding Socket, Transform3 Grip);
 
     private readonly GameScene _scene;
-    private readonly CharacterAnimationSet _set;
-    private readonly LocomotionWorkspace _workspace;
+    private CharacterAnimationSet _set;
+    private LocomotionWorkspace _workspace;
     private readonly JointTransform[] _localPose;
     private readonly JointTransform[] _scratch;
     private readonly Matrix4x4[] _modelTransforms;
-    private readonly int[] _events;
+    private int[] _events;
     private Attachment[] _attachments = [];
     private LocomotionBlendState _locomotion;
     private Vector3 _position;
@@ -78,6 +78,8 @@ public sealed class AnimatedCharacter
 
     /// <summary>The entity that draws the body. Entities attached to a socket have their own visibility.</summary>
     public Entity Entity { get; }
+    /// <summary>The model and clips in use. <see cref="ReplaceAnimationSet"/> changes them.</summary>
+    public CharacterAnimationSet AnimationSet => _set;
     /// <summary>Plays the actions of the set by index, and holds the game's animation parameters.</summary>
     public CharacterAnimator Animator { get; }
 
@@ -209,8 +211,9 @@ public sealed class AnimatedCharacter
         if (action >= 0)
         {
             ref readonly var playing = ref _set.Actions[action];
+            var markers = Animator.ActionPlayback.IsContinued ? _continuedAction!.Markers : playing.Markers.Span;
             _eventCount = Animator.AdvanceAction(deltaTime, playing.Clip.Duration, playing.FadeIn, playing.FadeOut,
-                playing.Markers.Span, _events.AsSpan(), out sample);
+                markers, _events.AsSpan(), out sample);
         }
         Evaluate(in sample);
     }

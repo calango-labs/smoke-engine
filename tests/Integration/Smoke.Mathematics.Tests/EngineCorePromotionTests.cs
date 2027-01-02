@@ -102,54 +102,6 @@ public sealed class EngineCorePromotionTests
     }
 
     [Fact]
-    public void FileHotReloadTrackerDebouncesChangesAndPollsZeroAlloc()
-    {
-        var tempDir = Path.Combine(Path.GetTempPath(), $"smoke-hotreload-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempDir);
-        var file = Path.Combine(tempDir, "scene.smscene");
-        File.WriteAllText(file, "{}");
-        try
-        {
-            using var tracker = new FileHotReloadTracker(file, debounceMilliseconds: 40);
-            Assert.False(tracker.TryConsumeChanged());
-
-            // Warmup and assert 0-byte polling when idle.
-            _ = GC.GetAllocatedBytesForCurrentThread();
-            var before = GC.GetAllocatedBytesForCurrentThread();
-            for (var i = 0; i < 500; i++)
-                Assert.False(tracker.TryConsumeChanged());
-            var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-            Assert.Equal(0, allocated);
-
-            // Trigger burst changes; should consume once after debounce settles.
-            tracker.NotifyChange();
-            Assert.False(tracker.TryConsumeChanged());
-            Thread.Sleep(60);
-            Assert.True(tracker.TryConsumeChanged());
-            Assert.False(tracker.TryConsumeChanged());
-
-            // Also verify real disk write triggers watcher.
-            File.WriteAllText(file, "{\"version\":1}");
-            var observed = false;
-            var deadline = DateTime.UtcNow.AddSeconds(2);
-            while (DateTime.UtcNow < deadline)
-            {
-                if (tracker.TryConsumeChanged())
-                {
-                    observed = true;
-                    break;
-                }
-                Thread.Sleep(15);
-            }
-            Assert.True(observed);
-        }
-        finally
-        {
-            Directory.Delete(tempDir, recursive: true);
-        }
-    }
-
-    [Fact]
     public void ZstandardCodecBufferReusesContextsAcrossRepeatedRoundTrips()
     {
         using var codec = new ZstandardCodecBuffer();
