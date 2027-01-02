@@ -1,6 +1,8 @@
 using Smoke.Assets;
 using Smoke.Assets.Gltf;
+using Smoke.Cli.World;
 using Smoke.Graphics.Abstractions;
+using Smoke.Platform.Tests.GlbWorld;
 using System.Buffers.Binary;
 using System.Text;
 using System.Text.Json;
@@ -91,6 +93,103 @@ public sealed class ModelAuthoringTests
         Assert.Equal(2.25f, loadedMat.EmissiveGreen, 4);
         Assert.Equal(0.9f, loadedMat.EmissiveBlue, 4);
     }
+
+    [Theory]
+    [InlineData(MaterialShaderPreset.StandardPbr)]
+    [InlineData(MaterialShaderPreset.Water)]
+    [InlineData(MaterialShaderPreset.FoliageWind)]
+    [InlineData(MaterialShaderPreset.UnlitEmissive)]
+    public void SceneWriterKeepsEveryMaterialFieldTheImporterReads(MaterialShaderPreset preset)
+    {
+        var material = CreateFullMaterial(preset);
+
+        var imported = GlbMeshImporter.LoadScene(GlbSceneWriter.Encode(CreateTexturedScene(material)));
+
+        Assert.Equal(material, ImportedMaterialOf(imported));
+    }
+
+    [Theory]
+    [InlineData(MaterialAlphaMode.Mask, 0.25f)]
+    [InlineData(MaterialAlphaMode.Blend, 0.5f)]
+    public void SceneWriterKeepsTheAlphaMode(MaterialAlphaMode mode, float cutoff)
+    {
+        var material = CreateFullMaterial(MaterialShaderPreset.StandardPbr) with { AlphaMode = mode, AlphaCutoff = cutoff };
+
+        var imported = GlbMeshImporter.LoadScene(GlbSceneWriter.Encode(CreateTexturedScene(material)));
+
+        Assert.Equal(material, ImportedMaterialOf(imported));
+    }
+
+    [Fact]
+    public void EditingAWorldKeepsItsMaterials()
+    {
+        var directory = Directory.CreateTempSubdirectory("smoke-world-edit-");
+        try
+        {
+            var material = CreateFullMaterial(MaterialShaderPreset.FoliageWind);
+            var source = Path.Combine(directory.FullName, "source.glb");
+            var edited = Path.Combine(directory.FullName, "edited.glb");
+            GlbSceneWriter.Write(source, CreateTexturedScene(material));
+
+            GlbWorldEditor.EditGlb(source, edited, new GlbEditSpec([new GlbEditOperation("move", "panel", Position: [1f, 2f, 3f])]));
+            Assert.Equal(material, ImportedMaterialOf(GlbMeshImporter.LoadScene(File.ReadAllBytes(edited))));
+
+            var recolored = Path.Combine(directory.FullName, "recolored.glb");
+            GlbWorldEditor.EditGlb(source, recolored, new GlbEditSpec([new GlbEditOperation("edit_material", "panel", Scope: "shared", Roughness: 0.875f)]));
+            Assert.Equal(material with { Roughness = 0.875f }, ImportedMaterialOf(GlbMeshImporter.LoadScene(File.ReadAllBytes(recolored))));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    /// <summary>A material with every field the GLB importer reads away from its default.</summary>
+    private static MeshMaterial CreateFullMaterial(MaterialShaderPreset preset) =>
+        new("Full", 0.1f, 0.2f, 0.3f, 0.4f, 0.6f, 0.7f)
+        {
+            // The importer numbers textures in the order it reads the slots.
+            BaseColorTextureIndex = 0,
+            MetallicRoughnessTextureIndex = 1,
+            NormalTextureIndex = 2,
+            NormalScale = 0.75f,
+            OcclusionTextureIndex = 3,
+            OcclusionStrength = 0.35f,
+            EmissiveTextureIndex = 4,
+            EmissiveRed = 4f,
+            EmissiveGreen = 2f,
+            EmissiveBlue = 1f,
+            AlphaMode = MaterialAlphaMode.Mask,
+            AlphaCutoff = 0.25f,
+            DoubleSided = true,
+            ShaderPreset = preset,
+            BreaksUpTiling = true,
+            FoliageCard = true,
+            FoliageColors = new FoliagePalette(new(0.1f, 0.2f, 0.3f), new(0.4f, 0.5f, 0.6f), new(0.7f, 0.8f, 0.9f), new(0.15f, 0.25f, 0.35f))
+            {
+                VertexShading = true
+            },
+        };
+
+    private static GlbSceneSpec CreateTexturedScene(MeshMaterial material)
+    {
+        var png = GlbReferenceWorldFactory.CreateTinyPng(4, 4, (180, 190, 200, 255), (120, 130, 145, 255));
+        return new GlbSceneSpec("Scene",
+            [new GlbSceneNodeSpec("Panel", MeshIndex: 0, Extras: [ImportedExtraProperty.FromString("semanticId", "panel")])],
+            [new GlbSceneMeshSpec("Panel",
+                [
+                    new MeshVertex(0, 1, 0, 1, 1, 1, 0, 0, 1, 0.5f, 0),
+                    new MeshVertex(-1, -1, 0, 1, 1, 1, 0, 0, 1, 0, 1),
+                    new MeshVertex(1, -1, 0, 1, 1, 1, 0, 0, 1, 1, 1)
+                ],
+                [0, 1, 2], [new MeshPrimitive(0, 3, 0)])],
+            [material],
+            [.. Enumerable.Range(0, 5).Select(i => new ImportedImage($"Image {i}", ImportedImageFormat.Png, png))],
+            [.. Enumerable.Range(0, 5).Select(static i => new MeshTexture(i, default))]);
+    }
+
+    private static MeshMaterial ImportedMaterialOf(ImportedScene scene) =>
+        scene.Materials.Span[(int)scene.Meshes.Span[0].Primitives.Span[0].MaterialIndex];
 
     [Theory]
     [InlineData(false)]

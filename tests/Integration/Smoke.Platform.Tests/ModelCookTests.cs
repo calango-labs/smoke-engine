@@ -156,6 +156,41 @@ public sealed class ModelCookTests : IDisposable
         Assert.Equal(model.Images[0].Pixels.ToArray(), edited.Images[0].Pixels.ToArray());
     }
 
+    [Fact]
+    public async Task CookedModelKeepsEveryVectorOfItsMaterials()
+    {
+        // Reflection covers vectors added to the material later. Every component differs and is a valid color.
+        object material = new MeshMaterial("Vectors", 1, 1, 1, 1, 0, 0.5f);
+        var next = 0;
+        float Next() => ++next / 128f;
+        var vectors = typeof(MeshMaterial).GetProperties().Where(static property => property.CanWrite &&
+            (property.PropertyType == typeof(Vector3) || property.PropertyType == typeof(Vector4))).ToArray();
+        Assert.NotEmpty(vectors);
+        foreach (var property in vectors)
+        {
+            property.SetValue(material, property.PropertyType == typeof(Vector3)
+                ? new Vector3(Next(), Next(), Next())
+                : new Vector4(Next(), Next(), Next(), Next()));
+        }
+
+        var expected = (MeshMaterial)material with
+        {
+            FoliageCard = true,
+            FoliageColors = new FoliagePalette(new(Next(), Next(), Next()), new(Next(), Next(), Next()),
+                new(Next(), Next(), Next()), new(Next(), Next(), Next())),
+        };
+        var mesh = new MeshData("Triangle",
+            [new MeshVertex(0, 1, 0, 1, 1, 1), new MeshVertex(-1, -1, 0, 1, 1, 1), new MeshVertex(1, -1, 0, 1, 1, 1)],
+            [0, 1, 2], [new MeshPrimitive(0, 3, 0)], [expected]);
+
+        await new StaticModelAsset(mesh, [], []).WriteCookedAsync(At("vectors.smasset"), Token);
+        var actual = StaticModelAsset.LoadCooked(At("vectors.smasset")).Mesh.Materials.Span[0];
+
+        foreach (var property in vectors)
+            Assert.Equal((property.Name, property.GetValue(expected)), (property.Name, property.GetValue(actual)));
+        Assert.Equal(expected, actual);
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(2)]

@@ -262,6 +262,8 @@ public static class GlbSceneWriter
             writer.WriteString("generator", "Smoke.Engine.GlbSceneWriter");
             writer.WriteEndObject();
 
+            GlbMaterialWriter.WriteExtensionsUsed(writer, spec.Materials);
+
             writer.WriteNumber("scene", 0);
             writer.WriteStartArray("scenes");
             writer.WriteStartObject();
@@ -392,35 +394,7 @@ public static class GlbSceneWriter
             }
 
             if (spec.Materials.Length > 0)
-            {
-                writer.WriteStartArray("materials");
-                for (var m = 0; m < spec.Materials.Length; m++)
-                {
-                    var mat = spec.Materials[m];
-                    writer.WriteStartObject();
-                    writer.WriteString("name", string.IsNullOrWhiteSpace(mat.Name) ? $"Material_{m}" : mat.Name);
-                    writer.WriteStartObject("pbrMetallicRoughness");
-                    writer.WriteStartArray("baseColorFactor");
-                    writer.WriteNumberValue(mat.Red);
-                    writer.WriteNumberValue(mat.Green);
-                    writer.WriteNumberValue(mat.Blue);
-                    writer.WriteNumberValue(mat.Alpha);
-                    writer.WriteEndArray();
-                    writer.WriteNumber("metallicFactor", mat.Metallic);
-                    writer.WriteNumber("roughnessFactor", mat.Roughness);
-                    if (mat.BaseColorTextureIndex is { } baseTex && baseTex < textures.Length)
-                    {
-                        writer.WriteStartObject("baseColorTexture");
-                        writer.WriteNumber("index", baseTex);
-                        writer.WriteEndObject();
-                    }
-                    writer.WriteEndObject();
-                    if (mat.DoubleSided)
-                        writer.WriteBoolean("doubleSided", true);
-                    writer.WriteEndObject();
-                }
-                writer.WriteEndArray();
-            }
+                GlbMaterialWriter.WriteMaterials(writer, spec.Materials, textures.Length);
 
             if (images.Length > 0)
             {
