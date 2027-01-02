@@ -1,10 +1,7 @@
 using Smoke.Graphics.Abstractions;
-using Smoke.Graphics.Vulkan;
 using Smoke.Hosting;
 using Smoke.Inspection.Visual;
 using Smoke.Mathematics;
-using Smoke.Platform;
-using Smoke.Runtime;
 
 namespace Smoke.Testing;
 
@@ -117,20 +114,14 @@ public static class GameCapture
 
         try
         {
-            await SmokeRuntime.RunAsync(
+            await HiddenWindow.RunAsync(
                 "Smoke Visual Capture",
                 checked((int)width),
                 checked((int)height),
                 app,
+                vulkanValidation,
                 validationMessageHandler,
-                options: new RuntimeOptions
-                {
-                    ShowWindow = false,
-                    Resizable = false,
-                    VulkanValidation = vulkanValidation,
-                    PipelineCacheDirectory = "off"
-                },
-                cancellationToken: cancellationToken).ConfigureAwait(false);
+                cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -153,7 +144,7 @@ public static class GameCapture
         TimeSpan perStageTimeout,
         Func<IViewportRenderer, GraphicsQualityLevel, VisualTemporalStabilizationInfo> configureRenderer,
         Action<TGame, IViewportRenderer>? drawAdditional,
-        CancellationToken cancellationToken) : IRuntimeApplication<IViewportRenderer>
+        CancellationToken cancellationToken) : IHiddenWindowFrames
         where TGame : Game
     {
         private readonly VisualCaptureOutcome?[] _outcomes = new VisualCaptureOutcome?[stages.Count];
@@ -169,13 +160,10 @@ public static class GameCapture
         private VisualTemporalStabilizationInfo? _temporalStabilization;
         private VisualCaptureController? _activeController;
 
-        public void Prepare(Action<float> reportProgress) => reportProgress(1f);
-
         public void Initialize(IViewportRenderer renderer)
         {
             _device = renderer.GetSelectedDevice();
-            if (renderer is VulkanViewportRenderer vulkan)
-                _surfaceFormat = vulkan.SurfaceFormat.ToString();
+            _surfaceFormat = renderer.SurfaceFormat;
 
             _readbackSupported = renderer.FrameReadbackSupported;
             _previousReadbackEnabled = renderer.FrameReadbackEnabled;
@@ -194,23 +182,17 @@ public static class GameCapture
             StartStage(renderer, 0);
         }
 
-        public bool ProcessInput(IViewportRenderer renderer, in InputEvent input) => true;
-
-        public void Update(IViewportRenderer renderer, bool drawable)
+        public void Draw(IViewportRenderer renderer)
         {
-            if (!drawable)
-                return;
-
             world.Draw(renderer);
             drawAdditional?.Invoke(game, renderer);
             if (_stageIndex < stages.Count)
                 renderer.SetCamera(stages[_stageIndex].Camera);
         }
 
-        public bool OnPresented(IApplicationWindow window, IViewportRenderer renderer, RuntimeFrameTiming timing)
+        public bool OnPresented(IViewportRenderer renderer)
         {
-            if (renderer is VulkanViewportRenderer vulkan && vulkan.SurfaceFormat != Silk.NET.Vulkan.Format.Undefined)
-                _surfaceFormat = vulkan.SurfaceFormat.ToString();
+            _surfaceFormat = renderer.SurfaceFormat ?? _surfaceFormat;
 
             if (!_readbackSupported || _activeController is null)
                 return false;
@@ -251,8 +233,7 @@ public static class GameCapture
 
             renderer.FrameReadbackEnabled = _previousReadbackEnabled;
             _readbackRestored = renderer.FrameReadbackEnabled == _previousReadbackEnabled;
-            if (renderer is VulkanViewportRenderer vulkan && vulkan.SurfaceFormat != Silk.NET.Vulkan.Format.Undefined)
-                _surfaceFormat = vulkan.SurfaceFormat.ToString();
+            _surfaceFormat = renderer.SurfaceFormat ?? _surfaceFormat;
         }
 
         private void ClearStageOverlays(IViewportRenderer renderer)
