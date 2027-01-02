@@ -53,10 +53,13 @@ public sealed unsafe partial class VulkanViewportRenderer
     }
 
     private bool AreAllInFlightFencesSignaled() =>
-        _frameSync.AreAllInFlightFencesSignaled(_vk!, _device);
+        !_uploadedSinceLastFrame && _frameSync.AreAllInFlightFencesSignaled(_vk!, _device);
 
-    private void WaitAllInFlightFences(string operation = "vkWaitForFences(all)") =>
+    private void WaitAllInFlightFences(string operation = "vkWaitForFences(all)")
+    {
         _frameSync.WaitAllInFlightFences(_vk!, _device, operation);
+        WaitForUploadsSinceLastFrame();
+    }
 
     /// <summary>Releases geometry that no longer needs to be drawn, without waiting for frames in flight.</summary>
     /// <remarks>Frames submitted earlier may still read the geometry. When all in-flight fences are signalled nothing
@@ -230,6 +233,11 @@ public sealed unsafe partial class VulkanViewportRenderer
                 QueueMeshUpload(uploadCommand, staging);
                 uploadCommand = default;
                 staging.Clear();
+            }
+            else if (TrySubmitWithoutWaiting(uploadCommand, staging))
+            {
+                uploadCommand = default;
+                staging = [];
             }
             else
             {

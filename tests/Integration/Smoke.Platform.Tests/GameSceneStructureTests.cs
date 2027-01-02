@@ -8,7 +8,7 @@ namespace Smoke.Platform.Tests;
 /// <summary>Entities added and removed while the scene is drawn.</summary>
 public sealed class GameSceneStructureTests
 {
-    private readonly GameScene _scene = new();
+    private readonly GameScene _scene = new() { UploadBudget = TimeSpan.MaxValue };
     private readonly RecordingViewportRenderer _renderer = new();
 
     private Vector3[] Drawn()
@@ -16,6 +16,9 @@ public sealed class GameSceneStructureTests
         _scene.Draw(_renderer);
         return Shown();
     }
+
+    /// <summary>A visual with a mesh of its own. Primitives of one shape share theirs.</summary>
+    private static MeshVisual Own() => new(PrimitiveMeshBuilder.CreateBox());
 
     private Vector3[] Shown() => [.. _renderer.Visible.Select(static pose => pose.Position).OrderBy(static p => p.X)];
 
@@ -195,6 +198,60 @@ public sealed class GameSceneStructureTests
 
         Assert.Equal(3, Drawn().Length);
         Assert.Equal((1, 0), (_renderer.Uploads, _renderer.Resizes));
+    }
+
+    [Fact]
+    public void NewVisualsArriveOnePerDrawWhenTheBudgetIsSpent()
+    {
+        _scene.UploadBudget = TimeSpan.Zero;
+        var loaded = _scene.Add(Primitives.Cube(), new(0, 0, 0));
+        _scene.Add(Own(), new(1, 0, 0));
+        _scene.Initialize(_renderer);
+        Assert.Equal(2, _renderer.Uploads);
+
+        _scene.Add(Own(), new(2, 0, 0));
+        var moved = _scene.Add(Own(), new(3, 0, 0));
+        var removed = _scene.Add(Own(), new(4, 0, 0));
+        _scene.Add(Own(), new(5, 0, 0));
+        _scene.Add(Own() with { Lods = new MeshLod[] { new(Primitives.Cube().Mesh, 0.1f) } }, new(6, 0, 0));
+        // Known visuals do not wait.
+        _scene.Add(Primitives.Cube(), new(7, 0, 0));
+
+        Assert.Equal([0f, 1f, 2f, 7f], DrawnX());
+        moved.Position = new(3.5f, 0, 0);
+        loaded.Position = new(0.5f, 0, 0);
+        _scene.Remove(removed);
+        Assert.Equal([0.5f, 1f, 2f, 3.5f, 7f], DrawnX());
+        // The visual of the removed entity still arrives, hidden.
+        Assert.Equal([0.5f, 1f, 2f, 3.5f, 7f], DrawnX());
+        Assert.Equal([0.5f, 1f, 2f, 3.5f, 5f, 7f], DrawnX());
+        // Both levels are resident. The distance selects the one to draw.
+        Assert.Equal([0.5f, 1f, 2f, 3.5f, 5f, 6f, 6f, 7f], DrawnX());
+        int uploads = _renderer.Uploads;
+        DrawnX();
+        Assert.Equal(uploads, _renderer.Uploads);
+
+        float[] DrawnX() => [.. Drawn().Select(static position => position.X)];
+    }
+
+    [Fact]
+    public void AWaitingVisualFollowsBlendedMotionOnceItArrives()
+    {
+        _scene.UploadBudget = TimeSpan.Zero;
+        _scene.Add(Primitives.Cube());
+        _scene.Initialize(_renderer);
+        _scene.Add(Own(), new(1, 0, 0));
+        var late = _scene.Add(Own(), new(2, 0, 0));
+        _scene.Draw(_renderer, 0.5f);
+        Assert.Equal(2, Shown().Length);
+
+        _scene.BeginStep();
+        late.Position = new(4, 0, 0);
+        _scene.EndSteps();
+        _scene.Draw(_renderer, 0.5f);
+        Assert.Equal(3f, Shown()[^1].X);
+        _scene.Draw(_renderer, 1f);
+        Assert.Equal(4f, Shown()[^1].X);
     }
 
     [Fact]

@@ -34,12 +34,14 @@ public sealed partial class GameScene
     public void Draw(IViewportRenderer renderer, float alpha)
     {
         ArgumentOutOfRangeException.ThrowIfNotInRange(alpha, 0f, 1f);
+        if (_motion is not { } motion)
+        {
+            Draw(renderer);
+            return;
+        }
         if (_structureChanged)
             SubmitStructure(renderer);
-        if (_motion is { } motion)
-            motion.Draw(renderer, alpha);
-        else
-            Draw(renderer);
+        motion.Draw(renderer, alpha);
     }
 
     /// <summary>Only <see cref="BeginStep()"/> creates the implementation, so Native AOT drops it from games that never interpolate.</summary>

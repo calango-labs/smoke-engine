@@ -762,6 +762,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             else
                 EnsureSuccess(status, "vkGetFenceStatus(mip streaming)");
         }
+        WaitForUploadsSinceLastFrame();
 
         _mipStaging ??= new List<GpuBuffer>?[MaxFramesInFlight];
         var staging = _mipStaging[_frameIndex] ??= new List<GpuBuffer>(16);

@@ -295,6 +295,8 @@ public sealed unsafe partial class VulkanViewportRenderer
         _previousWind = uniforms.Wind;
         _computePost.Motion.EndFrame();
         _submittedFrameCounter++;
+        // The fence of this frame also covers the uploads submitted before it.
+        _uploadedSinceLastFrame = false;
         var presentStart = timeFrameWaits ? Stopwatch.GetTimestamp() : 0;
         var presentResult = PresentImage(imageIndex);
         var presentTicks = timeFrameWaits ? Stopwatch.GetTimestamp() - presentStart : 0;

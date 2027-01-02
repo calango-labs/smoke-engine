@@ -229,8 +229,12 @@ public sealed partial class GameScene
         protected virtual bool TryReplaceInstances(IViewportRenderer renderer) =>
             renderer.ReplaceMeshBatchInstances(Handle, CollectionsMarshal.AsSpan(Instances));
 
-        public virtual void SetInstance(IViewportRenderer renderer, int index, in ViewportMeshInstance instance) =>
-            renderer.SetMeshBatchInstance(Handle, index, instance);
+        /// <summary>Does nothing while the batch waits for its upload, which sends every instance.</summary>
+        public virtual void SetInstance(IViewportRenderer renderer, int index, in ViewportMeshInstance instance)
+        {
+            if (Handle.IsValid)
+                renderer.SetMeshBatchInstance(Handle, index, instance);
+        }
 
         /// <summary>Forgets the handle, then removes the batch. Returns whether the renderer had it.</summary>
         public virtual bool Remove(IViewportRenderer renderer)
@@ -314,6 +318,8 @@ public sealed partial class GameScene
 
         public override void SetInstance(IViewportRenderer renderer, int index, in ViewportMeshInstance instance)
         {
+            if (!Handle.IsValid)
+                return;
             renderer.SetMeshBatchInstance(Handle, index, AtLevel(in instance, 0));
             for (int i = 0; i < _handles.Length; i++)
                 renderer.SetMeshBatchInstance(_handles[i], index, AtLevel(in instance, i + 1));
@@ -469,8 +475,11 @@ public sealed partial class GameScene
             _palettesChanged = false;
         }
 
-        public override void SetInstance(IViewportRenderer renderer, int index, in ViewportMeshInstance instance) =>
-            renderer.SetSkinnedMeshInstance(_handle, index, instance);
+        public override void SetInstance(IViewportRenderer renderer, int index, in ViewportMeshInstance instance)
+        {
+            if (_handle.IsValid)
+                renderer.SetSkinnedMeshInstance(_handle, index, instance);
+        }
 
         public override bool Remove(IViewportRenderer renderer)
         {
@@ -1262,7 +1271,8 @@ public sealed partial class GameScene
                 var batch = _batches[part.BatchIndex];
                 var instance = Resolve(in part, batch.Instances[part.InstanceIndex], GetPosition(root));
                 batch.Instances[part.InstanceIndex] = instance;
-                renderer.SetMeshBatchInstance(batch.Handle, part.InstanceIndex, instance);
+                if (batch.Handle.IsValid)
+                    renderer.SetMeshBatchInstance(batch.Handle, part.InstanceIndex, instance);
             }
             _queued![root] = false;
         }

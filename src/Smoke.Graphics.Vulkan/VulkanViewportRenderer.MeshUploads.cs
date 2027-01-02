@@ -18,6 +18,9 @@ public sealed unsafe partial class VulkanViewportRenderer : IMeshUploadBatch
     private MeshUploadGroup _recordingUploads = new();
     private MeshUploadGroup _submittedUploads = new();
     private Fence _meshGroupFence;
+    private ulong _stagingInFlight;
+    // No frame fence covers these uploads yet.
+    private bool _uploadedSinceLastFrame;
     private bool _groupUploads;
 
     void IMeshUploadBatch.BeginMeshUploads()
@@ -137,7 +140,56 @@ public sealed unsafe partial class VulkanViewportRenderer : IMeshUploadBatch
         _stagingEvictScratch.Clear();
     }
 
+    /// <summary>
+    /// Submits an upload outside a group without stopping the frame for it. Commands run in submission order and the upload ends with
+    /// barriers, so the next frame already reads the finished mesh. The staging memory lives until that frame has completed.
+    /// </summary>
+    /// <returns>False when too much staging memory is in flight. The caller then waits, as many uploads can come before one frame.</returns>
+    private bool TrySubmitWithoutWaiting(CommandBuffer command, List<GpuBuffer> staging)
+    {
+        ulong bytes = 0;
+        foreach (var buffer in staging)
+            bytes += buffer.AllocatedBytes;
+        if (_stagingInFlight != 0 && _stagingInFlight + bytes > StagingTarget)
+            return false;
+        SubmitMeshUploads(&command, 1, default(Fence));
+        _uploadedSinceLastFrame = true;
+        _stagingInFlight += bytes;
+        RetireAfterFramesInFlight(new SubmittedUpload(this, command, staging, bytes));
+        return true;
+    }
+
+    private sealed class SubmittedUpload(VulkanViewportRenderer renderer, CommandBuffer command, List<GpuBuffer> staging, ulong bytes) : IDisposable
+    {
+        public void Dispose()
+        {
+            var commands = command;
+            renderer._vk!.FreeCommandBuffers(renderer._device, renderer._commandPool, 1, &commands);
+            renderer.ReturnOrDestroyStagingBuffers(staging);
+            renderer._stagingInFlight -= bytes;
+        }
+    }
+
+    private void WaitForUploadsSinceLastFrame()
+    {
+        if (!_uploadedSinceLastFrame)
+            return;
+        EnsureSuccess(_vk!.QueueWaitIdle(_graphicsQueue), "vkQueueWaitIdle(scene upload)");
+        _uploadedSinceLastFrame = false;
+    }
+
     private void SubmitMeshUploads(CommandBuffer* commands, uint count, ref Fence fence)
+    {
+        if (fence.Handle == 0)
+        {
+            var info = new FenceCreateInfo { SType = StructureType.FenceCreateInfo };
+            EnsureSuccess(_vk!.CreateFence(_device, &info, null, out fence), "vkCreateFence(scene upload)");
+        }
+        EnsureSuccess(_vk!.ResetFences(_device, 1, ref fence), "vkResetFences(scene upload)");
+        SubmitMeshUploads(commands, count, fence);
+    }
+
+    private void SubmitMeshUploads(CommandBuffer* commands, uint count, Fence fence)
     {
 #if SMOKE_UPLOAD_DIAGNOSTICS
         var start = StartUploadMeasurement();
@@ -148,13 +200,7 @@ public sealed unsafe partial class VulkanViewportRenderer : IMeshUploadBatch
             CommandBufferCount = count,
             PCommandBuffers = commands
         };
-        if (fence.Handle == 0)
-        {
-            var info = new FenceCreateInfo { SType = StructureType.FenceCreateInfo };
-            EnsureSuccess(_vk!.CreateFence(_device, &info, null, out fence), "vkCreateFence(scene upload)");
-        }
-        EnsureSuccess(_vk!.ResetFences(_device, 1, ref fence), "vkResetFences(scene upload)");
-        EnsureSuccess(_vk.QueueSubmit(_graphicsQueue, 1, &submit, fence), "vkQueueSubmit(scene upload)");
+        EnsureSuccess(_vk!.QueueSubmit(_graphicsQueue, 1, &submit, fence), "vkQueueSubmit(scene upload)");
 #if SMOKE_UPLOAD_DIAGNOSTICS
         if (_measureUploads)
         {
