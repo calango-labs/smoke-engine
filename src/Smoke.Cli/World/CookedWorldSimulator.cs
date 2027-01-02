@@ -55,10 +55,11 @@ public sealed record WorldSimulationReport(
 [JsonSerializable(typeof(SimulationLegEvent))]
 internal sealed partial class WorldToolJsonContext : JsonSerializerContext;
 
-/// <summary>Walks a cooked world headlessly along its reference route.</summary>
+/// <summary>Walks a cooked world headlessly along a route.</summary>
 public static class CookedWorldSimulator
 {
     private const float FixedDt = 1f / 60f;
+    private const float WalkSpeed = 5f;
 
     private sealed class RegionRuntime(CookedWorldRegion region, PhysicsWorld physics, NavMeshWorld navMesh, string[] assetHashes, Action onDispose)
     {
@@ -91,6 +92,7 @@ public static class CookedWorldSimulator
     public static async Task<WorldSimulationReport> RunAsync(
         string indexPath,
         string worldDir,
+        SimulationRoute route,
         int seed,
         int maxResident,
         bool blockGate)
@@ -146,15 +148,17 @@ public static class CookedWorldSimulator
                 EnforceStrictThreadAffinity = false
             });
 
-        // Traversal sequence across A -> B -> C -> B -> A using semantic IDs from cooked regions
-        var legs = new (string Name, string RegionId, string StartId, string GoalId, bool TestDynamicGate)[]
+        var legs = new (string Name, string RegionId, SimulationRoutePoint Start, SimulationRoutePoint Goal, bool TestDynamicGate)[route.Legs.Length];
+        for (var i = 0; i < legs.Length; i++)
         {
-            ("A_courtyard_out", "courtyard", "courtyard.spawn", "portal.courtyard_to_rampway", blockGate),
-            ("B_rampway_up", "rampway", "portal.rampway_from_courtyard", "portal.rampway_to_gallery", false),
-            ("C_gallery_exit", "gallery", "portal.gallery_from_rampway", "gallery.exit", false),
-            ("B_rampway_back", "rampway", "portal.rampway_to_gallery", "portal.rampway_from_courtyard", false),
-            ("A_courtyard_back", "courtyard", "portal.courtyard_to_rampway", "courtyard.spawn", false),
-        };
+            var leg = route.Legs[i];
+            var name = leg.Name ?? $"leg {i + 1}";
+            legs[i] = (name,
+                leg.Region ?? (index.Regions.Length == 1 ? index.Regions[0].RegionId
+                    : throw new InvalidDataException($"The route leg '{name}' needs a region, because the world has {index.Regions.Length}.")),
+                leg.From ?? (i == 0 ? throw new InvalidDataException("The first leg of the route needs a 'from'.") : legs[i - 1].Goal),
+                leg.To, blockGate && i == 0);
+        }
 
         var recorder = new PerformanceRegionRecorder(["simulation.traversal"], maxSamplesPerRegion: 4096);
         var legEvents = new List<SimulationLegEvent>(legs.Length);
@@ -196,20 +200,18 @@ public static class CookedWorldSimulator
                 break;
             }
 
-            var startEntity = rt.Region.FindBySemanticId(leg.StartId);
-            var goalEntity = rt.Region.FindBySemanticId(leg.GoalId);
-            if (startEntity is null || goalEntity is null)
+            if (leg.Start.Resolve(rt.Region) is not { } start || leg.Goal.Resolve(rt.Region) is not { } goal)
             {
                 passed = false;
                 failLayer = "semantic_resolution";
-                failReason = $"Missing start '{leg.StartId}' or goal '{leg.GoalId}' in region '{leg.RegionId}'.";
+                failReason = $"Missing start '{leg.Start}' or goal '{leg.Goal}' in region '{leg.RegionId}'.";
                 break;
             }
 
             simCpuSw.Start();
             var legResult = SimulateLeg(
-                leg.Name, rt, startEntity.WorldPosition, goalEntity.WorldPosition,
-                leg.GoalId, leg.TestDynamicGate, recorder, ref globalTick);
+                leg.Name, rt, start, goal,
+                leg.Goal.ToString(), leg.TestDynamicGate, recorder, ref globalTick);
             simCpuSw.Stop();
 
             legEvents.Add(legResult);
@@ -273,7 +275,7 @@ public static class CookedWorldSimulator
         }, startPos);
 
         var query = rt.NavMesh.CreateQuery();
-        var waypoints = new Vector3[64];
+        var waypoints = new Vector3[512];
         var halfExtents = new Vector3(1.5f, 2.0f, 1.5f);
         var plan = query.PlanPath(startPos, goalPos, waypoints, halfExtents);
         var replans = 1;
@@ -282,14 +284,16 @@ public static class CookedWorldSimulator
         // If NavMesh cannot reach the goal at all, find nearest blocking obstacle by semanticId!
         if (!plan.IsComplete)
         {
-            var blocker = FindNearestObstacle(rt.Region, plan.Count > 0 ? waypoints[plan.Count - 1] : startPos);
+            // A partial path ends at the closest place to the goal that the character can reach.
+            var stop = plan.Count > 0 ? waypoints[plan.Count - 1] : startPos;
+            var blocker = FindNearestObstacle(rt.Region, stop);
             return new SimulationLegEvent(
                 legName, rt.Region.RegionId, goalId, startTick, globalTick,
-                [startPos.X, startPos.Y, startPos.Z], [startPos.X, startPos.Y, startPos.Z],
+                [startPos.X, startPos.Y, startPos.Z], [stop.X, stop.Y, stop.Z],
                 Reached: false, ReplanCount: replans,
                 BlockingEntityId: blocker?.SemanticId,
                 FailureLayer: "gameplay_navigation",
-                FailureReason: $"NavMesh PlanPath returned {plan.Status} (flags={plan.Flags}); nearest obstacle='{blocker?.SemanticId ?? "unknown"}'.");
+                FailureReason: $"NavMesh PlanPath returned {plan.Status} (flags={plan.Flags}); the path stops at ({stop.X:F2}, {stop.Y:F2}, {stop.Z:F2}), nearest obstacle='{blocker?.SemanticId ?? "unknown"}'.");
         }
 
         var gateEntity = testDynamicGate ? rt.Region.FindBySemanticId("courtyard.gate") : null;
@@ -298,7 +302,12 @@ public static class CookedWorldSimulator
         var gateCommitted = false;
         var stallTicks = 0;
 
-        for (var step = 0; step < 900; step++)
+        // 15 seconds, or three times what the path takes at full speed.
+        var length = 0f;
+        for (var i = 1; i < plan.Count; i++)
+            length += Vector3.Distance(waypoints[i - 1], waypoints[i]);
+        var maxSteps = Math.Max(900, (int)(3f * length / WalkSpeed / FixedDt));
+        for (var step = 0; step < maxSteps; step++)
         {
             globalTick++;
             var tok = recorder.BeginRegion(0);
@@ -333,7 +342,7 @@ public static class CookedWorldSimulator
                     toTarget = new Vector2(target.X - pos.X, target.Z - pos.Z);
                 }
                 if (toTarget.LengthSquared() > 1e-4f)
-                    desiredVel = Vector2.Normalize(toTarget) * 5.0f;
+                    desiredVel = Vector2.Normalize(toTarget) * WalkSpeed;
             }
 
             character.Step(new CharacterInput(desiredVel, false), FixedDt);

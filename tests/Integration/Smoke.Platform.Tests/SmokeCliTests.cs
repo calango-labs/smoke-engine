@@ -83,13 +83,83 @@ public sealed class SmokeCliTests
             var files = directory.GetFiles("*", SearchOption.AllDirectories);
             Assert.Equal(
             [
-                ".gitignore", "Directory.Build.props", "Directory.Packages.props", "README.md", "Snow-Race.slnx",
+                ".config/dotnet-tools.json", ".gitignore", "Directory.Build.props", "Directory.Packages.props", "README.md", "Snow-Race.slnx",
                 "src/Snow-Race/Program.cs", "src/Snow-Race/Snow-Race.csproj",
                 "tests/Snow-Race.Tests/MainGameTests.cs", "tests/Snow-Race.Tests/Snow-Race.Tests.csproj"
             ], files.Select(f => Path.GetRelativePath(directory.FullName, f.FullName).Replace('\\', '/')).Order(StringComparer.Ordinal));
             Assert.All(files, static f => Assert.DoesNotMatch("__GAME_NAME__|__SMOKE_VERSION__|<!-- tests -->", File.ReadAllText(f.FullName)));
             var version = typeof(Smoke.Cli.Program).Assembly.GetName().Version!.ToString(3);
-            Assert.Contains($"<SmokeVersion>{version}", File.ReadAllText(Path.Combine(directory.FullName, "Directory.Packages.props")), StringComparison.Ordinal);
+            var packages = Path.Combine(directory.FullName, "Directory.Packages.props");
+            var tools = Path.Combine(directory.FullName, ".config/dotnet-tools.json");
+            Assert.Contains($"<SmokeVersion>{version}", File.ReadAllText(packages), StringComparison.Ordinal);
+            Assert.Contains($"\"version\": \"{version}", File.ReadAllText(tools), StringComparison.Ordinal);
+
+            var before = (File.ReadAllText(packages), File.ReadAllText(tools));
+            Assert.Equal(ExitCodes.InvalidArgumentsOrInput, Run("update", "latest", "--game", directory.FullName).ExitCode);
+            Assert.Equal(before, (File.ReadAllText(packages), File.ReadAllText(tools)));
+            (exitCode, _, error) = Run("update", "9.8.7-beta.1", "--game", directory.FullName);
+            Assert.True(exitCode == ExitCodes.Success, error);
+            Assert.Equal(before.Item1.Replace($"<SmokeVersion>{version}", "<SmokeVersion>9.8.7-beta.1", StringComparison.Ordinal), File.ReadAllText(packages));
+            Assert.Equal(before.Item2.Replace($"\"{version}\"", "\"9.8.7-beta.1\"", StringComparison.Ordinal), File.ReadAllText(tools));
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Fact]
+    public void UpdateChangesOnlySmokePackages()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var packages = Path.Combine(directory.FullName, "Directory.Packages.props");
+            const string text = "<Project><!-- é -->\n<PackageVersion Include=\"Calango.Smoke\" Version=\"{0}\" />\r\n<PackageVersion Include=\"Calango.Smoke.Testing\" Version=\"{0}\" /><PackageVersion Include=\"xunit\" Version=\"0.1.0\" /></Project>";
+            File.WriteAllText(packages, string.Format(text, "0.1.0"), new System.Text.UTF8Encoding(true));
+            var (exitCode, output, error) = Run("update", "0.3.0", "--game", directory.FullName);
+            Assert.True(exitCode == ExitCodes.Success, error);
+            Assert.Contains("dotnet tool install", output, StringComparison.Ordinal);
+            Assert.Equal([0xEF, 0xBB, 0xBF, .. System.Text.Encoding.UTF8.GetBytes(string.Format(text, "0.3.0"))], File.ReadAllBytes(packages));
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Fact]
+    public async Task SimulateWalksTheRouteOfAGame()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            string At(string name) => Path.Combine(directory.FullName, name);
+            Assert.Equal(ExitCodes.Success, Run("world", "generate", "--out", At("source")).ExitCode);
+            Assert.Equal(ExitCodes.Success, Run("world", "cook", At("source/world_index.glb"), "--out", At("cooked")).ExitCode);
+
+            var tasks = new[]
+            {
+                Simulate("reference", null),
+                Simulate("game", """{ "legs": [{ "region": "courtyard", "from": "courtyard.spawn", "to": "portal.courtyard_to_rampway" }, { "name": "back", "region": "courtyard", "to": "courtyard.spawn" }] }"""),
+                Simulate("outside", """{ "legs": [{ "region": "courtyard", "from": "courtyard.spawn", "to": [500, 0, 500] }] }"""),
+                Simulate("noRegion", """{ "legs": [{ "from": "courtyard.spawn", "to": [0, 0, 0] }] }"""),
+                Simulate("typo", """{ "legs": [{ "form": "courtyard.spawn", "to": [0, 0, 0] }] }"""),
+                Simulate("short", """{ "legs": [{ "from": [0, 0], "to": [0, 0, 0] }] }""")
+            };
+            var results = await Task.WhenAll(tasks);
+            Assert.Equal([ExitCodes.Success, ExitCodes.Success, ExitCodes.Failed, ExitCodes.InvalidArgumentsOrInput, ExitCodes.InvalidArgumentsOrInput, ExitCodes.InvalidArgumentsOrInput],
+                results.Select(static result => result.ExitCode));
+
+            using var game = System.Text.Json.JsonDocument.Parse(results[1].Output);
+            Assert.Equal(["leg 1", "back"], game.RootElement.GetProperty("legs").EnumerateArray().Select(static leg => leg.GetProperty("legName").GetString()));
+            using var outside = System.Text.Json.JsonDocument.Parse(results[2].Output);
+            Assert.Equal(3, outside.RootElement.GetProperty("blockingCoordinates").GetArrayLength());
+
+            Task<(int ExitCode, string Output, string Error)> Simulate(string name, string? route)
+            {
+                List<string> args = ["world", "simulate", At("cooked/world.smworld.json")];
+                if (route is not null)
+                {
+                    File.WriteAllText(At(name + ".json"), route);
+                    args.AddRange(["--route", At(name + ".json")]);
+                }
+                return Task.Run(() => Run([.. args]));
+            }
         }
         finally { directory.Delete(true); }
     }

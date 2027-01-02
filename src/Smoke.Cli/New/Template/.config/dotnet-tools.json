@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "isRoot": true,
+  "tools": {
+    "calango.smoke.cli": {
+      "version": "__SMOKE_VERSION__",
+      "commands": [
+        "smoke"
+      ],
+      "rollForward": false
+    }
+  }
+}

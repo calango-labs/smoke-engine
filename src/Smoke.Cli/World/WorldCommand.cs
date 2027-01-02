@@ -25,8 +25,7 @@ internal static class WorldCommand
     private static Argument<string> Input(string name = "input", string description = "World .glb or world_index.glb") =>
         new(name) { Description = description };
 
-    private static Option<string?> Report(string name, params string[] aliases) =>
-        new(name, aliases) { Description = "Also write the JSON report to this file" };
+    private static Option<string?> Report() => new("--report") { Description = "Also write the JSON report to this file" };
 
     private static Option<string> OutputDirectory() => new("--out") { Description = "Output directory", Required = true };
 
@@ -38,7 +37,7 @@ internal static class WorldCommand
     {
         var output = OutputDirectory();
         var seed = Number("--seed", 1337, "Generation seed");
-        var report = Report("--report");
+        var report = Report();
         var command = new Command("generate", "Generate the reference world") { output, seed, report };
         command.SetAction(result =>
         {
@@ -50,10 +49,10 @@ internal static class WorldCommand
 
     private static Command CreateEdit()
     {
-        var input = new Option<string>("--input") { Description = "Source .glb", Required = true };
-        var output = new Option<string>("--output") { Description = "Edited .glb", Required = true };
+        var input = Input(description: "Source .glb");
+        var output = new Option<string>("--out") { Description = "Edited .glb", Required = true };
         var operations = new Option<string>("--ops") { Description = "JSON file with the edits", Required = true };
-        var report = Report("--report");
+        var report = Report();
         var command = new Command("edit", "Edit a world by semanticId") { input, output, operations, report };
         command.SetAction(result =>
         {
@@ -68,7 +67,7 @@ internal static class WorldCommand
     {
         var input = Input();
         var requireIds = RequireIds();
-        var report = Report("--out");
+        var report = Report();
         var command = new Command("inspect", "Describe a world and its structural issues") { input, requireIds, report };
         command.SetAction(result =>
         {
@@ -82,7 +81,7 @@ internal static class WorldCommand
     private static Command CreateValidate()
     {
         var input = Input(description: "World .glb, world_index.glb or cooked world.smworld.json");
-        var report = Report("--report", "--out");
+        var report = Report();
         var groups = new Option<WorldValidationGroups>("--groups")
         {
             Description = "Comma-separated groups: all, structure, spatial, physics, navigation",
@@ -159,7 +158,7 @@ internal static class WorldCommand
         var compress = CompressTextures();
         var requireIds = RequireIds();
         var lods = Lods("One or two levels of detail to add to every mesh");
-        var report = Report("--report");
+        var report = Report();
         var keepUnused = new Option<bool>("--keep-unused") { Description = "Keep the files that only older cooks used" };
         var command = new Command("cook", "Cook a world incrementally") { input, output, lods, compress, requireIds, keepUnused, report };
         command.SetAction(async (result, _) =>
@@ -182,7 +181,7 @@ internal static class WorldCommand
     {
         var before = Input("before", "Cooked world.smworld.json before the change");
         var after = Input("after", "Cooked world.smworld.json after the change");
-        var report = Report("--out");
+        var report = Report();
         var command = new Command("diff", "Compare two cooked worlds by semanticId") { before, after, report };
         command.SetAction(result =>
         {
@@ -195,7 +194,7 @@ internal static class WorldCommand
     private static Command CreateAnalyze()
     {
         var input = Input();
-        var report = Report("--out");
+        var report = Report();
         var command = new Command("analyze", "Measure geometry and find optimization candidates") { input, report };
         command.SetAction(result =>
         {
@@ -214,7 +213,7 @@ internal static class WorldCommand
         var maxBoundsDrift = Number("--max-bounds-drift", 0.05f, "Maximum bounds change in metres");
         var maxLoss = Number("--max-loss", 0.75f, "Maximum fraction of triangles to remove");
         var compress = CompressTextures();
-        var report = Report("--report");
+        var report = Report();
         var command = new Command("optimize", "Simplify a cooked world within quality limits")
         {
             input, output, ratio, maxError, maxBoundsDrift, maxLoss, compress, report
@@ -243,14 +242,19 @@ internal static class WorldCommand
         var input = Input("world", "Cooked world.smworld.json");
         var seed = Number("--seed", 1337, "Simulation seed");
         var maxResident = Number("--max-resident", 2, "Maximum resident regions");
-        var blockGate = new Option<bool>("--block-gate") { Description = "Close the courtyard gate during the route" };
-        var report = Report("--out");
-        var command = new Command("simulate", "Walk the reference world route headlessly") { input, seed, maxResident, blockGate, report };
+        var route = new Option<string?>("--route") { Description = "JSON file with the legs to walk. Defaults to the route of the reference world" };
+        var blockGate = new Option<bool>("--block-gate") { Description = "Close the courtyard gate of the reference world during the route" };
+        var report = Report();
+        var command = new Command("simulate", "Walk a route through a cooked world headlessly and report where the character stops") { input, route, seed, maxResident, blockGate, report };
         command.SetAction(async (result, _) =>
         {
+            var path = result.GetValue(route);
+            if (path is not null && result.GetValue(blockGate))
+                throw new ArgumentException("--block-gate applies to the route of the reference world. Remove it or --route.");
+            var legs = path is null ? SimulationRoute.Reference : SimulationRoute.Load(path);
             var index = Path.GetFullPath(result.GetRequiredValue(input));
             var simulation = await CookedWorldSimulator.RunAsync(
-                index, Path.GetDirectoryName(index)!, result.GetValue(seed), result.GetValue(maxResident), result.GetValue(blockGate)).ConfigureAwait(false);
+                index, Path.GetDirectoryName(index)!, legs, result.GetValue(seed), result.GetValue(maxResident), result.GetValue(blockGate)).ConfigureAwait(false);
             WriteOutput(simulation.ToJson(), result.GetValue(report));
             return simulation.Passed ? ExitCodes.Success : ExitCodes.Failed;
         });
