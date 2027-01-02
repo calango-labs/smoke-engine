@@ -15,8 +15,10 @@ namespace Smoke;
 public sealed class AuthoredWorld
 {
     private const string VisibleKey = "visible";
+    private const string CastsShadowKey = "castsShadow";
+    private const string LodDistanceKey = "lodDistance";
 
-    private readonly record struct WorldObject(CookedRegionEntity Data, bool Visible);
+    private readonly record struct WorldObject(CookedRegionEntity Data, bool Visible, bool CastsShadow, float[] LodDistances);
 
     private readonly string _indexPath;
     private readonly List<WorldObject> _objects;
@@ -75,7 +77,11 @@ public sealed class AuthoredWorld
     /// <para>Objects whose model was cooked with levels of detail switch between them as <see cref="StaticModelVisuals.ToVisual"/> describes.</para>
     /// <para>
     /// Transforms are baked to world space, so children do not follow a parent that moves. An object whose boolean
-    /// <c>visible</c> extra is false is added hidden and keeps its collider.
+    /// <c>visible</c> extra is false is added hidden and keeps its collider. One whose boolean <c>castsShadow</c> extra is false casts none.
+    /// </para>
+    /// <para>
+    /// The numeric extras <c>lodDistance1</c> and <c>lodDistance2</c> set the <see cref="MeshVisual.LodDistances"/> of an object, in metres
+    /// and in the order of the levels its model has. An object sets them for every level or for none. Distances beyond the last level are ignored.
     /// </para>
     /// <para>
     /// The callbacks run for every object they apply to before anything is changed. A null argument, a sealed scene, a disposed
@@ -194,11 +200,11 @@ public sealed class AuthoredWorld
     {
         for (var i = 0; i < _objects.Count; i++)
         {
-            var (data, visible) = _objects[i];
+            var (data, visible, castsShadow, lodDistances) = _objects[i];
             if (data.AssetHash is null)
                 continue;
 
-            var visual = _visuals[data.AssetHash];
+            var visual = _visuals[data.AssetHash] with { CastsShadow = castsShadow, LodDistances = lodDistances };
             if (drawDistances is not null)
                 visual = visual with { MaxDrawDistance = drawDistances[i] };
             var entity = scene.Add(visual, data.WorldPosition);
@@ -240,8 +246,7 @@ public sealed class AuthoredWorld
 
             foreach (var data in region.Entities)
             {
-                var visible = Validate(data, path, visuals);
-                objects.Add(new WorldObject(data, visible));
+                objects.Add(Validate(data, path, visuals));
 
                 if (string.IsNullOrWhiteSpace(data.SemanticId))
                     continue;
@@ -257,8 +262,8 @@ public sealed class AuthoredWorld
         return new AuthoredWorld(indexPath, objects, byId, visuals);
     }
 
-    /// <summary>Checks everything the scene and physics will reject later, and returns the authored visibility.</summary>
-    private static bool Validate(CookedRegionEntity data, string path, Dictionary<string, MeshVisual> visuals)
+    /// <summary>Checks everything the scene and physics will reject later, and returns the object with its authored properties.</summary>
+    private static WorldObject Validate(CookedRegionEntity data, string path, Dictionary<string, MeshVisual> visuals)
     {
         var rotation = data.WorldRotation.Value;
         Vector3 position = data.WorldPosition, scale = data.WorldScale;
@@ -285,16 +290,33 @@ public sealed class AuthoredWorld
         if (data.HasMeshCollider && (data.AssetHash is null || data.Collider is not null))
             throw Invalid("has a mesh collider without a mesh, or both a mesh and a box collider");
 
-        var visible = true;
-        foreach (var extra in data.Extras ?? [])
+        return new WorldObject(data, ReadBoolean(VisibleKey), ReadBoolean(CastsShadowKey), ReadLodDistances());
+
+        CookedExtraProperty? Find(string key) => Array.Find(data.Extras ?? [], extra => extra is not null && extra.Key == key);
+
+        bool ReadBoolean(string key) => Find(key) switch
         {
-            if (extra is null || !string.Equals(extra.Key, VisibleKey, StringComparison.Ordinal))
-                continue;
-            if (extra.Kind != "boolean" || extra.BooleanValue is not bool value)
-                throw Invalid($"has a non-boolean '{VisibleKey}' property");
-            visible = value;
+            null => true,
+            { Kind: "boolean", BooleanValue: bool value } => value,
+            _ => throw Invalid($"has a non-boolean '{key}' property")
+        };
+
+        float[] ReadLodDistances()
+        {
+            var distances = new List<float>();
+            while (Find($"{LodDistanceKey}{distances.Count + 1}") is { } extra)
+            {
+                var distance = (float)(extra.NumberValue ?? double.NaN);
+                if (!float.IsFinite(distance) || distance <= (distances.Count == 0 ? 0f : distances[^1]))
+                    throw Invalid($"has a '{extra.Key}' property that is not a positive number above the one of the previous level");
+                distances.Add(distance);
+            }
+            var levels = data.AssetHash is null ? 0 : visuals[data.AssetHash].Lods.Length;
+            var isAuthored = Array.Exists(data.Extras ?? [], static extra => extra?.Key.StartsWith(LodDistanceKey, StringComparison.Ordinal) == true);
+            if (isAuthored && distances.Count < levels)
+                throw Invalid($"needs '{LodDistanceKey}1' to '{LodDistanceKey}{levels}', because its model has {levels} simpler levels");
+            return [.. distances.Take(levels)];
         }
-        return visible;
 
         InvalidDataException Invalid(string problem) => new($"Cooked region '{path}': {Describe(data)} {problem}.");
     }

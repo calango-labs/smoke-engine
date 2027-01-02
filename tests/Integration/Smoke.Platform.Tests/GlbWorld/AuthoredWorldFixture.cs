@@ -2,6 +2,7 @@ using Smoke.Assets;
 using Smoke.Assets.Authoring.World;
 using Smoke.Assets.Gltf;
 using Smoke.Assets.World;
+using Smoke.Hosting;
 using Smoke.Mathematics;
 using Smoke.Graphics.Abstractions;
 using System.Numerics;
@@ -73,6 +74,20 @@ internal sealed class AuthoredWorldFixture : IDisposable
             return path;
         });
 
+    /// <summary>One sphere, cooked with two simpler levels.</summary>
+    public static Task<AuthoredWorldFixture> CookLevelsAsync(params ImportedExtraProperty[] extras) =>
+        CookAsync(source =>
+        {
+            var sphere = PrimitiveMeshBuilder.CreateSphere(32, 24);
+            var path = Path.Combine(source, "levels.glb");
+            GlbSceneWriter.Write(path, new GlbSceneSpec(
+                "Levels",
+                [Node(IdCrateA, mesh: 0, extras: extras)],
+                [new("Sphere", sphere.Vertices.ToArray(), sphere.Indices.ToArray(), sphere.Primitives.ToArray())],
+                [new MeshMaterial("Stone", 0.6f, 0.6f, 0.6f, 1f, 0f, 0.9f)]));
+            return path;
+        }, new() { LodTriangleRatios = [0.5f, 0.15f] });
+
     /// <summary>Two regions that each hold one empty node with the same semantic ID.</summary>
     public static Task<AuthoredWorldFixture> CookDuplicateIdAsync(string semanticId) =>
         CookAsync(source =>
@@ -111,13 +126,13 @@ internal sealed class AuthoredWorldFixture : IDisposable
         new(id, parent, mesh, translation, rotation, scale,
             Extras: [ImportedExtraProperty.FromString("semanticId", id), .. extras ?? []]);
 
-    private static async Task<AuthoredWorldFixture> CookAsync(Func<string, string> writeSources)
+    private static async Task<AuthoredWorldFixture> CookAsync(Func<string, string> writeSources, WorldCookOptions? options = null)
     {
         var fixture = new AuthoredWorldFixture();
         var source = Path.Combine(fixture._root, "source");
         Directory.CreateDirectory(source);
         var result = await GlbWorldPipeline.CookWorldAsync(
-            writeSources(source), fixture.CookedDirectory, cancellationToken: TestContext.Current.CancellationToken);
+            writeSources(source), fixture.CookedDirectory, options, cancellationToken: TestContext.Current.CancellationToken);
         Assert.True(result.Published, string.Join(Environment.NewLine, result.ValidationReport.Findings.Select(f => f.Message)));
         fixture.IndexPath = result.IndexPath!;
         Directory.Delete(source, recursive: true);

@@ -45,9 +45,38 @@ public readonly struct MeshVisual
                 previous = screenSize;
             }
             field = value;
+            LodDistances = default;
             LodBatchFactory = value.IsEmpty ? null : GameScene.CreateLodBatch;
         }
     }
+
+    /// <summary>
+    /// The camera distance in world units at which each of the <see cref="Lods"/> begins, instead of its
+    /// <see cref="MeshLod.ScreenSize"/>. It applies to a vertical field of view of 60 degrees, whatever the scale of the entity, and
+    /// follows the field of view as the screen size does. Empty by default. Set it after <see cref="Lods"/>, which clears it.
+    /// Entities with other distances are drawn in another batch.
+    /// </summary>
+    /// <exception cref="ArgumentException">There is not one increasing, positive and finite distance per level.</exception>
+    public ReadOnlyMemory<float> LodDistances
+    {
+        get;
+        init
+        {
+            if (!value.IsEmpty && value.Length != Lods.Length)
+                throw new ArgumentException($"Expected {Lods.Length} distances, one per level of detail, but got {value.Length}.", nameof(LodDistances));
+            var previous = 0f;
+            foreach (var distance in value.Span)
+            {
+                if (!float.IsFinite(distance) || distance <= previous)
+                    throw new ArgumentException("Level of detail distances must be finite, positive and increasing.", nameof(LodDistances));
+                previous = distance;
+            }
+            field = value;
+        }
+    }
+
+    /// <summary>Whether the entity casts shadows. True by default.</summary>
+    public bool CastsShadow { get; init; } = true;
 
     /// <summary>Null without <see cref="Lods"/>.</summary>
     internal GameScene.BatchFactory? LodBatchFactory { get; private init; }

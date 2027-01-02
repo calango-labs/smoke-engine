@@ -124,6 +124,12 @@ public sealed partial class GameScene
         public virtual bool Matches(in MeshVisual visual) =>
             visual.LodBatchFactory is null && SharesMaterials(in visual);
 
+        /// <summary>Whether the batch draws this visual, whatever the properties that each entity keeps when its visual is replaced.</summary>
+        public virtual bool Draws(in MeshVisual visual) => Matches(in visual);
+
+        /// <summary>Gives <paramref name="visual"/> the properties that the entities of this batch keep.</summary>
+        public virtual MeshVisual Adapt(in MeshVisual visual) => visual;
+
         protected bool SharesMaterials(in MeshVisual visual) =>
             ReferenceEquals(Mesh, visual.Mesh) && Images.Equals(visual.Images) && Textures.Equals(visual.Textures);
 
@@ -150,6 +156,7 @@ public sealed partial class GameScene
     {
         private readonly ReadOnlyMemory<MeshLod> _lods;
         private readonly float _centerOffset;
+        private readonly ReadOnlyMemory<float> _fixedDistances;
         private readonly float[] _startDistances;
         private readonly MeshBatchHandle[] _handles;
 
@@ -158,6 +165,7 @@ public sealed partial class GameScene
         {
             _lods = visual.Lods;
             _handles = new MeshBatchHandle[_lods.Length];
+            _fixedDistances = visual.LodDistances;
             _startDistances = new float[_lods.Length];
             // The renderer measures to the origin of the instance, which can be nearer than the center of the bounds.
             float radius = Vector3.Distance(boundsMin, boundsMax) * 0.5f;
@@ -166,7 +174,12 @@ public sealed partial class GameScene
                 _startDistances[i] = radius * MeshDistanceRange.ReferenceFocalLength / _lods.Span[i].ScreenSize;
         }
 
-        public override bool Matches(in MeshVisual visual) => SharesMaterials(in visual) && _lods.Equals(visual.Lods);
+        public override bool Matches(in MeshVisual visual) => Draws(in visual) && _fixedDistances.Span.SequenceEqual(visual.LodDistances.Span);
+
+        public override bool Draws(in MeshVisual visual) => SharesMaterials(in visual) && _lods.Equals(visual.Lods);
+
+        public override MeshVisual Adapt(in MeshVisual visual) =>
+            visual.Lods.Length == _fixedDistances.Length ? visual with { LodDistances = _fixedDistances } : visual;
 
         public override void Upload(IViewportRenderer renderer)
         {
@@ -213,13 +226,15 @@ public sealed partial class GameScene
         private ViewportMeshInstance AtLevel(in ViewportMeshInstance instance, int level)
         {
             float scale = MathF.Max(instance.Scale.X, MathF.Max(instance.Scale.Y, instance.Scale.Z));
-            float start = level == 0 ? 0f : _startDistances[level - 1] * scale;
-            float end = level == _handles.Length ? float.PositiveInfinity : _startDistances[level] * scale;
+            float start = level == 0 ? 0f : StartOf(level - 1, scale);
+            float end = level == _handles.Length ? float.PositiveInfinity : StartOf(level, scale);
             return instance with
             {
                 DrawDistance = MeshDistanceRange.ForLevel(start, end, _centerOffset * scale, instance.DrawDistance.Maximum)
             };
         }
+
+        private float StartOf(int lod, float scale) => _fixedDistances.IsEmpty ? _startDistances[lod] * scale : _fixedDistances.Span[lod];
     }
 
     internal delegate BatchGroup BatchFactory(GameScene scene, in MeshVisual visual, Vector3 boundsMin, Vector3 boundsMax);
@@ -421,7 +436,7 @@ public sealed partial class GameScene
         var tint = ValidateColor(color);
 
         int index = AddRoot(position);
-        AddPart(index, GetOrCreateBatch(in visual), position, Vector3.Zero, visual.Scale, tint, DrawDistance(in visual));
+        AddPart(index, GetOrCreateBatch(in visual), position, Vector3.Zero, visual.Scale, tint, DrawDistance(in visual), visual.CastsShadow);
         return new Entity(this, index);
     }
 
@@ -526,7 +541,7 @@ public sealed partial class GameScene
         ArgumentOutOfRangeException.ThrowIfNotFinite(offset);
         var tint = ValidateColor(color);
 
-        AddPart(root.Index, GetOrCreateBatch(in visual), GetPosition(root.Index) + offset, offset, visual.Scale, tint, DrawDistance(in visual));
+        AddPart(root.Index, GetOrCreateBatch(in visual), GetPosition(root.Index) + offset, offset, visual.Scale, tint, DrawDistance(in visual), visual.CastsShadow);
     }
 
     private static MeshDistanceRange DrawDistance(in MeshVisual visual) =>
@@ -565,7 +580,8 @@ public sealed partial class GameScene
                 instances.Add(new ViewportMeshInstance(position + part.Offset, Quaternion.Identity, scale)
                 {
                     Tint = instance.Tint,
-                    DrawDistance = instance.DrawDistance
+                    DrawDistance = instance.DrawDistance,
+                    CastsShadow = instance.CastsShadow
                 });
                 _parts.Add(new Part(index, part.Offset, part.BatchIndex, instanceIndex, _firstPart[index]));
                 _partScales?.Add(scale);
@@ -576,11 +592,16 @@ public sealed partial class GameScene
     }
 
     private void AddPart(int root, int batchIndex, Vector3 worldPosition, Vector3 offset, Vector3 scale, Vector3 tint,
-        MeshDistanceRange drawDistance = default)
+        MeshDistanceRange drawDistance = default, bool castsShadow = true)
     {
         var batch = _batches[batchIndex];
         int instanceIndex = batch.Instances.Count;
-        batch.Instances.Add(new ViewportMeshInstance(worldPosition, Quaternion.Identity, scale) { Tint = tint, DrawDistance = drawDistance });
+        batch.Instances.Add(new ViewportMeshInstance(worldPosition, Quaternion.Identity, scale)
+        {
+            Tint = tint,
+            DrawDistance = drawDistance,
+            CastsShadow = castsShadow
+        });
         _parts.Add(new Part(root, offset, batchIndex, instanceIndex, _firstPart[root]));
         _partScales?.Add(scale);
         _firstPart[root] = _parts.Count - 1;

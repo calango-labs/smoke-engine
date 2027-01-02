@@ -115,6 +115,50 @@ public sealed class StaticMeshLodTests
     }
 
     [Fact]
+    public void FixedDistancesReplaceScreenSizesWhateverTheScale()
+    {
+        var scene = new GameScene();
+        var renderer = new RecordingViewportRenderer();
+        scene.Add(Visual() with { LodDistances = new[] { 10f, 40f } }).Scale = new(3f);
+        scene.Add(Visual() with { LodDistances = new[] { 10f, 40f } });
+        scene.Add(Visual());
+        scene.Initialize(renderer);
+
+        Assert.Equal(2, scene.BatchCount);
+        for (var i = 0; i < 2; i++)
+        {
+            var distances = renderer.Batches.Take(3).Select(batch => batch.Instances[i].DrawDistance).ToArray();
+            Assert.Equal([10f, 40f, float.PositiveInfinity], distances.Select(static distance => distance.Maximum));
+        }
+        Assert.Equal(SwitchDistance(0.25f), renderer.Batches[3].Instances[0].DrawDistance.Maximum, 1e-3f);
+    }
+
+    [Fact]
+    public void InvalidFixedDistancesAreRefused()
+    {
+        foreach (var distances in new float[][] { [10f], [10f, 10f], [0f, 5f], [10f, float.PositiveInfinity] })
+            Assert.Throws<ArgumentException>(() => Visual() with { LodDistances = distances });
+        Assert.Throws<ArgumentException>(static () => new MeshVisual(Full) { LodDistances = new[] { 1f } });
+        Assert.True((Visual() with { LodDistances = new[] { 1f, 2f }, Lods = Lods }).LodDistances.IsEmpty);
+    }
+
+    [Fact]
+    public void ShadowsAreChosenPerEntityAndCopiedToPools()
+    {
+        var scene = new GameScene();
+        var renderer = new RecordingViewportRenderer();
+        var visual = Visual() with { CastsShadow = false };
+        scene.Add(Visual());
+        var pool = new EntityPool(scene, scene.Add(visual), 2);
+        scene.Initialize(renderer);
+
+        Assert.Equal(1, scene.BatchCount);
+        Assert.Equal(3, renderer.Batches.Count);
+        Assert.All(renderer.Batches, static batch =>
+            Assert.Equal([true, .. Enumerable.Repeat(false, batch.Instances.Count - 1)], batch.Instances.Select(static pose => pose.CastsShadow)));
+    }
+
+    [Fact]
     public void DrawDistanceWorksWithoutLevelsAndInPools()
     {
         var scene = new GameScene();
