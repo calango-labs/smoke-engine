@@ -6,6 +6,7 @@
   <ItemGroup>
     <ProjectReference Include="../Smoke.Core/Smoke.Core.csproj" />
     <ProjectReference Include="../Smoke.Extensions/Smoke.Extensions.csproj" />
+    <ProjectReference Include="../Smoke.Inspection/Smoke.Inspection.csproj" />
     <ProjectReference Include="../Smoke.Platform/Smoke.Platform.csproj" />
     <ProjectReference Include="../Smoke.GameFramework/Smoke.GameFramework.csproj" />
     <ProjectReference Include="../Smoke/Smoke.csproj" />

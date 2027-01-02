@@ -200,7 +200,7 @@ public sealed partial class VisualVulkanCaptureTests
         async Task<List<VisualImageBuffer>> CaptureAsync(bool reuseSlot, string label)
         {
             var camera = new Camera3D(new(0f, 0.5f, 8f), Vector3.Zero, Vector3.UnitY, MathF.PI / 3f, 0.1f, 100f);
-            var stages = new List<VisualCaptureStage<RespawnGame>>();
+            var stages = new List<GameCaptureStage<RespawnGame>>();
             for (int i = 0; i < settleFrames; i++)
                 stages.Add(Stage($"settle-{i:00}"));
             if (nextFrame)
@@ -214,7 +214,7 @@ public sealed partial class VisualVulkanCaptureTests
             }
             stages.Add(Stage("after"));
 
-            var result = await VisualVulkanCaptureSession.CaptureAsync(
+            var result = await VisualCaptureHost.CaptureAsync(
                 ct => GameTestSession<RespawnGame>.CreateAsync(() => new RespawnGame(reuseSlot, glide, from, to, character), cancellationToken: ct),
                 static g => g.World,
                 stages,
@@ -238,7 +238,7 @@ public sealed partial class VisualVulkanCaptureTests
             Assert.All(result.Captures, c => Assert.True(c.Succeeded, $"{c.ErrorCode}: {c.ErrorMessage}"));
             return [.. result.Captures.Select(static c => c.Image!)];
 
-            VisualCaptureStage<RespawnGame> Stage(string checkpoint, Action<RespawnGame>? before = null) =>
+            GameCaptureStage<RespawnGame> Stage(string checkpoint, Action<RespawnGame>? before = null) =>
                 new(checkpoint, "front", camera, Path.Combine(root, $"{label}-{stages.Count:00}-{checkpoint}.png"), before);
         }
     }

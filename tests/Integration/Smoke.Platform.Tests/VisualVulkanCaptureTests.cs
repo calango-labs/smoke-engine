@@ -1,6 +1,7 @@
 using Smoke.Graphics.Abstractions;
 using Smoke.Inspection.Visual;
 using Smoke.Platform.Tests.VisualTesting;
+using Smoke.Testing;
 using Xunit;
 
 namespace Smoke.Platform.Tests;
@@ -42,10 +43,8 @@ public sealed partial class VisualVulkanCaptureTests
         return seen.Count;
     }
 
-    private static VisualCaptureMetadata BuildCaptureMetadata(VisualVulkanSessionResult session, int width, int height) =>
-        VisualVulkanCaptureSession.BuildCaptureMetadata(
-            session,
-            width,
+    private static VisualCaptureMetadata BuildCaptureMetadata(GameCaptureResult session, int width, int height) =>
+        session.BuildMetadata(width,
             height,
             GraphicsQualityLevel.High,
             VisualBeaconFlightScene.DefaultSeed,
@@ -68,7 +67,7 @@ public sealed partial class VisualVulkanCaptureTests
             var mutatedAPath = Path.Combine(sessionARoot, "approach-mutated.png");
             var approachBPath = Path.Combine(sessionBRoot, "approach.png");
 
-            VisualCaptureStage<VisualBeaconFlightScene>[] stagesA =
+            GameCaptureStage<VisualBeaconFlightScene>[] stagesA =
             [
                 new(VisualBeaconFlightScene.CheckpointApproach, VisualBeaconFlightScene.ViewGameplay,
                     VisualBeaconFlightScene.GameplayCamera, approachAPath),
@@ -80,7 +79,7 @@ public sealed partial class VisualVulkanCaptureTests
             ];
 
             var ct = TestContext.Current.CancellationToken;
-            var sessionA = await VisualVulkanCaptureSession.CaptureAsync(
+            var sessionA = await VisualCaptureHost.CaptureAsync(
                 VisualBeaconFlightScene.ApproachAsync,
                 static g => g.World,
                 stagesA,
@@ -106,12 +105,12 @@ public sealed partial class VisualVulkanCaptureTests
                 "Expected lateral 3D view capture to contain distinct colored markers.");
 
             // Second independent Vulkan session to measure repeatability of the exact same checkpoint.
-            VisualCaptureStage<VisualBeaconFlightScene>[] stagesB =
+            GameCaptureStage<VisualBeaconFlightScene>[] stagesB =
             [
                 new(VisualBeaconFlightScene.CheckpointApproach, VisualBeaconFlightScene.ViewGameplay,
                     VisualBeaconFlightScene.GameplayCamera, approachBPath)
             ];
-            var sessionB = await VisualVulkanCaptureSession.CaptureAsync(
+            var sessionB = await VisualCaptureHost.CaptureAsync(
                 VisualBeaconFlightScene.ApproachAsync,
                 static g => g.World,
                 stagesB,
@@ -224,7 +223,7 @@ public sealed partial class VisualVulkanCaptureTests
         var stagingDir = Path.Combine(fullRunRoot, $"_staging-{Guid.NewGuid():N}");
         Directory.CreateDirectory(stagingDir);
 
-        VisualCaptureStage<VisualBeaconFlightScene>[] stages =
+        GameCaptureStage<VisualBeaconFlightScene>[] stages =
         [
             new(VisualBeaconFlightScene.CheckpointApproach, VisualBeaconFlightScene.ViewGameplay,
                 VisualBeaconFlightScene.GameplayCamera, Path.Combine(stagingDir, "approach.png")),
@@ -232,7 +231,7 @@ public sealed partial class VisualVulkanCaptureTests
                 VisualBeaconFlightScene.LateralCamera, Path.Combine(stagingDir, "approach-lateral.png"))
         ];
 
-        var session = await VisualVulkanCaptureSession.CaptureAsync(
+        var session = await VisualCaptureHost.CaptureAsync(
             VisualBeaconFlightScene.ApproachAsync,
             static g => g.World,
             stages,

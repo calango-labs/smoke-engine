@@ -89,8 +89,8 @@ public sealed partial class VisualVulkanCaptureTests
             var stage = -1;
             await using var session = await GameTestSession<HotReloadGame>.CreateAsync(() => new HotReloadGame(startsNew), cancellationToken: token);
             session.StepFrames(1, 1d / 60d);
-            var result = await VisualVulkanCaptureSession.CaptureExistingSessionAsync(session, static g => g.World,
-                [.. stages.Select((before, i) => new VisualCaptureStage<HotReloadGame>($"{name}-{i}", "front", Look(new(0.3f, 1.6f, 6f), new(0.3f, 1f, 0f), 50f),
+            var result = await GameCapture.CaptureAsync(session, static g => g.World,
+                [.. stages.Select((before, i) => new GameCaptureStage<HotReloadGame>($"{name}-{i}", "front", Look(new(0.3f, 1.6f, 6f), new(0.3f, 1f, 0f), 50f),
                     Path.Combine(root, $"{name}-{i}.png"), BeforeStage: game =>
                     {
                         stage++;

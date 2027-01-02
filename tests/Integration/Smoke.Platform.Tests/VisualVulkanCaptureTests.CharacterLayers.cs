@@ -78,11 +78,11 @@ public sealed partial class VisualVulkanCaptureTests
         var root = SkinnedOutputDirectory("character-layers");
         await using var session = await GameTestSession<LayersGame>.CreateAsync(static () => new LayersGame(),
             cancellationToken: TestContext.Current.CancellationToken);
-        var stages = new List<VisualCaptureStage<LayersGame>>();
+        var stages = new List<GameCaptureStage<LayersGame>>();
         foreach (var (name, steps) in (ReadOnlySpan<(string, int)>)[("strafe", 40), ("hit", 22), ("recovered", 38)])
             stages.Add(new(name, "front", Look(new(0.4f, 1.9f, 7.5f), new(0.4f, 0.9f, 0f), 45f), Path.Combine(root, name + ".png"),
                 ConfigureStageRenderer: (_, _) => session.StepFrames(steps, 1d / 60d)));
-        var result = await VisualVulkanCaptureSession.CaptureExistingSessionAsync(session, static g => g.World, stages, width: 1280, height: 720,
+        var result = await GameCapture.CaptureAsync(session, static g => g.World, stages, width: 1280, height: 720,
             configureRenderer: static (renderer, preset) => VisualDeterministicRenderer.Configure(renderer, preset),
             cancellationToken: TestContext.Current.CancellationToken);
         Assert.All(result.Captures, static c => Assert.True(c.Succeeded, $"{c.ErrorCode}: {c.ErrorMessage}"));

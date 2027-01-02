@@ -1,6 +1,7 @@
 using Smoke.Graphics.Abstractions;
 using Smoke.Inspection.Visual;
 using Smoke.Platform.Tests.VisualTesting;
+using Smoke.Testing;
 using Xunit;
 
 namespace Smoke.Platform.Tests;
@@ -21,13 +22,13 @@ public sealed partial class VisualVulkanCaptureTests
             var batch = MeshBatchHandle.Invalid;
             bool? applied = null;
             var camera = VisualBeaconFlightScene.GameplayCamera;
-            VisualCaptureStage<VisualBeaconFlightScene>[] stages =
+            GameCaptureStage<VisualBeaconFlightScene>[] stages =
             [
                 new("before", "game", camera, Path.Combine(path.FullName, "a.png")),
                 new("during", "game", camera, Path.Combine(path.FullName, "b.png"), _ => show = true),
                 new("after", "game", camera, Path.Combine(path.FullName, "c.png"), _ => show = false)
             ];
-            var result = await VisualVulkanCaptureSession.CaptureAsync(
+            var result = await VisualCaptureHost.CaptureAsync(
                 VisualBeaconFlightScene.ApproachAsync, static g => g.World, stages,
                 warmupFrames: 10, drawAdditional: (_, renderer) => {
                     if (applied == show)

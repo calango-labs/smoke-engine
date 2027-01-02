@@ -110,8 +110,8 @@ public sealed partial class VisualVulkanCaptureTests
             await using var session = await GameTestSession<SharedTextureGame>.CreateAsync(() => new SharedTextureGame(share),
                 cancellationToken: TestContext.Current.CancellationToken);
             session.StepFrames(1, 1d / 60d);
-            var result = await VisualVulkanCaptureSession.CaptureExistingSessionAsync(session, static g => g.World,
-                [new VisualCaptureStage<SharedTextureGame>("boxes", "front", Look(new(1f, 2f, 6f), Vector3.Zero, 60f),
+            var result = await GameCapture.CaptureAsync(session, static g => g.World,
+                [new GameCaptureStage<SharedTextureGame>("boxes", "front", Look(new(1f, 2f, 6f), Vector3.Zero, 60f),
                     Path.Combine(root, $"shared-{share}.png"))],
                 width: 960, height: 540, warmupFrames: 30,
                 configureRenderer: (renderer, preset) =>

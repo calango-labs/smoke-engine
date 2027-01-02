@@ -99,8 +99,8 @@ public sealed partial class VisualVulkanCaptureTests
                 var cloth = entity;
                 cloth.Visible = visible;
             }
-            var result = await VisualVulkanCaptureSession.CaptureExistingSessionAsync(session, static g => g.World,
-                [new VisualCaptureStage<ClothGame>(name, "front", Look(new(0.2f, 2f, 5f), new(0.2f, 1.5f, 0f), 50f), Path.Combine(root, name + ".png"))],
+            var result = await GameCapture.CaptureAsync(session, static g => g.World,
+                [new GameCaptureStage<ClothGame>(name, "front", Look(new(0.2f, 2f, 5f), new(0.2f, 1.5f, 0f), 50f), Path.Combine(root, name + ".png"))],
                 width: 1280, height: 720, warmupFrames: 6,
                 configureRenderer: static (renderer, preset) => VisualDeterministicRenderer.Configure(renderer, preset),
                 vulkanValidation: true,

@@ -158,8 +158,8 @@ public sealed partial class VisualVulkanCaptureTests
             cancellationToken: TestContext.Current.CancellationToken);
         session.StepFrames(1, 1d / 60d);
         var current = string.Empty;
-        var result = await VisualVulkanCaptureSession.CaptureExistingSessionAsync(session, static g => g.World,
-            [.. distances.Select((distance, i) => new VisualCaptureStage<StaticLodGame>($"{name}-{i:00}", "front",
+        var result = await GameCapture.CaptureAsync(session, static g => g.World,
+            [.. distances.Select((distance, i) => new GameCaptureStage<StaticLodGame>($"{name}-{i:00}", "front",
                 Look(new(0f, 0f, distance), Vector3.Zero, fieldOfView), Path.Combine(root, FormattableString.Invariant($"{name}-{i:00}-{distance:0.00}m.png")),
                 BeforeStage: _ => current = $"{name}-{i:00}"))],
             width: 960, height: 540, warmupFrames: 4,

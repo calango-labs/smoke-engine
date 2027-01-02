@@ -1,5 +1,6 @@
 using Smoke.Graphics.Abstractions;
 using Smoke.Platform.Tests.VisualTesting;
+using Smoke.Testing;
 using Smoke.UI;
 using System.Numerics;
 using Xunit;
@@ -54,9 +55,9 @@ public sealed partial class VisualVulkanCaptureTests
             ui.DrawPolyline([new(380, 270), new(440, 230), new(500, 280), new(590, 240)], glass, 10f, clip: map);
 
             var camera = VisualBeaconFlightScene.GameplayCamera;
-            var result = await VisualVulkanCaptureSession.CaptureAsync(
+            var result = await VisualCaptureHost.CaptureAsync(
                 VisualBeaconFlightScene.ApproachAsync, static g => g.World,
-                [new VisualCaptureStage<VisualBeaconFlightScene>("hud", "game", camera, path)],
+                [new GameCaptureStage<VisualBeaconFlightScene>("hud", "game", camera, path)],
                 drawAdditional: (_, renderer) => renderer.SetUIDrawList(list),
                 cancellationToken: TestContext.Current.CancellationToken);
 

@@ -86,7 +86,7 @@ public sealed partial class VisualVulkanCaptureTests
                 NearPlane: 0.1f,
                 FarPlane: 100f);
 
-            VisualCaptureStage<ResidentAreasGame>[] stages =
+            GameCaptureStage<ResidentAreasGame>[] stages =
             [
                 new("all-resident", "front", camera, Path.Combine(evidenceDir.FullName, "0-all-resident.png")),
                 new("after-unload-a", "front", camera, Path.Combine(evidenceDir.FullName, "1-after-unload-a.png"), static g => g.RequestUnloadAreaA()),
@@ -97,7 +97,7 @@ public sealed partial class VisualVulkanCaptureTests
             ];
 
             var ct = TestContext.Current.CancellationToken;
-            var result = await VisualVulkanCaptureSession.CaptureAsync(
+            var result = await VisualCaptureHost.CaptureAsync(
                 ct2 => GameTestSession<ResidentAreasGame>.CreateAsync(static () => new ResidentAreasGame(), cancellationToken: ct2),
                 static g => g.World,
                 stages,

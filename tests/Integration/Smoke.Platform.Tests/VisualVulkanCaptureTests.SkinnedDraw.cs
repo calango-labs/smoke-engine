@@ -118,7 +118,7 @@ public sealed partial class VisualVulkanCaptureTests
         var validationEnabled = false;
         string? current = null;
         SkinnedDrawGame? game = null;
-        var captureStages = stages.Select((stage, index) => new VisualCaptureStage<SkinnedDrawGame>(
+        var captureStages = stages.Select((stage, index) => new GameCaptureStage<SkinnedDrawGame>(
             stage.Name, "front", stage.Camera, Path.Combine(root, $"{prefix}{index:00}-{stage.Name}.png"),
             ConfigureStageRenderer: (g, renderer) =>
             {
@@ -133,7 +133,7 @@ public sealed partial class VisualVulkanCaptureTests
                 visible[current] = game!.LastVisiblePoses;
         }
 
-        var result = await VisualVulkanCaptureSession.CaptureAsync(
+        var result = await VisualCaptureHost.CaptureAsync(
             ct => GameTestSession<SkinnedDrawGame>.CreateAsync(() => new SkinnedDrawGame(motion), cancellationToken: ct),
             static g => g.World,
             captureStages,

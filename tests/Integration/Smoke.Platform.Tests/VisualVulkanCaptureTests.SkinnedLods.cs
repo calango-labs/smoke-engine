@@ -78,8 +78,8 @@ public sealed partial class VisualVulkanCaptureTests
             await using var session = await GameTestSession<LodGame>.CreateAsync(() => new LodGame(prepare),
                 cancellationToken: TestContext.Current.CancellationToken);
             session.StepFrames(20, 1d / 60d);
-            var result = await VisualVulkanCaptureSession.CaptureExistingSessionAsync(session, static g => g.World,
-                [new VisualCaptureStage<LodGame>(name, "front", Look(new(0f, 2.5f, 7f), new(0f, 0.8f, -4f), 50f), Path.Combine(root, name + ".png"))],
+            var result = await GameCapture.CaptureAsync(session, static g => g.World,
+                [new GameCaptureStage<LodGame>(name, "front", Look(new(0f, 2.5f, 7f), new(0f, 0.8f, -4f), 50f), Path.Combine(root, name + ".png"))],
                 width: 1280, height: 720, warmupFrames: 6,
                 configureRenderer: static (renderer, preset) => VisualDeterministicRenderer.Configure(renderer, preset),
                 drawAdditional: (_, renderer) =>
@@ -116,8 +116,8 @@ public sealed partial class VisualVulkanCaptureTests
             session.StepFrames(20, 1d / 60d);
             var drawn = session.Game.Mesh.Mesh;
             Assert.Equal(expected, VulkanViewportRenderer.ClassifyOpaqueShader(drawn.Vertices.Span, drawn.Primitives.Span, drawn.Materials.Span));
-            var captured = await VisualVulkanCaptureSession.CaptureExistingSessionAsync(session, static g => g.World,
-                [new VisualCaptureStage<LodGame>(name, "front", Look(new(0f, 2.5f, 7f), new(0f, 0.8f, -4f), 50f), Path.Combine(root, name + ".png"))],
+            var captured = await GameCapture.CaptureAsync(session, static g => g.World,
+                [new GameCaptureStage<LodGame>(name, "front", Look(new(0f, 2.5f, 7f), new(0f, 0.8f, -4f), 50f), Path.Combine(root, name + ".png"))],
                 width: 1280, height: 720, warmupFrames: 6,
                 configureRenderer: static (renderer, preset) => VisualDeterministicRenderer.Configure(renderer, preset),
                 vulkanValidation: true,

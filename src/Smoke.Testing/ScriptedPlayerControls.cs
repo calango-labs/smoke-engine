@@ -1,5 +1,6 @@
 using Smoke.Navigation;
 using Smoke.Physics;
+using Smoke.Platform;
 using System.Numerics;
 
 namespace Smoke.Testing;
@@ -96,4 +97,126 @@ public sealed record DriveControls<TGame> : PlayerControls<TGame> where TGame : 
 
     /// <summary>Sideways acceleration accepted in turns, in metres per second squared.</summary>
     public float LateralAcceleration { get; init; } = 2.5f;
+
+    /// <summary>Reads the pose, the size and the tightest turn from a <see cref="VehicleController"/>, and drives with WASD.</summary>
+    /// <remarks>Set <see cref="PlayerControls{TGame}.Physics"/> with a <c>with</c> expression, and <see cref="Apply"/> for other keys or a gamepad.</remarks>
+    /// <param name="session">The size comes from the vehicle that the game has now.</param>
+    /// <param name="vehicle">Finds the vehicle that the player drives.</param>
+    public static DriveControls<TGame> FromVehicle(GameTestSession<TGame> session, Func<TGame, VehicleController> vehicle)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        ArgumentNullException.ThrowIfNull(vehicle);
+        var settings = vehicle(session.Game).Settings;
+        return new()
+        {
+            Pose = game => PoseOf(vehicle(game)),
+            Apply = KeyboardControls.Drive<TGame>(game => vehicle(game).State.ForwardSpeedMetersPerSecond),
+            Length = settings.ChassisSize.Z,
+            Width = settings.ChassisSize.X,
+            MinTurningRadius = TurningRadius(settings),
+            MaxSpeed = MathF.Min(11f, settings.MaxForwardSpeedMetersPerSecond),
+            MaxReverseSpeed = MathF.Min(2.5f, settings.MaxReverseSpeedMetersPerSecond),
+        };
+    }
+
+    private static PlayerPose PoseOf(VehicleController vehicle)
+    {
+        var state = vehicle.State;
+        var settings = vehicle.Settings;
+        // The ground is where the wheels touch it, or below them in the air and before the first step.
+        var ground = state.Position.Y + settings.WheelAttachHeightOffset - settings.SuspensionRestLength - settings.WheelRadius;
+        if (state.GroundedWheelCount > 0)
+        {
+            ground = 0f;
+            foreach (var wheel in state.Wheels)
+                if (wheel.IsGrounded)
+                    ground += wheel.ContactPoint.Y / state.GroundedWheelCount;
+        }
+        return new(state.Position with { Y = ground }, state.Forward, state.ForwardSpeedMetersPerSecond);
+    }
+
+    /// <summary>The steering angle falls with speed, so this is the circle that the vehicle still holds while it takes a tight turn.</summary>
+    private static float TurningRadius(in VehicleSettings settings)
+    {
+        const float TurnSpeed = 4f;
+        var share = Math.Clamp(1f - TurnSpeed / (settings.MaxForwardSpeedMetersPerSecond * (settings.SpeedSteerFadeRange ?? 1.6f)),
+            settings.MinSpeedSteerFactor ?? 0.38f, 1f);
+        return 2f * settings.WheelbaseHalfLength / MathF.Tan(settings.MaxSteerAngleRadians * share);
+    }
+}
+
+/// <summary>Turns intentions into the WASD keys and the mouse, for the <c>Apply</c> of <see cref="WalkControls{TGame}"/> and <see cref="DriveControls{TGame}"/>.</summary>
+public static class KeyboardControls
+{
+    /// <summary>Turns the view towards the way with the mouse, like a person, and holds W. For games that walk where the camera looks.</summary>
+    /// <param name="view">Direction that W walks in. Its length and height do not matter.</param>
+    /// <param name="radiansPerPixel">How far the view turns right for each pixel that the mouse moves right.</param>
+    public static Action<GameTestSession<TGame>, WalkIntent> WalkWithMouse<TGame>(Func<TGame, Vector3> view, float radiansPerPixel) where TGame : Game
+    {
+        ArgumentNullException.ThrowIfNull(view);
+        if (!float.IsFinite(radiansPerPixel) || radiansPerPixel == 0f)
+            throw new ArgumentOutOfRangeException(nameof(radiansPerPixel), "The mouse must turn the view.");
+        return (session, intent) =>
+        {
+            if (!intent.IsMoving)
+            {
+                session.HoldKeys();
+                return;
+            }
+            var turn = Math.Clamp(TurnRight(view(session.Game), intent.Direction), -0.35f, 0.35f);
+            if (MathF.Abs(turn) > 1e-4f)
+                session.MoveMouseBy(turn / radiansPerPixel, 0f);
+            session.HoldKeys(KeyCode.W);
+        };
+    }
+
+    /// <summary>Holds the one or two of WASD that come closest to the way. For games whose camera does not follow the mouse.</summary>
+    /// <param name="view">Direction that W walks in. Its length and height do not matter.</param>
+    public static Action<GameTestSession<TGame>, WalkIntent> Walk<TGame>(Func<TGame, Vector3> view) where TGame : Game
+    {
+        ArgumentNullException.ThrowIfNull(view);
+        return (session, intent) =>
+        {
+            if (!intent.IsMoving)
+            {
+                session.HoldKeys();
+                return;
+            }
+            var (right, ahead) = MathF.SinCos(TurnRight(view(session.Game), intent.Direction));
+            // Half of the 45 degrees between two neighbouring directions.
+            const float Threshold = 0.3827f;
+            Hold(session, ahead > Threshold, right < -Threshold, ahead < -Threshold, right > Threshold);
+        };
+    }
+
+    /// <summary>Steers with A and D, drives with W, and brakes and reverses with S.</summary>
+    /// <param name="speed">Speed along the front of the vehicle in metres per second, negative in reverse.</param>
+    public static Action<GameTestSession<TGame>, DriveIntent> Drive<TGame>(Func<TGame, float> speed) where TGame : Game
+    {
+        ArgumentNullException.ThrowIfNull(speed);
+        return (session, intent) =>
+        {
+            var ahead = intent.Throttle > 0.05f;
+            var back = !ahead && (intent.Throttle < -0.3f || (intent.TargetSpeed < 0f && speed(session.Game) > intent.TargetSpeed));
+            Hold(session, ahead, intent.Steer < -0.12f, back, intent.Steer > 0.12f);
+        };
+    }
+
+    private static void Hold<TGame>(GameTestSession<TGame> session, bool w, bool a, bool s, bool d) where TGame : Game
+    {
+        Span<KeyCode> keys = stackalloc KeyCode[4];
+        var count = 0;
+        if (w)
+            keys[count++] = KeyCode.W;
+        if (a)
+            keys[count++] = KeyCode.A;
+        if (s)
+            keys[count++] = KeyCode.S;
+        if (d)
+            keys[count++] = KeyCode.D;
+        session.HoldKeys(keys[..count]);
+    }
+
+    /// <summary>The angle from one horizontal direction to another, positive clockwise seen from above.</summary>
+    private static float TurnRight(Vector3 from, Vector3 to) => MathF.Atan2(from.X * to.Z - from.Z * to.X, from.X * to.X + from.Z * to.Z);
 }

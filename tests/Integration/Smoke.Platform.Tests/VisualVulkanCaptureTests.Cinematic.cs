@@ -57,7 +57,7 @@ public sealed partial class VisualVulkanCaptureTests
         bool passed = false;
         try
         {
-            VisualCaptureStage<CinematicVisualGame>[] stages =
+            GameCaptureStage<CinematicVisualGame>[] stages =
             [
                 new("cine-start-red", "front", camStart, Path.Combine(evidenceDir.FullName, "0-start.png")),
                 new("cine-cut-blue", "front", camCutToBlue, Path.Combine(evidenceDir.FullName, "1-cut.png")),
@@ -65,7 +65,7 @@ public sealed partial class VisualVulkanCaptureTests
             ];
 
             var ct = TestContext.Current.CancellationToken;
-            var result = await VisualVulkanCaptureSession.CaptureAsync(
+            var result = await VisualCaptureHost.CaptureAsync(
                 ct2 => GameTestSession<CinematicVisualGame>.CreateAsync(static () => new CinematicVisualGame(), cancellationToken: ct2),
                 static g => g.World,
                 stages,

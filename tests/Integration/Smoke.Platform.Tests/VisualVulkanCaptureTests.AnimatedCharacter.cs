@@ -115,7 +115,7 @@ public sealed partial class VisualVulkanCaptureTests
         var messages = new List<string>();
         await using var session = await GameTestSession<CharacterGame>.CreateAsync(static () => new CharacterGame(),
             cancellationToken: TestContext.Current.CancellationToken);
-        var stages = new List<VisualCaptureStage<CharacterGame>>();
+        var stages = new List<GameCaptureStage<CharacterGame>>();
         for (var pose = 0; pose < poses; pose++)
         {
             // The first pair is captured before any Update.
@@ -135,7 +135,7 @@ public sealed partial class VisualVulkanCaptureTests
             weapon.Visible = false;
         });
 
-        var result = await VisualVulkanCaptureSession.CaptureExistingSessionAsync(session, static g => g.World, stages,
+        var result = await GameCapture.CaptureAsync(session, static g => g.World, stages,
             width: 1280, height: 720,
             configureRenderer: static (renderer, preset) => VisualDeterministicRenderer.Configure(renderer, preset),
             vulkanValidation: Environment.GetEnvironmentVariable("SMOKE_VULKAN_VALIDATION") == "1",

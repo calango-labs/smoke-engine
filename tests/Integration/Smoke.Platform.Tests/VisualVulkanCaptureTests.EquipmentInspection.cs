@@ -117,7 +117,7 @@ public sealed partial class VisualVulkanCaptureTests
                 FarPlane: 100f);
 
             EquipmentInspectionGame? capturedGame = null;
-            VisualCaptureStage<EquipmentInspectionGame>[] stages =
+            GameCaptureStage<EquipmentInspectionGame>[] stages =
             [
                 new("main-only", "front", mainCamera, Path.Combine(evidenceDir.FullName, "0-main-only.png"), g => capturedGame = g),
                 new("open-inspection", "front", mainCamera, Path.Combine(evidenceDir.FullName, "1-open.png"), static g => g.RequestOpen()),
@@ -129,7 +129,7 @@ public sealed partial class VisualVulkanCaptureTests
             ];
 
             var ct = TestContext.Current.CancellationToken;
-            var result = await VisualVulkanCaptureSession.CaptureAsync(
+            var result = await VisualCaptureHost.CaptureAsync(
                 ct2 => GameTestSession<EquipmentInspectionGame>.CreateAsync(static () => new EquipmentInspectionGame(), cancellationToken: ct2),
                 static g => g.World,
                 stages,

@@ -29,6 +29,13 @@ var player = new ScriptedPlayer<Town>(session)
 player.WalkTo(new(12, 0, -40));
 ```
 
-Set `Drive` and call `DriveTo` for a vehicle. `SimulationSeeds.RunAsync` runs one script with several seeds and saves the recording of each seed that fails.
+`KeyboardControls` has the `Apply` for games that use WASD, with or without the mouse. For a vehicle, set `Drive` and call `DriveTo`. `DriveControls<Town>.FromVehicle(session, game => game.Truck)` reads the size and the tightest turn from a `VehicleController`. `SimulationSeeds.RunAsync` runs one script with several seeds and saves the recording of each seed that fails.
+
+`GameCapture` saves rendered frames of the same session as PNG files. It opens a hidden window and needs a GPU with Vulkan. Projects that do not use it never load the graphics backend.
+
+```csharp
+var result = await GameCapture.CaptureAsync(session, game => game.World,
+    [new("harbour", "player", session.Game.Camera, "captures/harbour.png")], width: 1280, height: 720);
+```
 
 The package also contains `Smoke.Inspection`. Pass a game's `Scene` to `SceneInspector.Capture` to check or save its entities, physics and navigation as data.
