@@ -1,32 +1,46 @@
 using Smoke.Extensions;
 using Smoke.Graphics.Abstractions;
 using Smoke.Mathematics;
+using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace Smoke.Hosting;
 
-/// <summary>A handle into one append-only scene. Copies share the same transform.</summary>
+/// <summary>A handle to one entity of a scene. Copies share the same transform.</summary>
+/// <remarks>Once <see cref="GameScene.Remove"/> takes the entity out, every copy of the handle throws on use instead of reaching another entity.</remarks>
 public readonly struct Entity : IEquatable<Entity>
 {
     internal GameScene Owner { get; }
     internal int Index { get; }
+    internal int Generation { get; }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal Entity(GameScene owner, int index) => (Owner, Index) = (owner, index);
+    internal Entity(GameScene owner, int index, int generation) => (Owner, Index, Generation) = (owner, index, generation);
 
-    /// <summary>Whether this handle came from a scene. False for a default value, whose other members cannot be used.</summary>
-    public bool IsValid => Owner is not null;
+    /// <summary>Whether the entity is in a scene. False for a default value and after removal, when the other members cannot be used.</summary>
+    public bool IsValid => Owner is { } owner && owner.Contains(this);
+
+    /// <summary>The index, once checked that the entity was not removed.</summary>
+    private int LiveIndex
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get
+        {
+            Owner.EnsureLive(Index, Generation);
+            return Index;
+        }
+    }
 
     /// <summary>The world-space position. Must be finite.
     /// Can change at any time, including after the scene is sealed. The change appears on the next draw and moves attached parts too.</summary>
     public Vector3 Position
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get => Owner.GetPosition(Index);
+        get => Owner.GetPosition(LiveIndex);
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        set => Owner.SetPosition(Index, value);
+        set => Owner.SetPosition(LiveIndex, value);
     }
 
     /// <summary>
@@ -36,8 +50,8 @@ public readonly struct Entity : IEquatable<Entity>
     /// <exception cref="ArgumentOutOfRangeException">The quaternion is non-finite or has a near-zero norm.</exception>
     public Quaternion Orientation
     {
-        get => Owner.GetOrientation(Index);
-        set => Owner.SetOrientation(Index, value);
+        get => Owner.GetOrientation(LiveIndex);
+        set => Owner.SetOrientation(LiveIndex, value);
     }
 
     /// <summary>
@@ -47,17 +61,17 @@ public readonly struct Entity : IEquatable<Entity>
     /// <exception cref="ArgumentOutOfRangeException">An axis is non-finite or not positive.</exception>
     public Vector3 Scale
     {
-        get => Owner.GetScale(Index);
-        set => Owner.SetScale(Index, value);
+        get => Owner.GetScale(LiveIndex);
+        set => Owner.SetScale(LiveIndex, value);
     }
 
     /// <summary>Whether the entity and its attached parts are drawn. True when created. Toggle it to show and hide objects during play.</summary>
     public bool Visible
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get => Owner.IsVisible(Index);
+        get => Owner.IsVisible(LiveIndex);
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        set => Owner.SetVisible(Index, value);
+        set => Owner.SetVisible(LiveIndex, value);
     }
 
     /// <summary>
@@ -65,9 +79,10 @@ public readonly struct Entity : IEquatable<Entity>
     /// Call it after a teleport or respawn. It covers the entity and its attached parts.
     /// The first call after sealing may allocate once.
     /// </summary>
-    public void ResetMotion() => Owner.ResetMotion(Index);
+    public void ResetMotion() => Owner.ResetMotion(LiveIndex);
 
-    public bool Equals(Entity other) => ReferenceEquals(Owner, other.Owner) && Index == other.Index;
+    public bool Equals(Entity other) =>
+        ReferenceEquals(Owner, other.Owner) && Index == other.Index && Generation == other.Generation;
     public override bool Equals(object? obj) => obj is Entity other && Equals(other);
     public override int GetHashCode() => HashCode.Combine(RuntimeHelpers.GetHashCode(Owner), Index);
     public static bool operator ==(Entity left, Entity right) => left.Equals(right);
@@ -94,7 +109,12 @@ public readonly record struct EntityPart(
     Vector3 Scale,
     BoundingBox3 LocalBounds);
 
-/// <summary>Scene that batches entities by shared mesh for instanced rendering. Populate during Load.</summary>
+/// <summary>Scene that batches entities by shared mesh for instanced rendering. Entities can come and go at any time.</summary>
+/// <remarks>
+/// <see cref="Add"/>, <see cref="Attach"/> and <see cref="Remove"/> also work while the game runs, and show on the next draw.
+/// Use the scene from its owning thread. The first entity with a new mesh or texture uploads it, which can take longer than a frame:
+/// add one during loading, or call <see cref="Preload"/>.
+/// </remarks>
 public sealed partial class GameScene
 {
     private readonly record struct Part(int Root, Vector3 Offset, int BatchIndex, int InstanceIndex, int Next);
@@ -117,8 +137,61 @@ public sealed partial class GameScene
         public ReadOnlyMemory<MeshTexture> Textures { get; } = textures;
         public Vector3 BoundsMin { get; protected set; } = boundsMin;
         public Vector3 BoundsMax { get; protected set; } = boundsMax;
+        /// <summary>One slot per instance. The slots of removed entities stay, hidden, until another entity takes them.</summary>
         public List<ViewportMeshInstance> Instances { get; } = [];
         public MeshBatchHandle Handle { get; set; }
+        /// <summary>The slots that the renderer has. Zero while the batch is not uploaded.</summary>
+        public int SubmittedCount { get; protected set; }
+        public int FreeCount => _free?.Count ?? 0;
+        private List<int>? _free;
+
+        /// <summary>Places the instance in a free slot, or in a new one, and returns its index.</summary>
+        public int AddInstance(in ViewportMeshInstance instance)
+        {
+            int slot;
+            if (_free is { Count: > 0 } free)
+            {
+                slot = free[^1];
+                free.RemoveAt(free.Count - 1);
+                Instances[slot] = instance;
+            }
+            else
+            {
+                slot = Instances.Count;
+                Instances.Add(instance);
+            }
+            ResetSlot(slot);
+            return slot;
+        }
+
+        /// <summary>Hides the slot and offers it to later instances.</summary>
+        public void FreeInstance(int slot)
+        {
+            Instances[slot] = Instances[slot] with { Visible = false };
+            (_free ??= []).Add(slot);
+        }
+
+        /// <summary>Adds hidden slots until <paramref name="count"/> are free.</summary>
+        public void Reserve(int count)
+        {
+            while (FreeCount < count)
+            {
+                int slot = Instances.Count;
+                Instances.Add(new ViewportMeshInstance(Vector3.Zero, Quaternion.Identity, Vector3.One) { Visible = false });
+                ResetSlot(slot);
+                (_free ??= []).Add(slot);
+            }
+        }
+
+        /// <summary>Takes over every slot of a batch that this one replaces.</summary>
+        public void TakeInstances(BatchGroup source)
+        {
+            Instances.AddRange(source.Instances);
+            _free = source._free;
+        }
+
+        /// <summary>Prepares per-instance data for a new occupant.</summary>
+        protected virtual void ResetSlot(int slot) { }
 
         /// <summary>Whether an entity with this visual can join the batch.</summary>
         public virtual bool Matches(in MeshVisual visual) =>
@@ -133,8 +206,25 @@ public sealed partial class GameScene
         protected bool SharesMaterials(in MeshVisual visual) =>
             ReferenceEquals(Mesh, visual.Mesh) && Images.Equals(visual.Images) && Textures.Equals(visual.Textures);
 
-        public virtual void Upload(IViewportRenderer renderer) =>
+        public virtual void Upload(IViewportRenderer renderer)
+        {
             Handle = renderer.AddMeshBatch(Mesh, CollectionsMarshal.AsSpan(Instances), Images, Textures);
+            SubmittedCount = Instances.Count;
+        }
+
+        /// <summary>Gives the renderer the slots added since the upload, without uploading the mesh again where it can.</summary>
+        public void Grow(IViewportRenderer renderer)
+        {
+            if (!TryReplaceInstances(renderer))
+            {
+                Remove(renderer);
+                Upload(renderer);
+            }
+            SubmittedCount = Instances.Count;
+        }
+
+        protected virtual bool TryReplaceInstances(IViewportRenderer renderer) =>
+            renderer.ReplaceMeshBatchInstances(Handle, CollectionsMarshal.AsSpan(Instances));
 
         public virtual void SetInstance(IViewportRenderer renderer, int index, in ViewportMeshInstance instance) =>
             renderer.SetMeshBatchInstance(Handle, index, instance);
@@ -144,6 +234,7 @@ public sealed partial class GameScene
         {
             var handle = Handle;
             Handle = default;
+            SubmittedCount = 0;
             return handle.IsValid && renderer.RemoveMeshBatch(handle);
         }
     }
@@ -195,6 +286,7 @@ public sealed partial class GameScene
                     else
                         _handles[level - 1] = renderer.AddMeshBatchSharedMaterials(Handle, _lods.Span[level - 1].Mesh, poses);
                 }
+                SubmittedCount = Instances.Count;
             }
             catch
             {
@@ -202,6 +294,19 @@ public sealed partial class GameScene
                 catch { /* Report the upload failure instead. */ }
                 throw;
             }
+        }
+
+        protected override bool TryReplaceInstances(IViewportRenderer renderer)
+        {
+            var poses = new ViewportMeshInstance[Instances.Count];
+            for (int level = 0; level <= _handles.Length; level++)
+            {
+                for (int i = 0; i < poses.Length; i++)
+                    poses[i] = AtLevel(Instances[i], level);
+                if (!renderer.ReplaceMeshBatchInstances(level == 0 ? Handle : _handles[level - 1], poses))
+                    return false;
+            }
+            return true;
         }
 
         public override void SetInstance(IViewportRenderer renderer, int index, in ViewportMeshInstance instance)
@@ -273,15 +378,18 @@ public sealed partial class GameScene
         public SkinnedBatchGroup WithVisual(in SkinnedVisual visual)
         {
             var batch = new SkinnedBatchGroup(in visual) { _palettes = _palettes, _history = _history };
-            batch.Instances.AddRange(Instances);
+            batch.TakeInstances(this);
             return batch;
         }
 
-        /// <summary>Reserves the palette of the next instance in its bind pose.</summary>
-        public void AddPalette()
+        /// <summary>Puts the palette of a new instance in its bind pose.</summary>
+        protected override void ResetSlot(int slot)
         {
-            for (int i = 0; i < _mesh.JointCount; i++)
-                _palettes.Add(Matrix4x4.Identity);
+            int first = slot * _mesh.JointCount;
+            if (first == _palettes.Count)
+                CollectionsMarshal.SetCount(_palettes, first + _mesh.JointCount);
+            CollectionsMarshal.AsSpan(_palettes).Slice(first, _mesh.JointCount).Fill(Matrix4x4.Identity);
+            _palettesChanged = true;
         }
 
         public Span<Matrix4x4> EditPalette(int index)
@@ -320,6 +428,7 @@ public sealed partial class GameScene
         public override void Upload(IViewportRenderer renderer)
         {
             _handle = renderer.AddSkinnedMeshBatch(_mesh, CollectionsMarshal.AsSpan(Instances), BoundsMin, BoundsMax, Images, Textures);
+            SubmittedCount = Instances.Count;
             _palettesChanged = true;
             try
             {
@@ -332,6 +441,8 @@ public sealed partial class GameScene
                 throw;
             }
         }
+
+        protected override bool TryReplaceInstances(IViewportRenderer renderer) => false;
 
         public void SubmitPalettes(IViewportRenderer renderer)
         {
@@ -348,6 +459,7 @@ public sealed partial class GameScene
         {
             var handle = _handle;
             _handle = default;
+            SubmittedCount = 0;
             return handle.IsValid && renderer.RemoveSkinnedMeshBatch(handle);
         }
     }
@@ -359,6 +471,8 @@ public sealed partial class GameScene
     private readonly List<Part> _parts = [];
     private readonly List<int> _firstPart = [];
     private readonly List<bool> _visible = [];
+    // Removing an entity advances the generation of its slot, so the handles to it stop matching.
+    private readonly List<int> _generations = [];
     private readonly List<int> _dirty = [];
     private bool[]? _queued;
     private IViewportRenderer? _attachedRenderer;
@@ -367,28 +481,48 @@ public sealed partial class GameScene
     private List<Vector3>? _partScales;
     private List<SkinnedBatchGroup>? _skinnedBatches;
 
-    /// <summary>The number of entities added, including hidden ones. Attached parts do not count.</summary>
-    public int EntityCount => _visible.Count;
+    /// <summary>The number of entities in the scene, including hidden ones. Removed entities and attached parts do not count.</summary>
+    public int EntityCount => _visible.Count - (_freeRoots?.Count ?? 0);
     public int BatchCount => _batches.Count;
-    /// <summary>Whether loading has ended. A sealed scene rejects <see cref="Add"/> and <see cref="Attach"/>.</summary>
+    /// <summary>Whether loading has ended. Later changes are kept for the next draw.</summary>
     public bool IsSealed => _queued is not null;
     /// <summary>Whether the scene is registered with a renderer.</summary>
     public bool IsAttachedToRenderer { get; private set; }
     internal IViewportRenderer? AttachedRenderer => _attachedRenderer;
 
-    /// <summary>Whether <paramref name="entity"/> belongs to this scene.</summary>
+    /// <summary>Whether <paramref name="entity"/> belongs to this scene and was not removed.</summary>
     public bool Contains(Entity entity) =>
-        ReferenceEquals(entity.Owner, this) && (uint)entity.Index < (uint)_visible.Count;
+        ReferenceEquals(entity.Owner, this) && _generations[entity.Index] == entity.Generation;
 
-    /// <summary>Copies all entity handles in append-only creation order into <paramref name="destination"/>.</summary>
+    /// <summary>
+    /// Copies all entity handles into <paramref name="destination"/>, in creation order until an entity is removed.
+    /// A later entity then takes the place of the removed one.
+    /// </summary>
     public void CopyEntities(Span<Entity> destination)
     {
-        int count = _visible.Count;
-        if (destination.Length < count)
+        if (destination.Length < EntityCount)
             throw new ArgumentException("Destination span is too small for the scene's entities.", nameof(destination));
-        for (int i = 0; i < count; i++)
-            destination[i] = new Entity(this, i);
+        int write = 0;
+        for (int i = 0; i < _visible.Count; i++)
+        {
+            // Every entity has its primary visual.
+            if (_firstPart[i] >= 0)
+                destination[write++] = HandleOf(i);
+        }
     }
+
+    private Entity HandleOf(int index) => new(this, index, _generations[index]);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void EnsureLive(int index, int generation)
+    {
+        if (_generations[index] != generation)
+            ThrowRemoved();
+    }
+
+    [DoesNotReturn]
+    private static void ThrowRemoved() =>
+        throw new InvalidOperationException("The entity was removed from its scene. Check Entity.IsValid before using a handle that may be old.");
 
     /// <summary>Returns the number of visual parts (primary visual plus attachments) owned by <paramref name="entity"/>.</summary>
     public int GetPartCount(Entity entity)
@@ -422,31 +556,60 @@ public sealed partial class GameScene
         return count;
     }
 
-    /// <summary>Adds a visible entity. Call it only while loading, and create in advance any objects that appear later, for example with <see cref="EntityPool"/>.</summary>
+    /// <summary>
+    /// Adds a visible entity, during loading or while the game runs. <see cref="Remove"/> takes it out.
+    /// For objects that come and go many times per second, such as bullets, <see cref="EntityPool"/> never allocates.
+    /// </summary>
     /// <param name="visual">The geometry and scale. Entities that share a mesh and textures are drawn as instances.</param>
     /// <param name="position">The world-space position.</param>
     /// <param name="color">A tint with components from 0 to 1. White when omitted.</param>
-    /// <returns>A handle for moving and hiding the entity.</returns>
-    /// <exception cref="InvalidOperationException">The scene is sealed.</exception>
+    /// <returns>A handle for moving, hiding and removing the entity.</returns>
     public Entity Add(MeshVisual visual, Vector3 position = default, Vector3? color = null)
     {
-        EnsureLoading();
         ArgumentNullException.ThrowIfNull(visual.Mesh, nameof(visual));
         ArgumentOutOfRangeException.ThrowIfNotFinite(position);
         var tint = ValidateColor(color);
 
-        int index = AddRoot(position);
-        AddPart(index, GetOrCreateBatch(in visual), position, Vector3.Zero, visual.Scale, tint, DrawDistance(in visual), visual.CastsShadow);
-        return new Entity(this, index);
+        int batchIndex = GetOrCreateBatch(in visual);
+        int index = AddRoot(position, visible: true, new EntityTransform(Quaternion.Identity, Vector3.One));
+        AddPart(index, batchIndex, position, Vector3.Zero, visual.Scale, tint, DrawDistance(in visual), visual.CastsShadow);
+        return HandleOf(index);
     }
 
-    private int AddRoot(Vector3 position)
+    private int AddRoot(Vector3 position, bool visible, EntityTransform transform)
     {
-        int index = _loadPositions.Count;
-        _loadPositions.Add(position);
-        _visible.Add(true);
-        _firstPart.Add(-1);
-        _transforms?.Add(new EntityTransform(Quaternion.Identity, Vector3.One));
+        int index;
+        if (_freeRoots is { Count: > 0 } free)
+        {
+            index = free[^1];
+            free.RemoveAt(free.Count - 1);
+            _visible[index] = visible;
+            if (_transforms is { } transforms)
+                transforms[index] = transform;
+        }
+        else
+        {
+            index = _visible.Count;
+            _visible.Add(visible);
+            _generations.Add(0);
+            _firstPart.Add(-1);
+            _transforms?.Add(transform);
+            if (_positions is null)
+            {
+                _loadPositions.Add(default);
+            }
+            else if (index == _positions.Length)
+            {
+                int capacity = Math.Max(16, index * 2);
+                Array.Resize(ref _positions, capacity);
+                Array.Resize(ref _queued, capacity);
+            }
+        }
+        if (_positions is null)
+            _loadPositions[index] = position;
+        else
+            _positions[index] = position;
+        _motion?.AddRoot(index);
         return index;
     }
 
@@ -473,10 +636,9 @@ public sealed partial class GameScene
         // Keeps the plain draw loop free of skins.
         ReserveTransforms();
         int batchIndex = GetOrCreateSkinnedBatch(in visual);
-        ((SkinnedBatchGroup)_batches[batchIndex]).AddPalette();
-        int index = AddRoot(position);
+        int index = AddRoot(position, visible: true, new EntityTransform(Quaternion.Identity, Vector3.One));
         AddPart(index, batchIndex, position, Vector3.Zero, Vector3.One, tint);
-        return new Entity(this, index);
+        return HandleOf(index);
     }
 
     private static void Validate(in SkinnedVisual visual)
@@ -531,11 +693,10 @@ public sealed partial class GameScene
         return null;
     }
 
-    /// <summary>Attaches additional geometry that shares the root entity's transform and visibility.</summary>
+    /// <summary>Attaches additional geometry that shares the root entity's transform and visibility, and is removed with it.</summary>
     public void Attach(Entity root, MeshVisual visual, Vector3 offset = default, Vector3? color = null)
     {
-        EnsureLoading();
-        if (root.Owner != this)
+        if (!Contains(root))
             throw new ArgumentException("Expected an entity in this scene.", nameof(root));
         ArgumentNullException.ThrowIfNull(visual.Mesh, nameof(visual));
         ArgumentOutOfRangeException.ThrowIfNotFinite(offset);
@@ -553,7 +714,6 @@ public sealed partial class GameScene
     /// </summary>
     internal void AddCopies(Entity prototype, Span<Entity> destination)
     {
-        EnsureLoading();
         int source = prototype.Index;
 
         // Parts are linked newest first; copies replay them in insertion order.
@@ -562,49 +722,53 @@ public sealed partial class GameScene
         for (int i = _firstPart[source]; i >= 0; i = _parts[i].Next)
             sourceParts[--write] = i;
 
-        var position = _loadPositions[source];
+        var position = GetPosition(source);
+        var transform = new EntityTransform(GetOrientation(source), GetScale(source));
         for (int copy = 0; copy < destination.Length; copy++)
         {
-            int index = _loadPositions.Count;
-            _loadPositions.Add(position);
-            _visible.Add(false);
-            _firstPart.Add(-1);
-            _transforms?.Add(_transforms[source]);
+            int index = AddRoot(position, visible: false, transform);
             foreach (int partIndex in sourceParts)
             {
                 var part = _parts[partIndex];
-                var instances = _batches[part.BatchIndex].Instances;
-                var instance = instances[part.InstanceIndex];
+                var instance = _batches[part.BatchIndex].Instances[part.InstanceIndex];
                 var scale = _partScales is { } partScales ? partScales[partIndex] : instance.Scale;
-                int instanceIndex = instances.Count;
-                instances.Add(new ViewportMeshInstance(position + part.Offset, Quaternion.Identity, scale)
-                {
-                    Tint = instance.Tint,
-                    DrawDistance = instance.DrawDistance,
-                    CastsShadow = instance.CastsShadow
-                });
-                _parts.Add(new Part(index, part.Offset, part.BatchIndex, instanceIndex, _firstPart[index]));
-                _partScales?.Add(scale);
-                _firstPart[index] = _parts.Count - 1;
+                AddPart(index, part.BatchIndex, position + part.Offset, part.Offset, scale, instance.Tint, instance.DrawDistance, instance.CastsShadow);
             }
-            destination[copy] = new Entity(this, index);
+            destination[copy] = HandleOf(index);
         }
     }
 
     private void AddPart(int root, int batchIndex, Vector3 worldPosition, Vector3 offset, Vector3 scale, Vector3 tint,
         MeshDistanceRange drawDistance = default, bool castsShadow = true)
     {
-        var batch = _batches[batchIndex];
-        int instanceIndex = batch.Instances.Count;
-        batch.Instances.Add(new ViewportMeshInstance(worldPosition, Quaternion.Identity, scale)
+        int instanceIndex = _batches[batchIndex].AddInstance(new ViewportMeshInstance(worldPosition, Quaternion.Identity, scale)
         {
             Tint = tint,
             DrawDistance = drawDistance,
-            CastsShadow = castsShadow
+            CastsShadow = castsShadow,
+            // The next draw shows it, so the renderer does not connect it to the motion of an earlier occupant of the slot.
+            Visible = false
         });
-        _parts.Add(new Part(root, offset, batchIndex, instanceIndex, _firstPart[root]));
-        _partScales?.Add(scale);
-        _firstPart[root] = _parts.Count - 1;
+        var part = new Part(root, offset, batchIndex, instanceIndex, _firstPart[root]);
+        int index = _freePart;
+        if (index >= 0)
+        {
+            _freePart = _parts[index].Next;
+            _parts[index] = part;
+            if (_partScales is { } partScales)
+                partScales[index] = scale;
+        }
+        else
+        {
+            index = _parts.Count;
+            _parts.Add(part);
+            _partScales?.Add(scale);
+        }
+        _firstPart[root] = index;
+        _structureChanged = true;
+        if (_ownsBounds)
+            (_boundsToInclude ??= []).Add(index);
+        MarkDirty(root);
     }
 
     private int GetOrCreateBatch(in MeshVisual visual)
@@ -722,7 +886,7 @@ public sealed partial class GameScene
             for (var i = 0; i < entities.Length; i++)
             {
                 var entity = entities[i];
-                if (entity.Owner != this)
+                if (!Contains(entity))
                     throw new ArgumentException("Expected an entity in this scene.", nameof(entities));
                 var pos = positions[i];
                 ArgumentOutOfRangeException.ThrowIfNotFinite(pos);
@@ -741,7 +905,7 @@ public sealed partial class GameScene
         for (var i = 0; i < entities.Length; i++)
         {
             var entity = entities[i];
-            if (entity.Owner != this)
+            if (!Contains(entity))
                 throw new ArgumentException("Expected an entity in this scene.", nameof(entities));
             var pos = positions[i];
             ArgumentOutOfRangeException.ThrowIfNotFinite(pos);
@@ -832,7 +996,7 @@ public sealed partial class GameScene
         for (int i = 0; i < _parts.Count; i++)
         {
             var part = _parts[i];
-            partScales.Add(_batches[part.BatchIndex].Instances[part.InstanceIndex].Scale);
+            partScales.Add(part.Root < 0 ? Vector3.One : _batches[part.BatchIndex].Instances[part.InstanceIndex].Scale);
         }
         _partScales = partScales;
     }
@@ -845,7 +1009,7 @@ public sealed partial class GameScene
         MarkDirty(index);
     }
 
-    /// <summary>Ends loading. Entities can then move, rotate, scale and change visibility, but not be added. <see cref="Initialize"/> also seals. Repeated calls do nothing.</summary>
+    /// <summary>Ends loading. Every later change is then tracked for the next draw. <see cref="Initialize"/> also seals. Repeated calls do nothing.</summary>
     public void Seal()
     {
         if (_queued is not null) return;
@@ -893,39 +1057,27 @@ public sealed partial class GameScene
     {
         ArgumentNullException.ThrowIfNull(renderer);
         Seal();
-        if (_batches.Count == 0)
-        {
-            _attachedRenderer = renderer;
-            IsAttachedToRenderer = true;
-            return;
-        }
 
         Vector3 min = new(float.MaxValue);
         Vector3 max = new(float.MinValue);
         for (int i = 0; i < _parts.Count; i++)
         {
             var part = _parts[i];
+            if (part.Root < 0)
+                continue;
             var batch = _batches[part.BatchIndex];
-            var instance = _transforms is null
-                ? Resolve(in part, batch.Instances[part.InstanceIndex], GetPosition(part.Root))
-                : ResolveTransformed(i, in part, batch.Instances[part.InstanceIndex], GetPosition(part.Root), _transforms[part.Root]);
+            var instance = ResolveCurrent(i);
             batch.Instances[part.InstanceIndex] = instance;
             if (configurePreview)
-            {
-                if (instance.Orientation == Quaternion.Identity)
-                {
-                    min = Vector3.Min(min, instance.Position + batch.BoundsMin * instance.Scale);
-                    max = Vector3.Max(max, instance.Position + batch.BoundsMax * instance.Scale);
-                }
-                else
-                {
-                    IncludeRotatedBounds(in instance, batch.BoundsMin, batch.BoundsMax, ref min, ref max);
-                }
-            }
+                IncludeInstanceBounds(in instance, batch, ref min, ref max);
         }
 
+        _ownsBounds = configurePreview;
+        _boundsToInclude?.Clear();
+        (_boundsMin, _boundsMax) = (min, max);
+        // An empty scene can receive entities later, so it also takes over from the renderer's own mesh.
         if (configurePreview)
-            renderer.SetBatchPreview("Scene", min, max);
+            renderer.SetBatchPreview("Scene", min.X > max.X ? Vector3.Zero : min, min.X > max.X ? Vector3.Zero : max);
 
         int registered = 0;
         try
@@ -948,6 +1100,8 @@ public sealed partial class GameScene
             throw;
         }
 
+        _structureChanged = false;
+        _hidden?.Clear();
         _dirty.Clear();
         Array.Clear(_queued!);
         _motion?.Forget();
@@ -1008,6 +1162,17 @@ public sealed partial class GameScene
         return removed;
     }
 
+    private static void IncludeInstanceBounds(in ViewportMeshInstance instance, BatchGroup batch, ref Vector3 min, ref Vector3 max)
+    {
+        if (instance.Orientation != Quaternion.Identity)
+        {
+            IncludeRotatedBounds(in instance, batch.BoundsMin, batch.BoundsMax, ref min, ref max);
+            return;
+        }
+        min = Vector3.Min(min, instance.Position + batch.BoundsMin * instance.Scale);
+        max = Vector3.Max(max, instance.Position + batch.BoundsMax * instance.Scale);
+    }
+
     private static void IncludeRotatedBounds(
         in ViewportMeshInstance instance,
         Vector3 boundsMin,
@@ -1025,6 +1190,18 @@ public sealed partial class GameScene
             min = Vector3.Min(min, corner);
             max = Vector3.Max(max, corner);
         }
+    }
+
+    /// <summary>The current pose of a part, for work outside the draw loops.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ViewportMeshInstance ResolveCurrent(int partIndex)
+    {
+        var part = _parts[partIndex];
+        var current = _batches[part.BatchIndex].Instances[part.InstanceIndex];
+        var position = GetPosition(part.Root);
+        return _transforms is null
+            ? Resolve(in part, current, position)
+            : ResolveTransformed(partIndex, in part, current, position, _transforms[part.Root]);
     }
 
     private ViewportMeshInstance Resolve(in Part part, ViewportMeshInstance current, Vector3 position) =>
@@ -1049,6 +1226,8 @@ public sealed partial class GameScene
     /// <remarks>Draws the current state. Use <see cref="Draw(IViewportRenderer, float)"/> to blend the last fixed step.</remarks>
     public void Draw(IViewportRenderer renderer)
     {
+        if (_structureChanged)
+            SubmitStructure(renderer);
         if (_motion is { } motion)
         {
             motion.Draw(renderer, 1f);

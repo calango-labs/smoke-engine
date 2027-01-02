@@ -7,10 +7,13 @@ namespace Smoke.Hosting;
 
 /// <summary>
 /// A fixed set of copies of one prototype entity, spawned and despawned at runtime without allocating.
-/// Create it during Load, after attaching every prototype part. Copies share the prototype's mesh batches.
+/// Create it after attaching every prototype part, normally during Load. Copies share the prototype's mesh batches.
+/// Use it for objects that come and go many times per second. Otherwise <see cref="GameScene.Add"/> and <see cref="GameScene.Remove"/>
+/// are simpler and have no fixed limit.
 /// </summary>
 /// <remarks>
 /// Handles are only meaningful for the pool that issued them. Use from the scene's owning thread.
+/// The pool owns its copies: call <see cref="Despawn"/>, not <see cref="GameScene.Remove"/>, which would leave a copy that cannot spawn again.
 /// </remarks>
 public sealed class EntityPool
 {
@@ -25,7 +28,7 @@ public sealed class EntityPool
     /// The prototype's orientation and scale are captured now; parts attached to it later are not copied.
     /// </summary>
     /// <exception cref="ArgumentException">The prototype belongs to another scene or is skinned.</exception>
-    /// <exception cref="InvalidOperationException">The scene is already sealed.</exception>
+
     public EntityPool(GameScene scene, Entity prototype, int capacity)
     {
         ArgumentNullException.ThrowIfNull(scene);
@@ -34,7 +37,6 @@ public sealed class EntityPool
         if (scene.IsSkinned(prototype))
             throw new ArgumentException("A pool cannot copy a skinned entity, because each copy needs its own pose.", nameof(prototype));
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
-        scene.EnsureLoading();
 
         _scene = scene;
         _slots = new GenerationalSlotPool(capacity);

@@ -260,6 +260,15 @@ internal sealed class RecordingViewportRenderer : IViewportRenderer
     /// <summary>The upload, counted from zero over both batch kinds, that throws.</summary>
     public int FailingUpload { get; set; } = -1;
     public bool FailPalettes { get; set; }
+    /// <summary>False makes the renderer refuse to resize batches, as the interface allows.</summary>
+    public bool CanResize { get; set; } = true;
+    public int Resizes { get; private set; }
+    public int Uploads => _uploads;
+    public List<(Vector3 Min, Vector3 Max)> SceneBounds { get; } = [];
+    public void SetSceneBounds(Vector3 boundsMin, Vector3 boundsMax) => SceneBounds.Add((boundsMin, boundsMax));
+    /// <summary>The instances that each static batch holds now, without the removed batches.</summary>
+    public Dictionary<int, List<ViewportMeshInstance>> Resident { get; } = [];
+    public IEnumerable<ViewportMeshInstance> Visible => Resident.Values.SelectMany(static batch => batch).Where(static pose => pose.Visible);
     private int _uploads;
 
     public (Vector3 Min, Vector3 Max)? Preview { get; private set; }
@@ -298,13 +307,27 @@ internal sealed class RecordingViewportRenderer : IViewportRenderer
         CountUpload();
         var handle = new MeshBatchHandle(Batches.Count + 1);
         Batches.Add(new BatchRecord(handle, mesh, [.. poses], images.ToArray(), textures.ToArray()));
+        Resident.Add(handle.Value, [.. poses]);
         return handle;
     }
-    public void SetMeshBatchInstance(MeshBatchHandle batch, int index, ViewportMeshInstance instance) =>
+    public void SetMeshBatchInstance(MeshBatchHandle batch, int index, ViewportMeshInstance instance)
+    {
         Updates.Add(new InstanceUpdate(batch, index, instance));
+        if (Resident.TryGetValue(batch.Value, out var poses))
+            poses[index] = instance;
+    }
+    public bool ReplaceMeshBatchInstances(MeshBatchHandle batch, ReadOnlySpan<ViewportMeshInstance> poses)
+    {
+        if (!CanResize)
+            return false;
+        Resizes++;
+        Resident[batch.Value] = [.. poses];
+        return true;
+    }
     public bool RemoveMeshBatch(MeshBatchHandle batch)
     {
         Removed.Add(batch.Value);
+        Resident.Remove(batch.Value);
         return true;
     }
     private void CountUpload()

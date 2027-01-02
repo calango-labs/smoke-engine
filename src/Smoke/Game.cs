@@ -28,7 +28,7 @@ public abstract class Game : GameSubsystem
     public GraphicsQualitySettings GraphicsQuality { get; private set; } = GraphicsQualitySettings.Preset(GraphicsQualityLevel.High);
     /// <summary>Presets, locks and mappers used to resolve quality changes. A running game holds its own copy of <see cref="GraphicsOptions.Profile"/>.</summary>
     public GraphicsQualityProfile GraphicsProfile => _graphicsProfile ??= new GraphicsQualityProfile();
-    /// <summary>The scene drawn automatically each frame. Add entities during <see cref="Load"/>. It is sealed when loading ends.</summary>
+    /// <summary>The scene drawn automatically each frame. Add entities during <see cref="Load"/>, and add or remove them in <see cref="Update"/> as the game needs.</summary>
     protected GameScene Scene { get; } = new();
     internal bool IsSceneSealed => Scene.IsSealed;
     /// <summary>The default camera, submitted through <see cref="GetViewCamera"/> each frame before <see cref="Draw"/>.</summary>
@@ -120,7 +120,7 @@ public abstract class Game : GameSubsystem
     /// <param name="deltaTime">The constant step duration in seconds, 1/60 by default. It is not the frame time.</param>
     protected abstract void Update(float deltaTime);
     /// <summary>Override to return the game to its initial state. Called when R is pressed, unless <see cref="HandleInput"/> consumes the key.
-    /// Entities stay in the scene, so reset their positions and visibility here.</summary>
+    /// Entities stay in the scene, so reset their positions and visibility here, and remove the ones added during play.</summary>
     protected virtual void Restart() { }
     /// <summary>Override to release resources when the game ends. It also runs when loading fails, so some fields may still be unset.</summary>
     protected virtual void Unload() { }

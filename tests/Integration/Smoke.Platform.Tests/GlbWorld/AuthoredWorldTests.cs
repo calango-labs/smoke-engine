@@ -215,9 +215,7 @@ public sealed class AuthoredWorldTests
         AssertUntouched();
 
         Assert.Throws<ArgumentNullException>(() => world.Populate(null!, physics));
-        var sealedScene = new GameScene();
-        sealedScene.Seal();
-        Assert.Throws<InvalidOperationException>(() => world.Populate(sealedScene, physics));
+
         AssertUntouched();
 
         var disposed = CreatePhysics();

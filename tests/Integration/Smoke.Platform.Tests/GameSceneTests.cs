@@ -211,10 +211,6 @@ public sealed class GameSceneTests
         Assert.Throws<ArgumentNullException>(() => scene.Attach(root, default));
         Assert.Throws<ArgumentOutOfRangeException>(() => scene.Attach(root, Primitives.Cube(), new(0, float.PositiveInfinity, 0)));
         Assert.Throws<ArgumentOutOfRangeException>(() => scene.Attach(root, Primitives.Cube(), default, new(-0.1f, 0, 0)));
-
-        scene.Seal();
-        Assert.Throws<InvalidOperationException>(() => scene.Add(Primitives.Cube()));
-        Assert.Throws<InvalidOperationException>(() => scene.Attach(root, Primitives.Sphere(0.5f)));
     }
 
     [Fact]

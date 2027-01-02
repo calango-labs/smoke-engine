@@ -43,7 +43,7 @@ public sealed class GameWindowTests
         Assert.True(Vector3.Distance(before.Eye + copy.Position, game.View.GetCamera().Eye) < 1e-5f);
         window.Restart();
         Assert.Equal(Vector3.Zero, copy.Position);
-        Assert.Throws<InvalidOperationException>(() => game.World.Add(Primitives.Cube()));
+
     }
 
     [Fact]

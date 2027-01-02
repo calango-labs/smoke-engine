@@ -34,6 +34,8 @@ public sealed partial class GameScene
     public void Draw(IViewportRenderer renderer, float alpha)
     {
         ArgumentOutOfRangeException.ThrowIfNotInRange(alpha, 0f, 1f);
+        if (_structureChanged)
+            SubmitStructure(renderer);
         if (_motion is { } motion)
             motion.Draw(renderer, alpha);
         else
@@ -45,6 +47,8 @@ public sealed partial class GameScene
     {
         public abstract void BeginStep();
         public abstract void EndSteps();
+        /// <summary>Called when an entity is added, also in the slot of a removed one.</summary>
+        public abstract void AddRoot(int root);
         /// <summary>Called after an entity changes.</summary>
         public abstract void Record(int root);
         /// <summary>Called when the scene starts using transforms, before the first one changes.</summary>
@@ -57,11 +61,11 @@ public sealed partial class GameScene
     private sealed class StepMotion : SceneMotion
     {
         private readonly GameScene _scene;
-        private readonly Vector3[] _startPositions;
+        private Vector3[] _startPositions;
         private EntityTransform[]? _startTransforms;
-        private readonly bool[] _blending;
-        private readonly bool[] _listed;
-        private readonly int[] _moved;
+        private bool[] _blending;
+        private bool[] _listed;
+        private int[] _moved;
         private int _movedCount;
         private bool _inStep;
 
@@ -79,7 +83,26 @@ public sealed partial class GameScene
                 AddTransforms(CollectionsMarshal.AsSpan(transforms));
         }
 
-        public override void AddTransforms(ReadOnlySpan<EntityTransform> transforms) => _startTransforms = transforms.ToArray();
+        public override void AddTransforms(ReadOnlySpan<EntityTransform> transforms)
+        {
+            _startTransforms = new EntityTransform[_startPositions.Length];
+            transforms.CopyTo(_startTransforms);
+        }
+
+        public override void AddRoot(int root)
+        {
+            if (root >= _startPositions.Length)
+            {
+                int capacity = Math.Max(16, root * 2);
+                Array.Resize(ref _startPositions, capacity);
+                if (_startTransforms is not null)
+                    Array.Resize(ref _startTransforms, capacity);
+                Array.Resize(ref _blending, capacity);
+                Array.Resize(ref _listed, capacity);
+                Array.Resize(ref _moved, capacity);
+            }
+            Snap(root);
+        }
 
         public override void BeginStep()
         {

@@ -11,7 +11,7 @@ using System.Text.Json;
 namespace Smoke;
 
 /// <summary>A cooked GLB world held in memory, ready to fill one <see cref="GameScene"/>. Not thread-safe.</summary>
-/// <remarks>Load it in <c>LoadAsync</c> and populate it before the scene is sealed.</remarks>
+/// <remarks>Load it in <c>LoadAsync</c>, away from the game loop. Populating a scene that is already drawn uploads every model on the next draw.</remarks>
 public sealed class AuthoredWorld
 {
     private const string VisibleKey = "visible";
@@ -84,13 +84,13 @@ public sealed class AuthoredWorld
     /// and in the order of the levels its model has. An object sets them for every level or for none. Distances beyond the last level are ignored.
     /// </para>
     /// <para>
-    /// The callbacks run for every object they apply to before anything is changed. A null argument, a sealed scene, a disposed
+    /// The callbacks run for every object they apply to before anything is changed. A null argument, a disposed
     /// physics world, an invalid distance or a throwing callback leaves both untouched. Colliders are added first and
-    /// removed again if one fails. The scene cannot remove entities: its inputs are validated by then, so only a
+    /// removed again if one fails. The inputs of the scene are validated by then, so only a
     /// fatal error such as running out of memory can leave it partially filled.
     /// </para>
     /// </remarks>
-    /// <param name="scene">An unsealed scene.</param>
+    /// <param name="scene">The scene that receives the objects.</param>
     /// <param name="physics">
     /// Receives one static box or triangle mesh per selected collider, with its surface tag. The caller owns and disposes it.
     /// </param>
@@ -99,7 +99,7 @@ public sealed class AuthoredWorld
     /// Returns the <see cref="MeshVisual.MaxDrawDistance"/> of an object with a mesh, or zero to draw it at any distance. Null draws
     /// every object at any distance.
     /// </param>
-    /// <exception cref="InvalidOperationException">Already populated, sealed scene or a rejected collider.</exception>
+    /// <exception cref="InvalidOperationException">Already populated, or a rejected collider.</exception>
     public void Populate(GameScene scene, PhysicsWorld? physics = null, Predicate<CookedRegionEntity>? hasStaticCollider = null,
         Func<CookedRegionEntity, float>? maxDrawDistance = null)
     {
@@ -134,9 +134,6 @@ public sealed class AuthoredWorld
                 }
             }
 
-            // Checked after the callbacks, which are caller code.
-            if (scene.IsSealed)
-                throw new InvalidOperationException("Populate the scene during Load, before it is sealed.");
 
             if (solids is not null)
                 AddColliders(physics!, solids, _visuals);

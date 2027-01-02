@@ -669,6 +669,10 @@ public interface ISceneRenderQueue
     void SetDeformationLattice(int slot, in MeshDeformationLattice lattice) { }
     void ClearDeformationLattice(int slot) { }
     void SetBatchPreview(string name, Vector3 boundsMin, Vector3 boundsMax) { }
+    /// <summary>
+    /// Updates the world bounds given to <see cref="SetBatchPreview"/> after the scene grew. Directional shadows cover what lies inside them.
+    /// </summary>
+    void SetSceneBounds(Vector3 boundsMin, Vector3 boundsMax) { }
     void SetMesh(MeshData mesh, ReadOnlyMemory<RgbaTextureImage> images = default, ReadOnlyMemory<MeshTexture> textures = default);
     void SetOccluders(ReadOnlySpan<OccluderBox> occluders) { }
     void SetReflectionProbes(ReadOnlySpan<ReflectionProbe> probes) { }
