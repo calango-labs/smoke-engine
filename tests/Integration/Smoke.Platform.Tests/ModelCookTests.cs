@@ -192,7 +192,7 @@ public sealed class ModelCookTests : IDisposable
         System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(png.AsSpan(20), 4096);
         WriteGrid(At("huge.glb"), png);
         var (exitCode, _, error) = SmokeCliTests.Run("model", "cook", At("huge.glb"), "--out", At("huge.smasset"));
-        Assert.Equal(ExitCodes.InvalidArgumentsOrInput, exitCode);
+        Assert.Equal(ExitCodes.Unsupported, exitCode);
         Assert.Contains("'Image 0' has 8192 by 4096 pixels. Resize it", error, StringComparison.Ordinal);
         Assert.False(File.Exists(At("huge.smasset")));
 
@@ -257,6 +257,23 @@ public sealed class ModelCookTests : IDisposable
             Assert.True(exitCode == expected, error);
             using var report = JsonDocument.Parse(output);
             return [.. report.RootElement.GetProperty("files").EnumerateArray().Select(static file => file.GetProperty("status").GetString()!)];
+        }
+    }
+
+    [Fact]
+    public void ABatchTellsUnsupportedFilesFromBrokenOnes()
+    {
+        var source = Directory.CreateDirectory(At("source")).FullName;
+        WriteGrid(Path.Combine(source, "photo.glb"), [0xFF, 0xD8, 0xFF, 0xE0], ImportedImageFormat.Jpeg);
+        Assert.Equal((ExitCodes.Unsupported, "unsupported"), Cook());
+        File.WriteAllBytes(Path.Combine(source, "broken.glb"), new byte[64]);
+        Assert.Equal((ExitCodes.Failed, "failed,unsupported"), Cook());
+
+        (int, string) Cook()
+        {
+            var (exitCode, output, _) = SmokeCliTests.Run("model", "cook", source, "--out", At("out"));
+            using var report = JsonDocument.Parse(output);
+            return (exitCode, string.Join(',', report.RootElement.GetProperty("files").EnumerateArray().Select(static file => file.GetProperty("status").GetString())));
         }
     }
 
@@ -367,7 +384,7 @@ public sealed class ModelCookTests : IDisposable
     {
         WriteGrid(At("photo.glb"), [0xFF, 0xD8, 0xFF, 0xE0], ImportedImageFormat.Jpeg, images);
         var (exitCode, _, error) = SmokeCliTests.Run("model", "cook", At("photo.glb"), "--out", At("photo.smasset"));
-        Assert.Equal(ExitCodes.InvalidArgumentsOrInput, exitCode);
+        Assert.Equal(ExitCodes.Unsupported, exitCode);
         Assert.Contains("Convert it to PNG", error, StringComparison.Ordinal);
         Assert.False(File.Exists(At("photo.smasset")));
     }

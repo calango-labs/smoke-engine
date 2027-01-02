@@ -85,10 +85,11 @@ internal sealed class CookBatch
                     var code = ExitCodes.For(ex);
                     lock (files)
                     {
-                        exitCode = Math.Max(exitCode, code);
+                        // Different failures have no single cause to report.
+                        exitCode = exitCode == ExitCodes.Success || exitCode == code ? code : ExitCodes.Failed;
                         Console.Error.WriteLine($"{source}: {ex.Message}");
                     }
-                    files[index] = new(source, target, "failed", null, ex.Message);
+                    files[index] = new(source, target, code == ExitCodes.Unsupported ? "unsupported" : "failed", null, ex.Message);
                 }
             }).ConfigureAwait(false);
         }
@@ -194,7 +195,7 @@ internal sealed record CookRecord(string Key, string OutputHash, JsonElement Sum
 
 internal sealed record CookReport(CookedFileReport[] Files);
 
-/// <param name="Status">cooked, unchanged or failed.</param>
+/// <param name="Status">cooked, unchanged, failed or unsupported.</param>
 internal sealed record CookedFileReport(string Source, string Output, string Status, JsonElement? Summary, string? Error);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true,

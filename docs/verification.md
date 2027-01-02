@@ -191,7 +191,7 @@ dotnet run --project src/Smoke.Cli -c Release -- world validate "$run/v1-src/wor
 dotnet run --project src/Smoke.Cli -c Release -- world cook "$run/v1-src/world_index.glb" --out "$run/v1-cooked" --require-ids
 dotnet run --project src/Smoke.Cli -c Release -- world validate "$run/v1-cooked/world.smworld.json" --report "$run/cooked-validation.json"
 dotnet run --project src/Smoke.Cli -c Release -- world simulate "$run/v1-cooked/world.smworld.json" --seed 1337 --max-resident 2 --block-gate
-dotnet run --project src/Smoke.Cli -c Release -- world edit --input "$run/v1-src/rampway.glb" --output "$run/v2-src/rampway.glb" --ops "$run/ops.json"
+dotnet run --project src/Smoke.Cli -c Release -- world edit "$run/v1-src/rampway.glb" --out "$run/v2-src/rampway.glb" --ops "$run/ops.json"
 dotnet run --project src/Smoke.Cli -c Release -- world optimize "$run/v1-cooked/world.smworld.json" --out "$run/v1-opt" --ratio 0.5 --max-error 0.05 --max-bounds-drift 0.05 --max-loss 0.75
 ```
 

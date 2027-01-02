@@ -11,9 +11,10 @@ public static class Program
         // Keep messages and reports identical on every machine.
         CultureInfo.CurrentCulture = CultureInfo.CurrentUICulture = CultureInfo.InvariantCulture;
 
-        var root = new RootCommand("Smoke Engine command line. Exits with 0 on success, 1 when the input does not pass, 2 for invalid arguments or input and 3 for operational failures.")
+        var root = new RootCommand("Smoke Engine command line. Exits with 0 on success, 1 when the input does not pass, 2 for invalid arguments or input, 3 for operational failures and 4 for valid input that the engine does not support.")
         {
             NewCommand.Create(),
+            UpdateCommand.Create(),
             WorldCommand.Create(),
             ModelCommand.CreateModel(),
             ModelCommand.CreateCharacter(),
@@ -42,7 +43,13 @@ public static class Program
         catch (Exception ex)
         {
             var exitCode = ExitCodes.For(ex);
-            Console.Error.WriteLine($"{(exitCode == ExitCodes.OperationalFailure ? "Error" : "Input/argument error")}: {ex.Message}");
+            var kind = exitCode switch
+            {
+                ExitCodes.Unsupported => "Unsupported input",
+                ExitCodes.InvalidArgumentsOrInput => "Input/argument error",
+                _ => "Error"
+            };
+            Console.Error.WriteLine($"{kind}: {ex.Message}");
             return exitCode;
         }
     }
