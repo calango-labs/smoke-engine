@@ -133,6 +133,51 @@ public sealed class CharacterRagdollTests
         }
     }
 
+    [Fact]
+    public void ACharacterWithItsOwnAnimationFallsLikeAnAnimatedOne()
+    {
+        var joints = new List<Vector3[]>();
+        foreach (var own in (ReadOnlySpan<bool>)[false, true])
+        {
+            using var physics = CreateWorld();
+            using var rig = new RagdollRig(physics, 1);
+            var (character, ragdoll) = Create(new GameScene(), 1.78f, 1f, new(2f, 0f, 1f));
+            var world = character.World;
+            var local = character.LocalPose.ToArray();
+            var model = character.ModelTransforms.ToArray();
+            if (own)
+                ragdoll.Activate(rig, model, world, Vector3.UnitZ);
+            else
+                ragdoll.Activate(rig, character, Vector3.UnitZ);
+            rig.BeginStumbleToDeath();
+            var before = 0L;
+            for (var step = 0; step < 90; step++)
+            {
+                physics.Step(Step);
+                rig.StepReflexes(Step);
+                before = GC.GetAllocatedBytesForCurrentThread();
+                if (own)
+                    ragdoll.Apply(rig, local, model, world);
+                else
+                    ragdoll.Apply(rig, character);
+                Assert.True(step == 0 || GC.GetAllocatedBytesForCurrentThread() == before);
+                if (!own)
+                    character.Commit();
+            }
+            joints.Add(own ? [.. model.Select(joint => Vector3.Transform(joint.Translation, world))] : Joints(character));
+            if (own)
+            {
+                // The local pose describes the same body.
+                var again = new Matrix4x4[model.Length];
+                SkeletonPose.ComputeModelTransforms(new HumanoidFixture(1.78f, 1f).CreateModel().Skeleton, local, again);
+                AssertClose([.. model.Select(static joint => joint.Translation)], [.. again.Select(static joint => joint.Translation)], 2e-3f);
+                Assert.Throws<ArgumentException>(() => ragdoll.Apply(rig, local, model, Matrix4x4.CreateScale(2f)));
+                Assert.Throws<ArgumentException>(() => ragdoll.Apply(rig, local, new Matrix4x4[2], world));
+            }
+        }
+        AssertClose(joints[0], joints[1], 0.02f);
+    }
+
     private static void AssertClose(Vector3[] expected, Vector3[] actual, float tolerance, string? message = null)
     {
         for (var i = 0; i < expected.Length; i++)

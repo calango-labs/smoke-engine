@@ -23,7 +23,7 @@ dotnet run --project src/Smoke.Cli -c Release -- world \
 
 | Option | Default | Purpose |
 | --- | --- | --- |
-| `--report <path>` (`--out <path>`) | stdout only | Writes the deterministic JSON report to `<path>` in addition to printing it. |
+| `--report <path>` | stdout only | Writes the deterministic JSON report to `<path>` in addition to printing it. |
 | `--groups <list>` | `all` | Comma-separated list of groups to run: `all`, `structure`, `spatial`, `physics`, `navigation`. |
 | `--no-structure`, `--no-spatial`, `--no-physics`, `--no-navigation` | enabled | Disables an individual validation group. Disabled subsystems allocate zero state and do no work. |
 | `--config <rules.json>` | built-in defaults | Consumer-supplied JSON rules for placements, character volumes, interactions, overlaps, scale/dimension bounds, navigation routes, filters, and required region connections. |

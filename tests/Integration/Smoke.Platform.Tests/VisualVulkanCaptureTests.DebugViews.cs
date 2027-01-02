@@ -6,6 +6,7 @@ using Smoke.Inspection.Visual;
 using Smoke.Navigation;
 using Smoke.Perception;
 using Smoke.Physics;
+using Smoke.UI;
 using Smoke.Platform.Tests.VisualTesting;
 using Smoke.Presentation;
 using Smoke.Testing;
@@ -63,7 +64,10 @@ public sealed partial class VisualVulkanCaptureTests
 
         protected override void Update(float deltaTime) { }
 
-        public void Show(IViewportRenderer renderer)
+        private readonly UIDrawList _hud = new();
+        private readonly MsdfFontAtlasSet _fonts = MsdfFontAtlasSet.CreateMonospaceFallback();
+
+        public void Show(IViewportRenderer renderer, in Camera3D camera)
         {
             if (Views.Begin(Eye, 1f / 60f))
             {
@@ -73,7 +77,12 @@ public sealed partial class VisualVulkanCaptureTests
                 Views.AddPath(_path.AsSpan(0, _pathLength));
                 Views.AddSightCone(new(-7f, 1.2f, 6f), Vector2.Normalize(new(1f, -0.4f)), new SightCone(7f, MathF.Cos(0.6f)));
                 Views.AddHearingRange(new(-7f, 0.2f, 6f), new HearingRange(4f));
+                Views.AddLabel(new(-7f, 2.2f, 6f), "patrol 0.8");
+                Views.AddLabel(new(8f, 1.6f, 3f), "ball", DebugViews.ColorOf(3));
             }
+            _hud.Begin();
+            Views.DrawLabels(new UICanvas(_hud, _fonts), camera, 960f, 600f, 18f);
+            renderer.SetUIDrawList(_hud);
             Views.Submit(renderer);
         }
 
@@ -96,7 +105,7 @@ public sealed partial class VisualVulkanCaptureTests
             DebugLayers[] layers =
             [
                 DebugLayers.None, DebugLayers.Colliders, DebugLayers.Contacts, DebugLayers.NavigationMesh, DebugLayers.Paths,
-                DebugLayers.SightCones, DebugLayers.HearingRanges, DebugLayers.Stimuli, DebugLayers.All, DebugLayers.None
+                DebugLayers.SightCones, DebugLayers.HearingRanges, DebugLayers.Stimuli, DebugLayers.Labels, DebugLayers.All, DebugLayers.None
             ];
             var eye = new Vector3(0f, 13f, 15f);
             var camera = Look(eye, new(0f, 0f, 0.5f), 55f);
@@ -107,7 +116,7 @@ public sealed partial class VisualVulkanCaptureTests
                     game.Views.Layers = layer;
                     game.Views.AddStimulus(new SensoryStimulusEvent(SensoryChannel.Hearing, new(3f, 0.3f, -3f), 1f, 5f));
                     game.Views.AddStimulus(new(-5f, 0.3f, -6f), 2f, SensoryChannel.Olfaction);
-                    game.Show(renderer);
+                    game.Show(renderer, camera);
                     dropped[i] = game.Views.DroppedLines;
                 })).ToArray();
             var result = await VisualCaptureHost.CaptureAsync(

@@ -1,3 +1,5 @@
+using System.Numerics;
+
 namespace Smoke.Mathematics;
 
 /// <summary>Portable scalar helpers shared by gameplay, terrain and presentation code.</summary>
@@ -16,4 +18,20 @@ public static class ScalarMath
     /// <summary>Moves toward a target by at most the supplied step.</summary>
     public static float Approach(float current, float target, float step) =>
         current < target ? MathF.Min(current + step, target) : MathF.Max(current - step, target);
+
+    /// <summary>Moves toward a target in a straight line by at most the supplied distance, without passing it.</summary>
+    public static Vector2 Approach(Vector2 current, Vector2 target, float step)
+    {
+        var offset = target - current;
+        var distance = offset.Length();
+        return distance <= step || distance == 0f ? target : current + offset * (step / distance);
+    }
+
+    /// <inheritdoc cref="Approach(Vector2, Vector2, float)"/>
+    public static Vector3 Approach(Vector3 current, Vector3 target, float step)
+    {
+        var offset = target - current;
+        var distance = offset.Length();
+        return distance <= step || distance == 0f ? target : current + offset * (step / distance);
+    }
 }
