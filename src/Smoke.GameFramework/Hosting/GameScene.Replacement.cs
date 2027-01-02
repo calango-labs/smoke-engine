@@ -10,9 +10,10 @@ public sealed partial class GameScene
     /// It works while loading, after <see cref="Seal"/> and while attached to a renderer, in which case use the renderer thread.
     /// </summary>
     /// <remarks>
-    /// Every entity keeps its handle, place, orientation, scale, color, visibility and draw distance. The
-    /// <see cref="MeshVisual.Scale"/> and <see cref="MeshVisual.MaxDrawDistance"/> of both visuals are ignored, because each entity has its
-    /// own. Levels of detail, materials and textures can differ. The upload blocks the frame, so this is meant for development tools.
+    /// Every entity keeps its handle, place, orientation, scale, color, visibility, draw distance and whether it casts shadows. The
+    /// <see cref="MeshVisual.Scale"/>, <see cref="MeshVisual.MaxDrawDistance"/> and <see cref="MeshVisual.CastsShadow"/> of both visuals
+    /// are ignored, because each entity has its own. So are their <see cref="MeshVisual.LodDistances"/>, unless the number of levels changes.
+    /// Levels of detail, materials and textures can differ. The upload blocks the frame, so this is meant for development tools.
     /// </remarks>
     /// <param name="current">The visual in use, with the same mesh, textures and <see cref="MeshVisual.Lods"/> memory that the entities were added with or last replaced by.</param>
     /// <param name="replacement">The visual to draw. Pass it as <paramref name="current"/> to replace it again.</param>
@@ -25,9 +26,9 @@ public sealed partial class GameScene
         var changes = new List<(int Index, BatchGroup Batch)>();
         for (int i = 0; i < _batches.Count; i++)
         {
-            if (!_batches[i].Matches(in current) || _batches[i].Matches(in replacement))
+            if (!_batches[i].Draws(in current) || _batches[i].Draws(in replacement))
                 continue;
-            var batch = CreateBatch(in replacement);
+            var batch = CreateBatch(_batches[i].Adapt(in replacement));
             batch.Instances.AddRange(_batches[i].Instances);
             changes.Add((i, batch));
         }

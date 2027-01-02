@@ -39,6 +39,26 @@ public sealed class GameSceneReplacementTests
         _ => WithLods(2)
     };
 
+    [Fact]
+    public void EntitiesKeepTheirLevelDistancesAndShadows()
+    {
+        MeshVisual old = WithLods(2), replacement = WithLods(2);
+        var scene = new GameScene();
+        var renderer = new RecordingViewportRenderer();
+        scene.Add(old);
+        scene.Add(old with { LodDistances = new[] { 10f, 40f }, CastsShadow = false });
+        scene.Initialize(renderer);
+        var count = renderer.Batches.Count;
+
+        Assert.Equal(2, scene.ReplaceVisual(old, replacement));
+
+        var added = renderer.Batches.Skip(count).ToArray();
+        Assert.Equal([10f, 40f, float.PositiveInfinity], added[3..].Select(static batch => batch.Instances[0].DrawDistance.Maximum));
+        Assert.NotEqual(10f, added[0].Instances[0].DrawDistance.Maximum);
+        Assert.All(added[3..], static batch => Assert.False(batch.Instances[0].CastsShadow));
+        Assert.Equal(2, scene.ReplaceVisual(replacement, WithLods(1)));
+    }
+
     [Theory]
     [MemberData(nameof(Kinds))]
     public void AttachedEntitiesKeepTheirStateAndDrawTheNewVisual(string from, string to)

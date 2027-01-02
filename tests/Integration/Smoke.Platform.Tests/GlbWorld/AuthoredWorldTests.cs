@@ -133,6 +133,74 @@ public sealed class AuthoredWorldTests
     }
 
     [Fact]
+    public async Task Populate_ReadsShadowsPerObject()
+    {
+        using var fixture = await CookYardAsync(crateExtras: [ImportedExtraProperty.FromBoolean("castsShadow", false)]);
+        var world = await AuthoredWorld.LoadAsync(fixture.IndexPath, Token);
+        var scene = new GameScene();
+        world.Populate(scene);
+        var renderer = new InstanceRecorder();
+        scene.Initialize(renderer);
+
+        Assert.Equal(3, scene.BatchCount);
+        Assert.False(renderer.At(CrateA).CastsShadow);
+        Assert.True(renderer.At(CrateB).CastsShadow);
+    }
+
+    [Theory]
+    [InlineData("castsShadow", 1d)]
+    [InlineData("lodDistance1", 0d)]
+    [InlineData("lodDistance1", -3d)]
+    public async Task LoadAsync_RejectsInvalidDrawProperties(string key, double value)
+    {
+        using var fixture = await CookYardAsync(crateExtras: [ImportedExtraProperty.FromNumber(key, value)]);
+
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => AuthoredWorld.LoadAsync(fixture.IndexPath, Token));
+
+        Assert.Contains(IdCrateA, error.Message);
+        Assert.Contains(key, error.Message);
+    }
+
+    [Fact]
+    public async Task Populate_ReadsLevelDistancesPerObject()
+    {
+        using var fixture = await CookLevelsAsync(ImportedExtraProperty.FromNumber("lodDistance1", 12d), ImportedExtraProperty.FromNumber("lodDistance2", 50d));
+        var world = await AuthoredWorld.LoadAsync(fixture.IndexPath, Token);
+        var scene = new GameScene();
+        world.Populate(scene);
+        var renderer = new InstanceRecorder();
+        scene.Initialize(renderer);
+
+        Assert.Equal(3, renderer.Instances.Count);
+        // The bounds of the mesh can move the limits by a rounding error.
+        Assert.Equal(12f, renderer.Instances[0].Instance.DrawDistance.Maximum, 0.01f);
+        Assert.Equal(50f, renderer.Instances[1].Instance.DrawDistance.Maximum, 0.01f);
+    }
+
+    [Fact]
+    public async Task LoadAsync_RejectsALevelWithoutItsDistance()
+    {
+        using var fixture = await CookLevelsAsync(ImportedExtraProperty.FromNumber("lodDistance1", 12d));
+
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => AuthoredWorld.LoadAsync(fixture.IndexPath, Token));
+
+        Assert.Contains("lodDistance2", error.Message);
+    }
+
+    [Fact]
+    public async Task LoadAsync_IgnoresDistancesOfLevelsTheModelLacks()
+    {
+        using var fixture = await CookYardAsync(crateExtras: [ImportedExtraProperty.FromNumber("lodDistance1", 20d)]);
+        var world = await AuthoredWorld.LoadAsync(fixture.IndexPath, Token);
+        var scene = new GameScene();
+        world.Populate(scene);
+        var renderer = new InstanceRecorder();
+        scene.Initialize(renderer);
+
+        Assert.Equal(default, renderer.At(CrateA).DrawDistance);
+    }
+
+    [Fact]
     public async Task Populate_RejectedCallsLeaveSceneAndPhysicsUntouched()
     {
         using var fixture = await CookYardAsync();
