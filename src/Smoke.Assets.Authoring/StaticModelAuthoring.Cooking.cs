@@ -11,13 +11,7 @@ public static partial class StaticModelAuthoring
     public static StaticModelAsset AddLods(StaticModelAsset model, params ReadOnlySpan<float> triangleRatios)
     {
         ArgumentNullException.ThrowIfNull(model);
-        if (triangleRatios.Length is 0 or > 2)
-            throw new ArgumentException("A static model has one or two levels of detail.", nameof(triangleRatios));
-        for (var index = 0; index < triangleRatios.Length; index++)
-        {
-            if (!(triangleRatios[index] > 0f && triangleRatios[index] < (index == 0 ? 1f : triangleRatios[index - 1])))
-                throw new ArgumentException("Level of detail ratios must decrease and stay between 0 and 1.", nameof(triangleRatios));
-        }
+        ValidateLodRatios(triangleRatios);
         if (model.Lod1Mesh is not null || model.Lod2Mesh is not null)
             return model;
 
@@ -30,6 +24,17 @@ public static partial class StaticModelAuthoring
             model = model.Lod1Mesh is null ? model with { Lod1Mesh = level.Mesh } : model with { Lod2Mesh = level.Mesh };
         }
         return model;
+    }
+
+    internal static void ValidateLodRatios(ReadOnlySpan<float> triangleRatios)
+    {
+        if (triangleRatios.Length is 0 or > 2)
+            throw new ArgumentException("A static model has one or two levels of detail.", nameof(triangleRatios));
+        for (var index = 0; index < triangleRatios.Length; index++)
+        {
+            if (!(triangleRatios[index] > 0f && triangleRatios[index] < (index == 0 ? 1f : triangleRatios[index - 1])))
+                throw new ArgumentException("Level of detail ratios must decrease and stay between 0 and 1.", nameof(triangleRatios));
+        }
     }
 
     /// <summary>Adds one box collider around the mesh. A model with authored <c>COL_*</c> boxes keeps them and is returned as is.</summary>

@@ -115,6 +115,24 @@ public sealed class AuthoredWorldTests
     }
 
     [Fact]
+    public async Task Populate_LimitsTheDrawDistancePerObject()
+    {
+        using var fixture = await CookYardAsync();
+        var world = await AuthoredWorld.LoadAsync(fixture.IndexPath, Token);
+        var scene = new GameScene();
+        Assert.Throws<ArgumentOutOfRangeException>(() => world.Populate(scene, maxDrawDistance: static _ => float.NaN));
+        Assert.Equal(0, scene.EntityCount);
+
+        world.Populate(scene, maxDrawDistance: static data => data.SemanticId == IdCrateA ? 30f : 0f);
+        var renderer = new InstanceRecorder();
+        scene.Initialize(renderer);
+
+        Assert.Equal(3, scene.BatchCount);
+        Assert.Equal(30f, renderer.At(CrateA).DrawDistance.Maximum);
+        Assert.Equal(default, renderer.At(CrateB).DrawDistance);
+    }
+
+    [Fact]
     public async Task Populate_RejectedCallsLeaveSceneAndPhysicsUntouched()
     {
         using var fixture = await CookYardAsync();

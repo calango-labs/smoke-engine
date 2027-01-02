@@ -1,5 +1,6 @@
 using Smoke.Assets;
 using Smoke.Assets.World;
+using Smoke.Extensions;
 using Smoke.Graphics.Abstractions;
 using Smoke.Hosting;
 using Smoke.Physics;
@@ -71,13 +72,14 @@ public sealed class AuthoredWorld
 
     /// <summary>Adds every mesh object to <paramref name="scene"/> and its cooked colliders to <paramref name="physics"/>.</summary>
     /// <remarks>
+    /// <para>Objects whose model was cooked with levels of detail switch between them as <see cref="StaticModelVisuals.ToVisual"/> describes.</para>
     /// <para>
     /// Transforms are baked to world space, so children do not follow a parent that moves. An object whose boolean
     /// <c>visible</c> extra is false is added hidden and keeps its collider.
     /// </para>
     /// <para>
-    /// The predicate runs for every object with a collider before anything is changed. A null argument, a sealed
-    /// scene, a disposed physics world or a throwing predicate leaves both untouched. Colliders are added first and
+    /// The callbacks run for every object they apply to before anything is changed. A null argument, a sealed scene, a disposed
+    /// physics world, an invalid distance or a throwing callback leaves both untouched. Colliders are added first and
     /// removed again if one fails. The scene cannot remove entities: its inputs are validated by then, so only a
     /// fatal error such as running out of memory can leave it partially filled.
     /// </para>
@@ -87,8 +89,13 @@ public sealed class AuthoredWorld
     /// Receives one static box or triangle mesh per selected collider, with its surface tag. The caller owns and disposes it.
     /// </param>
     /// <param name="hasStaticCollider">Selects the colliders to add. Null selects all. Unused without physics.</param>
+    /// <param name="maxDrawDistance">
+    /// Returns the <see cref="MeshVisual.MaxDrawDistance"/> of an object with a mesh, or zero to draw it at any distance. Null draws
+    /// every object at any distance.
+    /// </param>
     /// <exception cref="InvalidOperationException">Already populated, sealed scene or a rejected collider.</exception>
-    public void Populate(GameScene scene, PhysicsWorld? physics = null, Predicate<CookedRegionEntity>? hasStaticCollider = null)
+    public void Populate(GameScene scene, PhysicsWorld? physics = null, Predicate<CookedRegionEntity>? hasStaticCollider = null,
+        Func<CookedRegionEntity, float>? maxDrawDistance = null)
     {
         ArgumentNullException.ThrowIfNull(scene);
         if (_populated || _populating)
@@ -108,7 +115,20 @@ public sealed class AuthoredWorld
                 }
             }
 
-            // Checked after the predicate, which is caller code.
+            float[]? drawDistances = null;
+            if (maxDrawDistance is not null)
+            {
+                drawDistances = new float[_objects.Count];
+                for (var i = 0; i < drawDistances.Length; i++)
+                {
+                    if (_objects[i].Data.AssetHash is null)
+                        continue;
+                    drawDistances[i] = maxDrawDistance(_objects[i].Data);
+                    ArgumentOutOfRangeException.ThrowIfNotFiniteNonNegative(drawDistances[i], nameof(maxDrawDistance));
+                }
+            }
+
+            // Checked after the callbacks, which are caller code.
             if (scene.IsSealed)
                 throw new InvalidOperationException("Populate the scene during Load, before it is sealed.");
 
@@ -116,7 +136,7 @@ public sealed class AuthoredWorld
                 AddColliders(physics!, solids, _visuals);
 
             _populated = true;
-            AddVisuals(scene);
+            AddVisuals(scene, drawDistances);
         }
         finally
         {
@@ -170,14 +190,18 @@ public sealed class AuthoredWorld
             surfaceTag: data.SurfaceTag);
     }
 
-    private void AddVisuals(GameScene scene)
+    private void AddVisuals(GameScene scene, float[]? drawDistances)
     {
-        foreach (var (data, visible) in _objects)
+        for (var i = 0; i < _objects.Count; i++)
         {
+            var (data, visible) = _objects[i];
             if (data.AssetHash is null)
                 continue;
 
-            var entity = scene.Add(_visuals[data.AssetHash], data.WorldPosition);
+            var visual = _visuals[data.AssetHash];
+            if (drawDistances is not null)
+                visual = visual with { MaxDrawDistance = drawDistances[i] };
+            var entity = scene.Add(visual, data.WorldPosition);
             entity.Orientation = data.WorldRotation.Value;
             entity.Scale = data.WorldScale;
             entity.Visible = visible;
@@ -198,7 +222,7 @@ public sealed class AuthoredWorld
             ct.ThrowIfCancellationRequested();
             var path = index.ResolveSafePath(root, shared.AssetRelativePath);
             var asset = Read(path, "asset", StaticModelAsset.LoadCooked);
-            visuals.Add(shared.AssetHash, new MeshVisual(asset.Mesh, Vector3.One, asset.Images, asset.Textures));
+            visuals.Add(shared.AssetHash, asset.ToVisual());
         }
 
         var objects = new List<WorldObject>();

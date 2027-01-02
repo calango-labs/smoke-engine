@@ -81,6 +81,8 @@ public static class GlbWorldPipeline
         ArgumentException.ThrowIfNullOrWhiteSpace(inputPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(outputDirectory);
         options ??= new WorldCookOptions();
+        if (options.LodTriangleRatios.Length != 0)
+            StaticModelAuthoring.ValidateLodRatios(options.LodTriangleRatios);
 
         var fullInput = Path.GetFullPath(inputPath);
         var fullOutput = Path.GetFullPath(outputDirectory);
@@ -171,7 +173,11 @@ public static class GlbWorldPipeline
                 else
                 {
                     var stagedAsset = Path.Combine(stagingDir, $"{assetWork.AssetHash}{StaticModelAsset.CookedExtension}");
-                    await assetWork.Asset.WriteCookedAsync(stagedAsset, cancellationToken, options.CompressTextures).ConfigureAwait(false);
+                    // Simplified only now, so that a reused model costs nothing. The ratios are part of the asset hash.
+                    var model = options.LodTriangleRatios.Length == 0
+                        ? assetWork.Asset
+                        : StaticModelAuthoring.AddLods(assetWork.Asset, options.LodTriangleRatios);
+                    await model.WriteCookedAsync(stagedAsset, cancellationToken, options.CompressTextures).ConfigureAwait(false);
                     cancellationToken.ThrowIfCancellationRequested();
 
                     contentSha256 = await ComputeFileSha256Async(stagedAsset, cancellationToken).ConfigureAwait(false);
@@ -1251,7 +1257,7 @@ public static class GlbWorldPipeline
             [.. localMaterials]);
 
         var staticModel = new StaticModelAsset(meshData, [.. localImages], [.. localTextures]);
-        var recipe = $"smasset-v{StaticModelAsset.CookedVersion}{StaticModelAsset.CookedLayoutTag}|c={options.CompressTextures}|m={options.GenerateMipmaps}|";
+        var recipe = $"smasset-v{StaticModelAsset.CookedVersion}{StaticModelAsset.CookedLayoutTag}|c={options.CompressTextures}|m={options.GenerateMipmaps}|{DescribeLods(options)}";
         var assetHash = staticModel.ComputeCookedContentHash(recipe, CollectionsMarshal.AsSpan(localImageHashes));
         var relPath = $"assets/{assetHash}{StaticModelAsset.CookedExtension}";
 
@@ -1632,9 +1638,14 @@ public static class GlbWorldPipeline
         var m = options.MappingProfile;
         var raw = $"v{CookedWorldIndex.CurrentVersion}|smasset-v{StaticModelAsset.CookedVersion}{StaticModelAsset.CookedLayoutTag}|" +
                   $"compress={options.CompressTextures}|mips={options.GenerateMipmaps}|reqId={options.RequireSemanticIds}|" +
-                  $"map={m.SemanticIdKey},{m.RoleKey},{m.InteractionKey},{m.WalkableKey},{m.CollisionKey}";
+                  $"map={m.SemanticIdKey},{m.RoleKey},{m.InteractionKey},{m.WalkableKey},{m.CollisionKey}{DescribeLods(options)}";
         return ComputeSha256Hex16(raw);
     }
+
+    // Empty without levels, so that cooks from before the option keep their hashes.
+    private static string DescribeLods(WorldCookOptions options) => options.LodTriangleRatios.Length == 0
+        ? string.Empty
+        : $"|lods={string.Join(',', options.LodTriangleRatios.Select(static ratio => ratio.ToString("R", CultureInfo.InvariantCulture)))}|";
 
     private static string ComputeSha256Hex16(string text) => ComputeSha256Hex16(Encoding.UTF8.GetBytes(text));
 

@@ -37,6 +37,30 @@ internal static class CommandLine
         return default;
     }
 
+    /// <summary>The <c>--lods</c> option of static meshes.</summary>
+    public static Option<float[]> StaticLods(string description) => new("--lods")
+    {
+        Description = description,
+        HelpName = "ratios",
+        CustomParser = static result => ParseList(result, static text => Ratio(text))
+    };
+
+    public static T[] ParseList<T>(ArgumentResult result, Func<string, T?> parse) where T : struct
+    {
+        var values = new List<T>();
+        foreach (var part in result.Tokens.SelectMany(static token => token.Value.Split(',')))
+        {
+            if (parse(part) is { } value)
+                values.Add(value);
+            else
+                result.AddError($"'{part}' is not a valid level of detail.");
+        }
+        return [.. values];
+    }
+
+    public static float? Ratio(string text) =>
+        float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) && value is > 0f and < 1f ? value : null;
+
     public static void WriteOutput(string json, string? outPath)
     {
         if (!string.IsNullOrWhiteSpace(outPath))

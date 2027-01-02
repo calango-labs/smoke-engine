@@ -1,7 +1,6 @@
 using Smoke.Assets;
 using Smoke.Core;
 using System.CommandLine;
-using System.Globalization;
 using System.Numerics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -15,12 +14,7 @@ internal static class ModelCommand
     public static Command CreateModel()
     {
         var (input, output, compress, report) = CookArguments(StaticModelAsset.CookedExtension);
-        var lods = new Option<float[]>("--lods")
-        {
-            Description = "One or two decreasing triangle ratios, such as 0.45,0.15. Authored _LOD meshes take precedence",
-            HelpName = "ratios",
-            CustomParser = result => ParseList(result, static text => Ratio(text))
-        };
+        var lods = StaticLods("One or two decreasing triangle ratios, such as 0.45,0.15. Authored _LOD meshes take precedence");
         var box = new Option<bool>("--box-collider") { Description = "Add a box around the model when it has no COL_ meshes" };
         var cook = new Command("cook", "Cook a static model") { input, output, lods, box, compress, report };
         cook.SetAction(async (result, cancellationToken) =>
@@ -129,22 +123,6 @@ internal static class ModelCommand
             throw new ArgumentException($"The output '{target}' must have the extension {extension}.");
         return (source, target);
     }
-
-    private static T[] ParseList<T>(System.CommandLine.Parsing.ArgumentResult result, Func<string, T?> parse) where T : struct
-    {
-        var values = new List<T>();
-        foreach (var part in result.Tokens.SelectMany(static token => token.Value.Split(',')))
-        {
-            if (parse(part) is { } value)
-                values.Add(value);
-            else
-                result.AddError($"'{part}' is not a valid level of detail.");
-        }
-        return [.. values];
-    }
-
-    private static float? Ratio(string text) =>
-        float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) && value is > 0f and < 1f ? value : null;
 }
 
 internal sealed record ModelCookReport(string Name, int Triangles, int[] LodTriangles, int Images, int Colliders, float[] BoundsMin, float[] BoundsMax);

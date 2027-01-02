@@ -5,6 +5,9 @@ namespace Smoke.Graphics.Abstractions;
 /// <summary>Camera distances in world units for a mesh pose. The lower bound is inclusive and the upper bound is exclusive.</summary>
 public readonly struct MeshDistanceRange : IEquatable<MeshDistanceRange>
 {
+    // Bounds the overlap of two levels of detail, which are both drawn there.
+    private const float MaximumFadeShare = 0.125f;
+
     private readonly double _minimumSquared;
     private readonly double _maximumSquared;
 
@@ -19,6 +22,9 @@ public readonly struct MeshDistanceRange : IEquatable<MeshDistanceRange>
         _minimumSquared = (double)minimum * minimum;
         _maximumSquared = float.IsPositiveInfinity(maximum) ? 0 : (double)maximum * maximum;
     }
+
+    /// <summary>The distance at which drawing stops, or positive infinity.</summary>
+    public float Maximum => _maximumSquared == 0 ? float.PositiveInfinity : (float)Math.Sqrt(_maximumSquared);
 
     /// <summary>Tests whether both ranges have the same distance limits.</summary>
     public bool Equals(MeshDistanceRange other) =>
@@ -41,8 +47,10 @@ public readonly struct MeshDistanceRange : IEquatable<MeshDistanceRange>
     }
 
     /// <summary>
-    /// Evaluates a smooth [0, 1] fade factor across <paramref name="fadeBandMeters"/> inside the near/far bounds.
+    /// Evaluates a [0, 1] fade factor. The mesh fades out over the last <paramref name="fadeBandMeters"/> before its maximum. It fades
+    /// in before its minimum, and is complete one band before it, so two ranges that share a limit never leave a gap between them.
     /// </summary>
+    /// <remarks>At each limit the band is at most an eighth of the limit distance.</remarks>
     public float EvaluateFadeFactor(Vector3 eye, Vector3 origin, float fadeBandMeters)
     {
         if (fadeBandMeters <= 0f || (_minimumSquared == 0 && _maximumSquared == 0))
@@ -58,10 +66,11 @@ public readonly struct MeshDistanceRange : IEquatable<MeshDistanceRange>
         if (_minimumSquared > 0)
         {
             var minDist = MathF.Sqrt((float)_minimumSquared);
-            if (distance < minDist)
+            var band = MathF.Min(fadeBandMeters, minDist * MaximumFadeShare);
+            if (distance <= minDist - 2f * band)
                 return 0f;
-            if (distance < minDist + fadeBandMeters)
-                factor *= (distance - minDist) / fadeBandMeters;
+            if (distance < minDist - band)
+                factor *= (distance - minDist) / band + 2f;
         }
 
         if (_maximumSquared > 0)
@@ -69,8 +78,9 @@ public readonly struct MeshDistanceRange : IEquatable<MeshDistanceRange>
             var maxDist = MathF.Sqrt((float)_maximumSquared);
             if (distance >= maxDist)
                 return 0f;
-            if (distance > maxDist - fadeBandMeters)
-                factor *= (maxDist - distance) / fadeBandMeters;
+            var band = MathF.Min(fadeBandMeters, maxDist * MaximumFadeShare);
+            if (distance > maxDist - band)
+                factor *= (maxDist - distance) / band;
         }
 
         return Math.Clamp(factor, 0f, 1f);

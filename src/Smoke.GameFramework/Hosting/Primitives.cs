@@ -4,6 +4,14 @@ using System.Numerics;
 
 namespace Smoke.Hosting;
 
+/// <summary>A simpler mesh that replaces the one of a <see cref="MeshVisual"/> while it is small on screen.</summary>
+/// <param name="Mesh">The geometry. It uses the same material slots and textures as the full mesh.</param>
+/// <param name="ScreenSize">
+/// The level is used below this size, in (0, 1]: the diameter of the sphere around the mesh bounds as a fraction of the view height,
+/// seen with a vertical field of view of 60 degrees.
+/// </param>
+public readonly record struct MeshLod(MeshData Mesh, float ScreenSize);
+
 /// <summary>Describes a renderable mesh representation with an instance scale and optional textures.</summary>
 public readonly struct MeshVisual
 {
@@ -15,6 +23,48 @@ public readonly struct MeshVisual
     public ReadOnlyMemory<RgbaTextureImage> Images { get; }
     /// <summary>The textures referenced by the mesh materials. Empty for an untextured mesh.</summary>
     public ReadOnlyMemory<MeshTexture> Textures { get; }
+
+    /// <summary>
+    /// Simpler meshes for distant entities, from the largest screen size to the smallest. Empty by default. Shadows use the level
+    /// that the camera sees. Reuse the same memory across entities to draw them together.
+    /// </summary>
+    /// <exception cref="ArgumentException">A level has no mesh, other material slots or a screen size that does not decrease.</exception>
+    public ReadOnlyMemory<MeshLod> Lods
+    {
+        get;
+        init
+        {
+            var previous = 1f;
+            for (int i = 0; i < value.Length; i++)
+            {
+                var (mesh, screenSize) = value.Span[i];
+                if (mesh is null || mesh.Materials.Length != Mesh.Materials.Length)
+                    throw new ArgumentException($"Level of detail {i} needs a mesh with the material slots of the full mesh.", nameof(Lods));
+                if (!(screenSize > 0f && (i == 0 ? screenSize <= 1f : screenSize < previous)))
+                    throw new ArgumentException("Level of detail screen sizes must decrease, above 0 and at most 1.", nameof(Lods));
+                previous = screenSize;
+            }
+            field = value;
+            LodBatchFactory = value.IsEmpty ? null : GameScene.CreateLodBatch;
+        }
+    }
+
+    /// <summary>Null without <see cref="Lods"/>.</summary>
+    internal GameScene.BatchFactory? LodBatchFactory { get; private init; }
+
+    /// <summary>
+    /// The distance in world units between the camera and the origin of the mesh at which its color and shadow stop being drawn.
+    /// Zero, the default, draws it at any distance.
+    /// </summary>
+    public float MaxDrawDistance
+    {
+        get;
+        init
+        {
+            ArgumentOutOfRangeException.ThrowIfNotFiniteNonNegative(value, nameof(MaxDrawDistance));
+            field = value;
+        }
+    }
 
     /// <summary>Creates a visual from a mesh.</summary>
     /// <param name="mesh">The geometry to draw.</param>
