@@ -2,7 +2,7 @@ using System.Numerics;
 
 namespace Smoke.Animation;
 
-/// <summary>Defect categories reported by <see cref="AnimationClipChecker"/>.</summary>
+/// <summary>What <see cref="AnimationClipChecker"/> looks for.</summary>
 public enum AnimationCheckKind : byte
 {
     EmptyClip,
@@ -13,49 +13,53 @@ public enum AnimationCheckKind : byte
     LoopSeamVelocity,
     AbruptAngularSpeed,
     AbruptAngularAcceleration,
-    AbruptLinearSpeed,
+    /// <summary>A joint that snaps away and back, or jumps to another angle, between neighbouring keys.</summary>
+    Pop,
+    /// <summary>A joint that jumps relative to its parent. Roots are measured in model space.</summary>
+    AbruptTranslation,
     UnexpectedRootDisplacement,
     FootSlide
 }
 
 /// <summary>
-/// Configurable thresholds for <see cref="AnimationClipChecker"/>.
-/// Defaults follow 60 Hz gameplay sampling and typical human biomechanics so visible defects fail while clean captures pass.
+/// Limits for <see cref="AnimationClipChecker"/>. The defaults pass 38 reviewed humanoid clips (idles, walks, runs,
+/// sprints, hits, swings and reloads) and fail the drafts rejected beside them. The values quoted below are the largest
+/// in the reviewed clips. Use tighter limits for calm clips, where a smaller jump is already visible.
 /// </summary>
 public readonly record struct AnimationCheckLimits
 {
-    /// <summary>Sampling rate used to inspect clips between keyframes, in Hz.</summary>
+    /// <summary>Lowest rate at which clips are sampled, in Hz. Clips with regular keys are sampled on them.</summary>
     public float SampleRateHz { get; init; } = 60f;
-    /// <summary>Maximum horizontal drift of a planted foot contact point during support, in metres (25 mm).</summary>
+    /// <summary>Largest distance between two points of a planted foot joint, in metres. A walk reaches 0.020, because the joint rolls over the sole.</summary>
     public float MaxFootSlideMeters { get; init; } = 0.025f;
-    /// <summary>Height above a clip's lowest sole sample considered grounded, in metres (10 mm).</summary>
-    public float MaxSupportHeightMeters { get; init; } = 0.010f;
-    /// <summary>Minimum continuous contact duration treated as a stance phase, in seconds (50 ms).</summary>
+    /// <summary>Height above the lowest point of a foot joint in the clip that still counts as planted, in metres.</summary>
+    public float MaxSupportHeightMeters { get; init; } = 0.005f;
+    /// <summary>Shortest contact treated as support, in seconds. A shorter one is a foot sweeping past the ground.</summary>
     public float MinSupportSeconds { get; init; } = 0.05f;
-    /// <summary>Maximum local joint angular speed before flagging a snap/flip, in degrees per second.</summary>
-    public float MaxAngularSpeedDegreesPerSecond { get; init; } = 1500f;
-    /// <summary>Maximum local joint angular acceleration, in degrees per second squared (500 deg/s change in one 60 Hz step).</summary>
-    public float MaxAngularAccelerationDegreesPerSecondSquared { get; init; } = 30000f;
-    /// <summary>Maximum model-space joint linear speed, in metres per second.</summary>
-    public float MaxLinearSpeedMetersPerSecond { get; init; } = 15f;
-    /// <summary>Maximum model-space position gap between loop start and end, in metres (15 mm).</summary>
+    /// <summary>Largest local turn speed, in degrees per second. A machete swing reaches 1,752.</summary>
+    public float MaxAngularSpeedDegreesPerSecond { get; init; } = 2000f;
+    /// <summary>Largest change of local turn speed, in degrees per second squared. A sprint reaches 57,895. The default is 1,000 deg/s within one 60 Hz frame.</summary>
+    public float MaxAngularAccelerationDegreesPerSecondSquared { get; init; } = 60000f;
+    /// <summary>Largest angle a joint may jump between neighbouring keys before turning back or stopping, in degrees. Reviewed walks and runs reach 3.2, idles 0.2 and a swing 7.0.</summary>
+    public float MaxPopDegrees { get; init; } = 7.5f;
+    /// <summary>Largest speed of a joint relative to its parent, in metres per second.</summary>
+    public float MaxTranslationSpeedMetersPerSecond { get; init; } = 5f;
+    /// <summary>Largest model-space gap between the two ends of a loop, in metres.</summary>
     public float MaxSeamPositionMeters { get; init; } = 0.015f;
-    /// <summary>Maximum local joint rotation gap between loop start and end, in degrees.</summary>
-    public float MaxSeamRotationDegrees { get; init; } = 2.0f;
-    /// <summary>Minimum model-space velocity jump at the loop seam required to fail, in metres per second.</summary>
+    /// <summary>Largest local rotation gap between the two ends of a loop, in degrees.</summary>
+    public float MaxSeamRotationDegrees { get; init; } = 2f;
+    /// <summary>Change of model-space velocity at the seam that is always accepted, in metres per second.</summary>
     public float MaxSeamVelocityMetersPerSecond { get; init; } = 0.75f;
-    /// <summary>Allowed ratio of loop-seam velocity jump over a joint's largest interior velocity change.</summary>
+    /// <summary>Above <see cref="MaxSeamVelocityMetersPerSecond"/>, the change at the seam may reach this multiple of the joint's largest change elsewhere in the clip.</summary>
     public float SeamVelocityRatio { get; init; } = 1.5f;
-    /// <summary>Maximum unexpected net horizontal root displacement for in-place clips, in metres (30 mm).</summary>
+    /// <summary>Largest horizontal distance between the first and last root position of a clip that should stay in place, in metres.</summary>
     public float MaxRootDriftMeters { get; init; } = 0.03f;
-    /// <summary>Maximum rest-pose translation difference against a reference skeleton, in metres (5 mm).</summary>
+    /// <summary>Largest rest-pose offset from the reference skeleton, in metres.</summary>
     public float MaxRestOffsetMeters { get; init; } = 0.005f;
-    /// <summary>Maximum rest-pose rotation difference against a reference skeleton, in degrees.</summary>
-    public float MaxRestRotationDegrees { get; init; } = 2.0f;
-    /// <summary>Maximum rest-pose scale difference against a reference skeleton.</summary>
+    /// <summary>Largest rest-pose rotation from the reference skeleton, in degrees.</summary>
+    public float MaxRestRotationDegrees { get; init; } = 2f;
+    /// <summary>Largest rest-pose scale difference from the reference skeleton.</summary>
     public float MaxRestScaleDelta { get; init; } = 0.01f;
-    /// <summary>Minimum distance limit from the root joint used to detect exploded poses, in metres.</summary>
-    public float MaxJointExtentMeters { get; init; } = 10f;
 
     public AnimationCheckLimits() { }
 
@@ -65,18 +69,18 @@ public readonly record struct AnimationCheckLimits
         RequireNonNegative(MaxFootSlideMeters, nameof(MaxFootSlideMeters));
         RequireNonNegative(MaxSupportHeightMeters, nameof(MaxSupportHeightMeters));
         RequireNonNegative(MinSupportSeconds, nameof(MinSupportSeconds));
-        RequirePositive(MaxAngularSpeedDegreesPerSecond, nameof(MaxAngularSpeedDegreesPerSecond));
-        RequirePositive(MaxAngularAccelerationDegreesPerSecondSquared, nameof(MaxAngularAccelerationDegreesPerSecondSquared));
-        RequirePositive(MaxLinearSpeedMetersPerSecond, nameof(MaxLinearSpeedMetersPerSecond));
+        RequireNonNegative(MaxAngularSpeedDegreesPerSecond, nameof(MaxAngularSpeedDegreesPerSecond));
+        RequireNonNegative(MaxAngularAccelerationDegreesPerSecondSquared, nameof(MaxAngularAccelerationDegreesPerSecondSquared));
+        RequireNonNegative(MaxPopDegrees, nameof(MaxPopDegrees));
+        RequireNonNegative(MaxTranslationSpeedMetersPerSecond, nameof(MaxTranslationSpeedMetersPerSecond));
         RequireNonNegative(MaxSeamPositionMeters, nameof(MaxSeamPositionMeters));
         RequireNonNegative(MaxSeamRotationDegrees, nameof(MaxSeamRotationDegrees));
-        RequireNonNegative(MaxSeamVelocityMetersPerSecond, nameof(MaxSeamVelocityMetersPerSecond));
-        RequirePositive(SeamVelocityRatio, nameof(SeamVelocityRatio));
+        RequirePositive(MaxSeamVelocityMetersPerSecond, nameof(MaxSeamVelocityMetersPerSecond));
+        RequireNonNegative(SeamVelocityRatio, nameof(SeamVelocityRatio));
         RequireNonNegative(MaxRootDriftMeters, nameof(MaxRootDriftMeters));
         RequireNonNegative(MaxRestOffsetMeters, nameof(MaxRestOffsetMeters));
         RequireNonNegative(MaxRestRotationDegrees, nameof(MaxRestRotationDegrees));
         RequireNonNegative(MaxRestScaleDelta, nameof(MaxRestScaleDelta));
-        RequirePositive(MaxJointExtentMeters, nameof(MaxJointExtentMeters));
     }
 
     private static void RequirePositive(float value, string name)
@@ -92,184 +96,98 @@ public readonly record struct AnimationCheckLimits
     }
 }
 
-/// <summary>Options controlling which checks <see cref="AnimationClipChecker"/> runs.</summary>
+/// <summary>What is known about the clips being checked.</summary>
 public sealed record AnimationCheckOptions
 {
     public bool IsLooping { get; init; } = true;
     /// <summary>
-    /// Expected world-space horizontal travel velocity of the character while playing an in-place clip, in m/s.
-    /// When null, uses validated <see cref="ClipMotionMetadata.AverageVelocity"/> when available, otherwise zero.
+    /// Velocity of the character in model space while an in-place clip plays, in m/s. When null, uses validated
+    /// <see cref="ClipMotionMetadata.AverageVelocity"/>, or zero without it.
     /// </summary>
     public Vector3? ExpectedVelocity { get; init; }
-    /// <summary>Allows net horizontal root displacement and measures foot support directly in model space.</summary>
+    /// <summary>The clip itself moves the root. Accepts the displacement and measures the feet without an expected velocity.</summary>
     public bool AllowRootMotion { get; init; }
-    /// <summary>Compares bone lengths / rest-pose positions against the reference skeleton when true.</summary>
+    /// <summary>Set to false for a body with other bone lengths than the reference.</summary>
     public bool CheckRestPoseProportions { get; init; } = true;
     public AnimationCheckLimits Limits { get; init; } = new();
 }
 
-/// <summary>A single quality finding emitted by <see cref="AnimationClipChecker"/>.</summary>
-public sealed record AnimationCheckIssue(
-    string Clip,
+/// <summary>The worst value one check found, with the joint and time where it happened.</summary>
+public sealed record AnimationCheckMeasurement(
     AnimationCheckKind Kind,
-    string? Bone,
+    string? Joint,
     float TimeSeconds,
     float Measured,
     float Limit,
-    string Unit,
-    string Message);
+    string Unit)
+{
+    public bool Passed => Measured <= Limit;
+}
 
-/// <summary>Check result for one clip.</summary>
+/// <param name="Measurements">One entry for each check that ran. A check that could not run has none, such as
+/// <see cref="AnimationCheckKind.FootSlide"/> on a rig without known feet or in a clip where no foot is planted.</param>
+/// <param name="GroundVelocity">Character velocity that would keep the planted feet still, in m/s. Null when no foot is planted.
+/// Compare it with the speed at which the game plays the clip.</param>
 public sealed record AnimationClipCheckResult(
-    string ClipName,
+    string Clip,
     float DurationSeconds,
-    bool Passed,
-    AnimationCheckIssue[] Issues);
+    AnimationCheckMeasurement[] Measurements,
+    Vector3? GroundVelocity)
+{
+    public bool Passed => Array.TrueForAll(Measurements, static m => m.Passed);
+}
 
-/// <summary>Aggregate result of checking a skeleton and one or more animation clips.</summary>
-public sealed record AnimationCheckReport(
-    bool Passed,
-    AnimationCheckLimits Limits,
-    AnimationCheckIssue[] SkeletonIssues,
-    AnimationClipCheckResult[] Clips);
-
-/// <summary>
-/// Headless, graphics-free quality checker for <see cref="AnimationClip"/> and <see cref="Skeleton"/> data.
-/// Detects foot sliding, abrupt motion, bad loop seams, unexpected root displacement and skeleton mismatches.
-/// </summary>
+/// <summary>Finds defects in clips without playing them: sliding feet, abrupt motion, bad loop seams, unexpected root displacement and mismatched skeletons.</summary>
 public static class AnimationClipChecker
 {
-    /// <summary>Checks whether <paramref name="source"/> is compatible with <paramref name="reference"/>.</summary>
-    public static AnimationCheckIssue[] CheckSkeletonCompatibility(
-        Skeleton source,
-        Skeleton reference,
-        AnimationCheckOptions? options = null)
+    private const float AirborneHeightMeters = 0.1f;
+    private const float MaxJointExtentMeters = 10f;
+    private const float ShortestSpacing = 1f / 120f;
+    private const float LongestSpacing = 1f / 24f;
+
+    /// <summary>Returns every difference that prevents clips of <paramref name="source"/> from playing on <paramref name="reference"/>. Empty when they match. Joints named <c>Socket_*</c> do not count.</summary>
+    public static AnimationCheckMeasurement[] CompareSkeletons(Skeleton source, Skeleton reference, AnimationCheckOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(reference);
-        options ??= new AnimationCheckOptions();
+        options ??= new();
         options.Limits.Validate();
-        return CompareSkeletons(source, reference, options.Limits, options.CheckRestPoseProportions);
-    }
-
-    /// <summary>Checks all supplied <paramref name="clips"/> on <paramref name="skeleton"/> and optionally against <paramref name="reference"/>.</summary>
-    public static AnimationCheckReport Check(
-        Skeleton skeleton,
-        ReadOnlySpan<AnimationClip> clips,
-        Skeleton? reference = null,
-        AnimationCheckOptions? options = null)
-    {
-        ArgumentNullException.ThrowIfNull(skeleton);
-        options ??= new AnimationCheckOptions();
         var limits = options.Limits;
-        limits.Validate();
+        var issues = new List<AnimationCheckMeasurement>();
 
-        var skeletonIssues = reference is null
-            ? []
-            : CompareSkeletons(skeleton, reference, limits, options.CheckRestPoseProportions);
-
-        var clipResults = new AnimationClipCheckResult[clips.Length];
-        var passed = skeletonIssues.Length == 0;
-
-        for (var i = 0; i < clips.Length; i++)
+        foreach (var name in source.Names)
         {
-            var clip = clips[i] ?? throw new ArgumentException($"Clip at index {i} is null.", nameof(clips));
-            var result = CheckClip(skeleton, clip, options, limits);
-            clipResults[i] = result;
-            passed &= result.Passed;
+            if (!IsSocket(name) && reference.IndexOf(name) < 0)
+                issues.Add(Mismatch(name, 1f, 0f, "extra joint"));
         }
-
-        return new AnimationCheckReport(passed, limits, skeletonIssues, clipResults);
-    }
-
-    private static AnimationCheckIssue[] CompareSkeletons(
-        Skeleton source,
-        Skeleton reference,
-        in AnimationCheckLimits limits,
-        bool checkProportions)
-    {
-        var issues = new List<AnimationCheckIssue>();
-
-        for (var joint = 0; joint < source.JointCount; joint++)
-        {
-            var name = source.Names[joint];
-            if (reference.IndexOf(name) < 0)
-            {
-                issues.Add(new(
-                    string.Empty,
-                    AnimationCheckKind.SkeletonMismatch,
-                    name,
-                    0f,
-                    1f,
-                    0f,
-                    "joint",
-                    $"Source skeleton contains unexpected joint '{name}' absent from reference."));
-            }
-        }
-
-        var missingOrReparented = false;
         for (var joint = 0; joint < reference.JointCount; joint++)
         {
             var name = reference.Names[joint];
+            if (IsSocket(name))
+                continue;
             var match = source.IndexOf(name);
             if (match < 0)
-            {
-                missingOrReparented = true;
-                issues.Add(new(
-                    string.Empty,
-                    AnimationCheckKind.SkeletonMismatch,
-                    name,
-                    0f,
-                    1f,
-                    0f,
-                    "joint",
-                    $"Source skeleton is missing joint '{name}' required by reference."));
-                continue;
-            }
-
-            var expectedParent = ParentName(reference, joint);
-            var actualParent = ParentName(source, match);
-            if (!string.Equals(expectedParent, actualParent, StringComparison.Ordinal))
-            {
-                missingOrReparented = true;
-                issues.Add(new(
-                    string.Empty,
-                    AnimationCheckKind.SkeletonMismatch,
-                    name,
-                    0f,
-                    1f,
-                    0f,
-                    "parent",
-                    $"Joint '{name}' has parent '{actualParent ?? "<root>"}' instead of '{expectedParent ?? "<root>"}'."));
-            }
+                issues.Add(Mismatch(name, 1f, 0f, "missing joint"));
+            else if (ParentName(source, match) != ParentName(reference, joint))
+                issues.Add(Mismatch(name, 1f, 0f, "other parent"));
         }
-
-        if (missingOrReparented)
+        // Lengths and angles only mean something between joints that exist on both sides under the same parent.
+        if (issues.Count > 0)
             return [.. issues];
 
         if (!TryGetRootAbove(source, out var sourceScale, out var sourceRotation) ||
             !TryGetRootAbove(reference, out var referenceScale, out var referenceRotation))
-        {
-            issues.Add(new(
-                string.Empty,
-                AnimationCheckKind.SkeletonMismatch,
-                source.Names[source.EvaluationOrder[0]],
-                0f,
-                1f,
-                0f,
-                "transform",
-                "Root parent transform could not be decomposed into valid translation, rotation and scale."));
-            return [.. issues];
-        }
+            return [Mismatch(source.Names[source.EvaluationOrder[0]], 1f, 0f, "invalid transform above the root")];
 
-        var heading = ComputeHeadingAlignment(source, sourceScale, sourceRotation, reference, referenceScale, referenceRotation, limits.MaxRestRotationDegrees);
-
+        // Exporters differ in the unit and front they write above the root, so compare in metres and with the same front.
+        var heading = ComputeHeading(source, sourceScale, sourceRotation, reference, referenceScale, referenceRotation, limits.MaxRestRotationDegrees);
         for (var joint = 0; joint < reference.JointCount; joint++)
         {
             var name = reference.Names[joint];
-            var sourceJoint = source.IndexOf(name);
+            if (IsSocket(name))
+                continue;
             var expected = RestInMeters(reference, joint, referenceScale, referenceRotation);
-            var actual = RestInMeters(source, sourceJoint, sourceScale, sourceRotation);
+            var actual = RestInMeters(source, source.IndexOf(name), sourceScale, sourceRotation);
             if (reference.Parents[joint] < 0)
             {
                 actual = actual with
@@ -278,510 +196,231 @@ public static class AnimationClipChecker
                     Rotation = Quaternion.Normalize(heading * actual.Rotation)
                 };
             }
-
-            if (checkProportions)
-            {
-                var offset = Vector3.Distance(expected.Translation, actual.Translation);
-                if (offset > limits.MaxRestOffsetMeters)
-                {
-                    issues.Add(new(
-                        string.Empty,
-                        AnimationCheckKind.SkeletonMismatch,
-                        name,
-                        0f,
-                        offset,
-                        limits.MaxRestOffsetMeters,
-                        "m",
-                        $"Joint '{name}' rest position differs by {offset:F4} m (limit {limits.MaxRestOffsetMeters:F4} m)."));
-                }
-            }
-
-            var scaleDelta = Vector3.Distance(expected.Scale, actual.Scale);
-            if (scaleDelta > limits.MaxRestScaleDelta)
-            {
-                issues.Add(new(
-                    string.Empty,
-                    AnimationCheckKind.SkeletonMismatch,
-                    name,
-                    0f,
-                    scaleDelta,
-                    limits.MaxRestScaleDelta,
-                    "scale",
-                    $"Joint '{name}' rest scale differs by {scaleDelta:F4} (limit {limits.MaxRestScaleDelta:F4})."));
-            }
-
-            var angleDegrees = AngleDegrees(expected.Rotation, actual.Rotation);
-            if (angleDegrees > limits.MaxRestRotationDegrees)
-            {
-                issues.Add(new(
-                    string.Empty,
-                    AnimationCheckKind.SkeletonMismatch,
-                    name,
-                    0f,
-                    angleDegrees,
-                    limits.MaxRestRotationDegrees,
-                    "deg",
-                    $"Joint '{name}' rest rotation differs by {angleDegrees:F2} deg (limit {limits.MaxRestRotationDegrees:F2} deg)."));
-            }
+            if (options.CheckRestPoseProportions)
+                AddExceeded(Mismatch(name, Vector3.Distance(expected.Translation, actual.Translation), limits.MaxRestOffsetMeters, "m"));
+            AddExceeded(Mismatch(name, Vector3.Distance(expected.Scale, actual.Scale), limits.MaxRestScaleDelta, "scale"));
+            AddExceeded(Mismatch(name, AngleDegrees(expected.Rotation, actual.Rotation), limits.MaxRestRotationDegrees, "deg"));
         }
-
         return [.. issues];
+
+        void AddExceeded(AnimationCheckMeasurement measurement)
+        {
+            if (!measurement.Passed)
+                issues.Add(measurement);
+        }
     }
 
-    private static AnimationClipCheckResult CheckClip(
-        Skeleton skeleton,
-        AnimationClip clip,
-        AnimationCheckOptions options,
-        in AnimationCheckLimits limits)
+    /// <summary>Checks how <paramref name="clip"/> moves <paramref name="skeleton"/>.</summary>
+    public static AnimationClipCheckResult Check(Skeleton skeleton, AnimationClip clip, AnimationCheckOptions? options = null)
     {
-        var issues = new List<AnimationCheckIssue>();
+        ArgumentNullException.ThrowIfNull(skeleton);
+        ArgumentNullException.ThrowIfNull(clip);
+        options ??= new();
+        var limits = options.Limits;
+        limits.Validate();
+
         if (clip.JointCount != skeleton.JointCount)
-        {
-            issues.Add(new(
-                clip.Name,
-                AnimationCheckKind.SkeletonMismatch,
-                null,
-                0f,
-                clip.JointCount,
-                skeleton.JointCount,
-                "joint",
-                $"Clip '{clip.Name}' targets {clip.JointCount} joints, but skeleton has {skeleton.JointCount}."));
-            return new(clip.Name, clip.Duration, false, [.. issues]);
-        }
-
+            return Broken(new(AnimationCheckKind.SkeletonMismatch, null, 0f, MathF.Abs(clip.JointCount - skeleton.JointCount), 0f, "joint count"));
         if (clip.Duration <= 0f || clip.Tracks.IsEmpty)
+            return Broken(new(AnimationCheckKind.EmptyClip, null, 0f, 1f, 0f, "clip"));
+
+        var samples = new Samples(skeleton, clip, limits.SampleRateHz);
+        if (samples.Broken is { } broken)
+            return Broken(broken);
+
+        var measurements = new List<AnimationCheckMeasurement>();
+        var root = skeleton.Humanoid[HumanoidBone.Hips] is >= 0 and var hips ? hips : skeleton.EvaluationOrder[0];
+        var travel = samples.Position(samples.Frames, root) - samples.Position(0, root);
+        travel.Y = 0f;
+        if (!options.AllowRootMotion)
         {
-            issues.Add(new(
-                clip.Name,
-                AnimationCheckKind.EmptyClip,
-                null,
-                0f,
-                clip.Duration,
-                0f,
-                "s",
-                $"Clip '{clip.Name}' has no duration or animation tracks."));
-            return new(clip.Name, clip.Duration, false, [.. issues]);
+            measurements.Add(new(AnimationCheckKind.UnexpectedRootDisplacement, skeleton.Names[root], clip.Duration,
+                travel.Length(), limits.MaxRootDriftMeters, "m"));
+            travel = Vector3.Zero;
         }
-
-        var jointCount = skeleton.JointCount;
-        var rootJoint = skeleton.Humanoid[HumanoidBone.Hips];
-        if (rootJoint < 0)
-            rootJoint = skeleton.EvaluationOrder[0];
-
-        var restModel = new Matrix4x4[jointCount];
-        SkeletonPose.ComputeModelTransforms(skeleton, skeleton.RestPose, restModel);
-        var extentLimit = MathF.Max(limits.MaxJointExtentMeters, ComputeHeight(restModel) * 2.5f);
-
-        var frames = Math.Max(4, (int)MathF.Ceiling(clip.Duration * limits.SampleRateHz));
-        var step = clip.Duration / frames;
-        var localSamples = new JointTransform[(frames + 1) * jointCount];
-        var modelPositions = new Vector3[(frames + 1) * jointCount];
-        var localScratch = new JointTransform[jointCount];
-        var modelScratch = new Matrix4x4[jointCount];
-
-        for (var frame = 0; frame <= frames; frame++)
-        {
-            var time = frame == frames ? clip.Duration : frame * step;
-            SkeletonPose.CopyRestPose(skeleton, localScratch);
-            clip.Sample(time, localScratch);
-            SkeletonPose.ComputeModelTransforms(skeleton, localScratch, modelScratch);
-
-            localScratch.CopyTo(localSamples.AsSpan(frame * jointCount, jointCount));
-            var rootPos = modelScratch[rootJoint].Translation;
-            for (var joint = 0; joint < jointCount; joint++)
-            {
-                var pos = modelScratch[joint].Translation;
-                modelPositions[frame * jointCount + joint] = pos;
-                var distance = Vector3.Distance(pos, rootPos);
-                if (!IsFinite(pos) || !float.IsFinite(modelScratch[joint].GetDeterminant()) || !(distance <= extentLimit))
-                {
-                    issues.Add(new(
-                        clip.Name,
-                        AnimationCheckKind.InvalidPose,
-                        skeleton.Names[joint],
-                        time,
-                        float.IsFinite(distance) ? distance : float.MaxValue,
-                        extentLimit,
-                        "m",
-                        $"Joint '{skeleton.Names[joint]}' has an invalid or exploded pose at {time:F3} s."));
-                    return new(clip.Name, clip.Duration, false, [.. issues]);
-                }
-            }
-        }
-
-        // Net horizontal root displacement check.
-        var startRoot = modelPositions[rootJoint];
-        var endRoot = modelPositions[frames * jointCount + rootJoint];
-        var rootDeltaXZ = new Vector3(endRoot.X - startRoot.X, 0f, endRoot.Z - startRoot.Z);
-        var rootDrift = rootDeltaXZ.Length();
-        if (!options.AllowRootMotion && rootDrift > limits.MaxRootDriftMeters)
-        {
-            issues.Add(new(
-                clip.Name,
-                AnimationCheckKind.UnexpectedRootDisplacement,
-                skeleton.Names[rootJoint],
-                clip.Duration,
-                rootDrift,
-                limits.MaxRootDriftMeters,
-                "m",
-                $"Root joint '{skeleton.Names[rootJoint]}' displaced {rootDrift:F3} m horizontally (limit {limits.MaxRootDriftMeters:F3} m)."));
-        }
-
-        // Loop seam position, rotation, and velocity continuity checks.
         if (options.IsLooping)
-        {
-            CheckLoopSeam(skeleton, clip, options.AllowRootMotion, rootJoint, frames, step, jointCount, localSamples, modelPositions, limits, issues);
-        }
+            CheckSeam(samples, travel, limits, measurements);
+        CheckMotion(samples, options.IsLooping, limits, measurements);
 
-        // Abrupt angular speed, angular acceleration and linear speed checks.
-        CheckMotionSmoothness(skeleton, clip, options.IsLooping, frames, step, jointCount, localSamples, modelPositions, limits, issues);
+        var velocity = options.AllowRootMotion ? Vector3.Zero
+            : options.ExpectedVelocity ?? (clip.Metadata is { IsValidated: true } metadata ? metadata.AverageVelocity : Vector3.Zero);
+        velocity.Y = 0f;
+        var ground = CheckFeet(samples, options.IsLooping, velocity, travel, limits, measurements);
+        return new(clip.Name, clip.Duration, [.. measurements], ground);
 
-        // Foot sliding during support phases.
-        var groundVelocity = options.ExpectedVelocity
-            ?? (!options.AllowRootMotion && clip.Metadata is { IsValidated: true } meta ? meta.AverageVelocity : Vector3.Zero);
-        if (options.AllowRootMotion)
-            groundVelocity = Vector3.Zero;
-        CheckFootSlide(skeleton, clip, options.IsLooping, frames, step, jointCount, restModel, modelPositions, groundVelocity, options.AllowRootMotion ? rootDeltaXZ : Vector3.Zero, limits, issues);
-
-        return new(clip.Name, clip.Duration, issues.Count == 0, [.. issues]);
+        AnimationClipCheckResult Broken(AnimationCheckMeasurement measurement) => new(clip.Name, clip.Duration, [measurement], null);
     }
 
-    private static void CheckLoopSeam(
-        Skeleton skeleton,
-        AnimationClip clip,
-        bool allowRootMotion,
-        int rootJoint,
-        int frames,
-        float step,
-        int jointCount,
-        JointTransform[] localSamples,
-        Vector3[] modelPositions,
-        in AnimationCheckLimits limits,
-        List<AnimationCheckIssue> issues)
+    private static void CheckSeam(Samples samples, Vector3 travel, in AnimationCheckLimits limits, List<AnimationCheckMeasurement> measurements)
     {
-        var maxPosGap = 0f;
-        var posJoint = -1;
-        var maxRotGap = 0f;
-        var rotJoint = -1;
-        var maxVelJump = 0f;
-        var velJoint = -1;
-
-        var startRoot = modelPositions[rootJoint];
-        var endRoot = modelPositions[frames * jointCount + rootJoint];
-        var horizontalShift = allowRootMotion
-            ? new Vector3(endRoot.X - startRoot.X, 0f, endRoot.Z - startRoot.Z)
-            : Vector3.Zero;
-
-        for (var joint = 0; joint < jointCount; joint++)
+        var position = new Peak(AnimationCheckKind.LoopSeamPosition, "m");
+        var rotation = new Peak(AnimationCheckKind.LoopSeamRotation, "deg");
+        var velocity = new Peak(AnimationCheckKind.LoopSeamVelocity, "m/s");
+        var last = samples.Frames;
+        for (var joint = 0; joint < samples.Joints; joint++)
         {
-            var startPos = modelPositions[joint];
-            var endPos = modelPositions[frames * jointCount + joint] - horizontalShift;
-            var posGap = Vector3.Distance(startPos, endPos);
-            if (posGap > limits.MaxSeamPositionMeters && posGap > maxPosGap)
-            {
-                maxPosGap = posGap;
-                posJoint = joint;
-            }
+            position.Add(joint, samples.Duration, Vector3.Distance(samples.Position(0, joint), samples.Position(last, joint) - travel), limits.MaxSeamPositionMeters);
+            rotation.Add(joint, samples.Duration, AngleDegrees(samples.Local(0, joint).Rotation, samples.Local(last, joint).Rotation), limits.MaxSeamRotationDegrees);
 
-            var rotGap = AngleDegrees(localSamples[joint].Rotation, localSamples[frames * jointCount + joint].Rotation);
-            if (rotGap > limits.MaxSeamRotationDegrees && rotGap > maxRotGap)
-            {
-                maxRotGap = rotGap;
-                rotJoint = joint;
-            }
-
-            var usualChange = 0f;
-            for (var frame = 1; frame < frames; frame++)
-            {
-                var prevVel = (modelPositions[frame * jointCount + joint] - modelPositions[(frame - 1) * jointCount + joint]) / step;
-                var nextVel = (modelPositions[(frame + 1) * jointCount + joint] - modelPositions[frame * jointCount + joint]) / step;
-                usualChange = MathF.Max(usualChange, Vector3.Distance(prevVel, nextVel));
-            }
-            var firstVel = (modelPositions[jointCount + joint] - modelPositions[joint]) / step;
-            var lastVel = (modelPositions[frames * jointCount + joint] - modelPositions[(frames - 1) * jointCount + joint]) / step;
-            var seamJump = Vector3.Distance(firstVel, lastVel);
-            var threshold = MathF.Max(limits.MaxSeamVelocityMetersPerSecond, usualChange * limits.SeamVelocityRatio);
-            if (seamJump > threshold && seamJump > maxVelJump)
-            {
-                maxVelJump = seamJump;
-                velJoint = joint;
-            }
+            // A foot changes speed a lot at every step, so each joint is compared with itself in the rest of the clip.
+            var usual = 0f;
+            for (var frame = 1; frame < last; frame++)
+                usual = MathF.Max(usual, Vector3.Distance(samples.Velocity(frame, joint), samples.Velocity(frame - 1, joint)));
+            velocity.Add(joint, samples.Duration, Vector3.Distance(samples.Velocity(0, joint), samples.Velocity(last - 1, joint)),
+                MathF.Max(limits.MaxSeamVelocityMetersPerSecond, usual * limits.SeamVelocityRatio));
         }
-
-        if (posJoint >= 0)
-        {
-            issues.Add(new(
-                clip.Name,
-                AnimationCheckKind.LoopSeamPosition,
-                skeleton.Names[posJoint],
-                clip.Duration,
-                maxPosGap,
-                limits.MaxSeamPositionMeters,
-                "m",
-                $"Loop seam position mismatch on '{skeleton.Names[posJoint]}': {maxPosGap:F4} m (limit {limits.MaxSeamPositionMeters:F4} m)."));
-        }
-
-        if (rotJoint >= 0)
-        {
-            issues.Add(new(
-                clip.Name,
-                AnimationCheckKind.LoopSeamRotation,
-                skeleton.Names[rotJoint],
-                clip.Duration,
-                maxRotGap,
-                limits.MaxSeamRotationDegrees,
-                "deg",
-                $"Loop seam rotation mismatch on '{skeleton.Names[rotJoint]}': {maxRotGap:F2} deg (limit {limits.MaxSeamRotationDegrees:F2} deg)."));
-        }
-
-        if (velJoint >= 0)
-        {
-            issues.Add(new(
-                clip.Name,
-                AnimationCheckKind.LoopSeamVelocity,
-                skeleton.Names[velJoint],
-                clip.Duration,
-                maxVelJump,
-                limits.MaxSeamVelocityMetersPerSecond,
-                "m/s",
-                $"Loop seam velocity jump on '{skeleton.Names[velJoint]}': {maxVelJump:F2} m/s (threshold {limits.MaxSeamVelocityMetersPerSecond:F2} m/s and {limits.SeamVelocityRatio:F2}x interior peak)."));
-        }
+        measurements.Add(position.ToMeasurement(samples.Skeleton));
+        measurements.Add(rotation.ToMeasurement(samples.Skeleton));
+        measurements.Add(velocity.ToMeasurement(samples.Skeleton));
     }
 
-    private static void CheckMotionSmoothness(
-        Skeleton skeleton,
-        AnimationClip clip,
-        bool isLooping,
-        int frames,
-        float step,
-        int jointCount,
-        JointTransform[] localSamples,
-        Vector3[] modelPositions,
-        in AnimationCheckLimits limits,
-        List<AnimationCheckIssue> issues)
+    private static void CheckMotion(Samples samples, bool isLooping, in AnimationCheckLimits limits, List<AnimationCheckMeasurement> measurements)
     {
-        var maxAngSpeed = 0f;
-        var maxAngSpeedJoint = -1;
-        var maxAngSpeedTime = 0f;
+        var speed = new Peak(AnimationCheckKind.AbruptAngularSpeed, "deg/s");
+        var acceleration = new Peak(AnimationCheckKind.AbruptAngularAcceleration, "deg/s^2");
+        var translation = new Peak(AnimationCheckKind.AbruptTranslation, "m/s");
+        var pop = new Peak(AnimationCheckKind.Pop, "deg");
+        var keyStep = Math.Max(1, (int)MathF.Round(samples.KeySpacing / samples.Step));
+        TryGetRootAbove(samples.Skeleton, out var scale, out _);
+        scale = MathF.Abs(scale);
 
-        var maxAngAccel = 0f;
-        var maxAngAccelJoint = -1;
-        var maxAngAccelTime = 0f;
-
-        var maxLinSpeed = 0f;
-        var maxLinSpeedJoint = -1;
-        var maxLinSpeedTime = 0f;
-
-        var angularVelocities = new Vector3[frames];
-
-        for (var joint = 0; joint < jointCount; joint++)
+        for (var joint = 0; joint < samples.Joints; joint++)
         {
-            for (var frame = 0; frame < frames; frame++)
+            var isRoot = samples.Skeleton.Parents[joint] < 0;
+            var previous = isLooping ? Turn(samples.Frames - 1, joint) : Turn(0, joint);
+            // A pop changes the turn speed one way at a key and back at the next. Natural movement takes longer to reverse.
+            for (var key = 0; key < samples.Frames; key += keyStep)
             {
-                var q0 = localSamples[frame * jointCount + joint].Rotation;
-                var q1 = localSamples[(frame + 1) * jointCount + joint].Rotation;
-                var omega = RotationVectorDegrees(q0, q1) / step;
-                angularVelocities[frame] = omega;
-                var angSpeed = omega.Length();
-                if (angSpeed > limits.MaxAngularSpeedDegreesPerSecond && angSpeed > maxAngSpeed)
-                {
-                    maxAngSpeed = angSpeed;
-                    maxAngSpeedJoint = joint;
-                    maxAngSpeedTime = (frame + 1) * step;
-                }
-
-                var linSpeed = Vector3.Distance(
-                    modelPositions[frame * jointCount + joint],
-                    modelPositions[(frame + 1) * jointCount + joint]) / step;
-                if (linSpeed > limits.MaxLinearSpeedMetersPerSecond && linSpeed > maxLinSpeed)
-                {
-                    maxLinSpeed = linSpeed;
-                    maxLinSpeedJoint = joint;
-                    maxLinSpeedTime = (frame + 1) * step;
-                }
+                var change = Change(key, joint);
+                var next = Change(key + keyStep, joint);
+                if (Vector3.Dot(change, next) < 0f)
+                    pop.Add(joint, key * samples.Step, MathF.Min(change.Length(), next.Length()) * samples.KeySpacing, limits.MaxPopDegrees);
             }
-
-            var accelStart = isLooping ? 0 : 1;
-            for (var i = accelStart; i < frames; i++)
+            for (var frame = 0; frame < samples.Frames; frame++)
             {
-                var prev = angularVelocities[i == 0 ? frames - 1 : i - 1];
-                var next = angularVelocities[i];
-                var accel = Vector3.Distance(prev, next) / step;
-                if (accel > limits.MaxAngularAccelerationDegreesPerSecondSquared && accel > maxAngAccel)
-                {
-                    maxAngAccel = accel;
-                    maxAngAccelJoint = joint;
-                    maxAngAccelTime = i * step;
-                }
+                var turn = Turn(frame, joint);
+                var end = (frame + 1) * samples.Step;
+                speed.Add(joint, end, turn.Length(), limits.MaxAngularSpeedDegreesPerSecond);
+                acceleration.Add(joint, frame * samples.Step, Vector3.Distance(turn, previous) / samples.KeySpacing, limits.MaxAngularAccelerationDegreesPerSecondSquared);
+                previous = turn;
+                var moved = isRoot
+                    ? samples.Velocity(frame, joint).Length()
+                    : Vector3.Distance(samples.Local(frame, joint).Translation, samples.Local(frame + 1, joint).Translation) * scale / samples.Step;
+                translation.Add(joint, end, moved, limits.MaxTranslationSpeedMetersPerSecond);
             }
         }
+        measurements.Add(speed.ToMeasurement(samples.Skeleton));
+        measurements.Add(acceleration.ToMeasurement(samples.Skeleton));
+        measurements.Add(translation.ToMeasurement(samples.Skeleton));
+        measurements.Add(pop.ToMeasurement(samples.Skeleton));
 
-        if (maxAngSpeedJoint >= 0)
+        // Change of turn speed at a key.
+        Vector3 Change(int frame, int joint)
         {
-            issues.Add(new(
-                clip.Name,
-                AnimationCheckKind.AbruptAngularSpeed,
-                skeleton.Names[maxAngSpeedJoint],
-                maxAngSpeedTime,
-                maxAngSpeed,
-                limits.MaxAngularSpeedDegreesPerSecond,
-                "deg/s",
-                $"Abrupt angular speed on '{skeleton.Names[maxAngSpeedJoint]}' at {maxAngSpeedTime:F3} s: {maxAngSpeed:F1} deg/s (limit {limits.MaxAngularSpeedDegreesPerSecond:F1} deg/s)."));
+            if (isLooping)
+                return Turn(frame % samples.Frames, joint) - Turn((frame + samples.Frames - 1) % samples.Frames, joint);
+            return frame <= 0 || frame >= samples.Frames ? Vector3.Zero : Turn(frame, joint) - Turn(frame - 1, joint);
         }
 
-        if (maxAngAccelJoint >= 0)
-        {
-            issues.Add(new(
-                clip.Name,
-                AnimationCheckKind.AbruptAngularAcceleration,
-                skeleton.Names[maxAngAccelJoint],
-                maxAngAccelTime,
-                maxAngAccel,
-                limits.MaxAngularAccelerationDegreesPerSecondSquared,
-                "deg/s^2",
-                $"Abrupt angular acceleration on '{skeleton.Names[maxAngAccelJoint]}' at {maxAngAccelTime:F3} s: {maxAngAccel:F1} deg/s^2 (limit {limits.MaxAngularAccelerationDegreesPerSecondSquared:F1} deg/s^2)."));
-        }
-
-        if (maxLinSpeedJoint >= 0)
-        {
-            issues.Add(new(
-                clip.Name,
-                AnimationCheckKind.AbruptLinearSpeed,
-                skeleton.Names[maxLinSpeedJoint],
-                maxLinSpeedTime,
-                maxLinSpeed,
-                limits.MaxLinearSpeedMetersPerSecond,
-                "m/s",
-                $"Abrupt linear speed on '{skeleton.Names[maxLinSpeedJoint]}' at {maxLinSpeedTime:F3} s: {maxLinSpeed:F2} m/s (limit {limits.MaxLinearSpeedMetersPerSecond:F2} m/s)."));
-        }
+        Vector3 Turn(int frame, int joint) =>
+            RotationVectorDegrees(samples.Local(frame, joint).Rotation, samples.Local(frame + 1, joint).Rotation) / samples.Step;
     }
 
-    private static void CheckFootSlide(
-        Skeleton skeleton,
-        AnimationClip clip,
-        bool isLooping,
-        int frames,
-        float step,
-        int jointCount,
-        Matrix4x4[] restModel,
-        Vector3[] modelPositions,
-        Vector3 groundVelocity,
-        Vector3 loopRootDeltaXZ,
-        in AnimationCheckLimits limits,
-        List<AnimationCheckIssue> issues)
+    private static float ShortestKeySpacing(AnimationClip clip)
     {
+        var shortest = float.PositiveInfinity;
+        foreach (var track in clip.Tracks)
+        {
+            if (track.Path != AnimationPath.Rotation)
+                continue;
+            var times = track.Times;
+            for (var key = 1; key < times.Length; key++)
+                shortest = MathF.Min(shortest, times[key] - times[key - 1]);
+        }
+        return shortest;
+    }
+
+    /// <summary>Measures how far each planted foot moves over the ground, and returns the velocity that would keep them still.</summary>
+    private static Vector3? CheckFeet(Samples samples, bool isLooping, Vector3 velocity, Vector3 travel, in AnimationCheckLimits limits, List<AnimationCheckMeasurement> measurements)
+    {
+        var skeleton = samples.Skeleton;
         var rig = skeleton.Humanoid;
-        ReadOnlySpan<(int Foot, int Toe)> feet =
-        [
-            (rig[HumanoidBone.LeftFoot], rig[HumanoidBone.LeftToe]),
-            (rig[HumanoidBone.RightFoot], rig[HumanoidBone.RightToe])
-        ];
-
-        var sampleCount = isLooping ? frames * 2 : frames + 1;
-        var minSupportSamples = Math.Max(2, (int)MathF.Ceiling(limits.MinSupportSeconds / step) + 1);
-        var travelXZ = new Vector3(groundVelocity.X, 0f, groundVelocity.Z);
-
-        foreach (var (foot, toe) in feet)
+        var rest = new Matrix4x4[skeleton.JointCount];
+        SkeletonPose.ComputeModelTransforms(skeleton, skeleton.RestPose, rest);
+        // Two laps, so that a support which crosses the seam is measured whole.
+        var count = isLooping ? samples.Frames * 2 : samples.Frames + 1;
+        var shortest = Math.Max(2, (int)MathF.Ceiling(limits.MinSupportSeconds / samples.Step) + 1);
+        var slide = new Peak(AnimationCheckKind.FootSlide, "m");
+        var speedsX = new List<float>();
+        var speedsZ = new List<float>();
+        foreach (var bone in (ReadOnlySpan<HumanoidBone>)[HumanoidBone.LeftFoot, HumanoidBone.LeftToe, HumanoidBone.RightFoot, HumanoidBone.RightToe])
         {
-            if (foot < 0)
+            var joint = rig[bone];
+            if (joint < 0)
+                continue;
+            // Packs place the sole a little above or below the ground, so heights are relative to the joint's own lowest point.
+            var ground = float.PositiveInfinity;
+            for (var frame = 0; frame <= samples.Frames; frame++)
+                ground = MathF.Min(ground, samples.Position(frame, joint).Y);
+            if (ground - rest[joint].Translation.Y > AirborneHeightMeters)
                 continue;
 
-            var footGround = float.PositiveInfinity;
-            var toeGround = float.PositiveInfinity;
-            for (var frame = 0; frame <= frames; frame++)
+            var start = -1;
+            for (var sample = 0; sample <= count; sample++)
             {
-                footGround = MathF.Min(footGround, modelPositions[frame * jointCount + foot].Y);
-                if (toe >= 0)
-                    toeGround = MathF.Min(toeGround, modelPositions[frame * jointCount + toe].Y);
-            }
-
-            // Skip feet that remain clearly airborne throughout the clip (e.g. jumps or swimming).
-            if (footGround - restModel[foot].Translation.Y > MathF.Max(0.1f, limits.MaxSupportHeightMeters * 3f))
-                continue;
-
-            var worstSlide = 0f;
-            var worstTime = 0f;
-            ReadOnlySpan<(int Joint, float Ground)> points = toe >= 0 && toe != foot
-                ? [(foot, footGround), (toe, toeGround)]
-                : [(foot, footGround)];
-
-            foreach (var (joint, groundY) in points)
-            {
-                var runStart = -1;
-                for (var s = 0; s <= sampleCount; s++)
+                if (sample < count && At(sample, joint).Y - ground <= limits.MaxSupportHeightMeters)
                 {
-                    var grounded = false;
-                    if (s < sampleCount)
-                    {
-                        var frame = isLooping ? s % frames : s;
-                        grounded = modelPositions[frame * jointCount + joint].Y - groundY <= limits.MaxSupportHeightMeters;
-                    }
-
-                    if (grounded && runStart < 0)
-                    {
-                        runStart = s;
-                    }
-                    else if (!grounded && runStart >= 0)
-                    {
-                        MeasureSupportRun(runStart, s, joint, frames, step, jointCount, isLooping, clip.Duration, modelPositions, travelXZ, loopRootDeltaXZ, minSupportSamples, ref worstSlide, ref worstTime);
-                        runStart = -1;
-                    }
+                    if (start < 0)
+                        start = sample;
+                    continue;
                 }
-            }
-
-            if (worstSlide > limits.MaxFootSlideMeters)
-            {
-                issues.Add(new(
-                    clip.Name,
-                    AnimationCheckKind.FootSlide,
-                    skeleton.Names[foot],
-                    worstTime,
-                    worstSlide,
-                    limits.MaxFootSlideMeters,
-                    "m",
-                    $"Foot '{skeleton.Names[foot]}' slides {worstSlide:F4} m during support at {worstTime:F3} s (limit {limits.MaxFootSlideMeters:F4} m)."));
+                if (start >= 0 && sample - start >= shortest)
+                    MeasureSupport(joint, start, sample, limits);
+                start = -1;
             }
         }
-    }
+        if (speedsX.Count == 0)
+            return null;
+        measurements.Add(slide.ToMeasurement(skeleton));
+        return new(-Median(speedsX), 0f, -Median(speedsZ));
 
-    private static void MeasureSupportRun(
-        int start,
-        int end,
-        int joint,
-        int frames,
-        float step,
-        int jointCount,
-        bool isLooping,
-        float duration,
-        Vector3[] modelPositions,
-        Vector3 travelXZ,
-        Vector3 loopRootDeltaXZ,
-        int minSupportSamples,
-        ref float worstSlide,
-        ref float worstTime)
-    {
-        if (end - start < minSupportSamples)
-            return;
-
-        var startFrame = isLooping ? start % frames : start;
-        var startLap = isLooping ? start / frames : 0;
-        var anchor = modelPositions[startFrame * jointCount + joint] + loopRootDeltaXZ * startLap + travelXZ * (start * step);
-        anchor.Y = 0f;
-
-        for (var s = start + 1; s < end; s++)
+        // Position in a model that stays in place for in-place clips and accumulates the laps of root motion.
+        Vector3 At(int sample, int joint)
         {
-            var frame = isLooping ? s % frames : s;
-            var lap = isLooping ? s / frames : 0;
-            var world = modelPositions[frame * jointCount + joint] + loopRootDeltaXZ * lap + travelXZ * (s * step);
-            world.Y = 0f;
-            var drift = Vector3.Distance(world, anchor);
-            if (drift > worstSlide)
+            var lap = isLooping ? sample / samples.Frames : 0;
+            return samples.Position(sample - lap * samples.Frames, joint) + travel * lap;
+        }
+
+        void MeasureSupport(int joint, int start, int end, in AnimationCheckLimits limits)
+        {
+            var points = new Vector2[end - start];
+            for (var i = 0; i < points.Length; i++)
             {
-                worstSlide = drift;
-                worstTime = (s * step) % MathF.Max(duration, 1e-6f);
+                var position = At(start + i, joint);
+                if (i > 0)
+                {
+                    var step = (position - At(start + i - 1, joint)) / samples.Step;
+                    speedsX.Add(step.X);
+                    speedsZ.Add(step.Z);
+                }
+                position += velocity * ((start + i) * samples.Step);
+                points[i] = new(position.X, position.Z);
+                for (var other = 0; other < i; other++)
+                    slide.Add(joint, (start + i) * samples.Step % samples.Duration, Vector2.Distance(points[i], points[other]), limits.MaxFootSlideMeters);
             }
         }
     }
+
+    private static float Median(List<float> values)
+    {
+        values.Sort();
+        return values[values.Count / 2];
+    }
+
+    private static AnimationCheckMeasurement Mismatch(string joint, float measured, float limit, string unit) =>
+        new(AnimationCheckKind.SkeletonMismatch, joint, 0f, measured, limit, unit);
+
+    private static bool IsSocket(string name) => name.StartsWith("Socket_", StringComparison.Ordinal);
 
     private static string? ParentName(Skeleton skeleton, int joint) =>
         skeleton.Parents[joint] is >= 0 and var parent ? skeleton.Names[parent] : null;
@@ -813,54 +452,111 @@ public static class AnimationClipChecker
             : rest with { Translation = rest.Translation * scale };
     }
 
-    private static Quaternion ComputeHeadingAlignment(
+    /// <summary>The turn around the vertical axis that gives the source the front of the reference. Identity when they differ in any other way.</summary>
+    private static Quaternion ComputeHeading(
         Skeleton source, float sourceScale, Quaternion sourceRotation,
         Skeleton reference, float referenceScale, Quaternion referenceRotation,
-        float maxRestRotationDegrees)
+        float maxDegrees)
     {
         var root = reference.EvaluationOrder[0];
-        var sourceRoot = source.IndexOf(reference.Names[root]);
         var expected = RestInMeters(reference, root, referenceScale, referenceRotation);
-        var actual = RestInMeters(source, sourceRoot, sourceScale, sourceRotation);
+        var actual = RestInMeters(source, source.IndexOf(reference.Names[root]), sourceScale, sourceRotation);
         var turn = Quaternion.Normalize(expected.Rotation * Quaternion.Inverse(actual.Rotation));
-        var limitSin = MathF.Sin(float.DegreesToRadians(MathF.Max(maxRestRotationDegrees, 0.01f) * 0.5f));
-        return new Vector2(turn.X, turn.Z).Length() < limitSin
+        return new Vector2(turn.X, turn.Z).Length() < MathF.Sin(float.DegreesToRadians(MathF.Max(maxDegrees, 0.01f) * 0.5f))
             ? Quaternion.Normalize(new Quaternion(0f, turn.Y, 0f, turn.W))
             : Quaternion.Identity;
     }
 
-    private static float ComputeHeight(Matrix4x4[] restModel)
-    {
-        var minY = float.PositiveInfinity;
-        var maxY = float.NegativeInfinity;
-        for (var i = 0; i < restModel.Length; i++)
-        {
-            var y = restModel[i].Translation.Y;
-            minY = MathF.Min(minY, y);
-            maxY = MathF.Max(maxY, y);
-        }
-        return float.IsFinite(maxY - minY) ? MathF.Max(0f, maxY - minY) : 0f;
-    }
-
-    private static float AngleDegrees(Quaternion a, Quaternion b)
-    {
-        var dot = MathF.Abs(Quaternion.Dot(Quaternion.Normalize(a), Quaternion.Normalize(b)));
-        return float.RadiansToDegrees(2f * MathF.Acos(Math.Clamp(dot, 0f, 1f)));
-    }
+    private static float AngleDegrees(Quaternion from, Quaternion to) => RotationVectorDegrees(from, to).Length();
 
     private static Vector3 RotationVectorDegrees(Quaternion from, Quaternion to)
     {
-        var delta = Quaternion.Normalize(Quaternion.Conjugate(from) * to);
+        var delta = Quaternion.Normalize(Quaternion.Conjugate(Quaternion.Normalize(from)) * to);
         if (delta.W < 0f)
             delta = -delta;
         var xyz = new Vector3(delta.X, delta.Y, delta.Z);
         var sinHalf = xyz.Length();
         if (sinHalf < 1e-6f)
             return Vector3.Zero;
-        var angle = 2f * MathF.Atan2(sinHalf, Math.Clamp(delta.W, -1f, 1f));
-        return xyz * (float.RadiansToDegrees(angle) / sinHalf);
+        return xyz * (float.RadiansToDegrees(2f * MathF.Atan2(sinHalf, delta.W)) / sinHalf);
     }
 
-    private static bool IsFinite(Vector3 value) =>
-        float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
+    /// <summary>Keeps the value closest to its limit, or furthest above it.</summary>
+    private sealed class Peak(AnimationCheckKind kind, string unit)
+    {
+        private float _share = -1f;
+        private int _joint;
+        private float _time;
+        private float _measured;
+        private float _limit;
+
+        public void Add(int joint, float time, float measured, float limit)
+        {
+            var share = limit > 0f ? measured / limit : measured;
+            if (share <= _share)
+                return;
+            (_share, _joint, _time, _measured, _limit) = (share, joint, time, measured, limit);
+        }
+
+        public AnimationCheckMeasurement ToMeasurement(Skeleton skeleton) =>
+            new(kind, skeleton.Names[_joint], _time, _measured, _limit, unit);
+    }
+
+    private sealed class Samples
+    {
+        private readonly JointTransform[] _local;
+        private readonly Vector3[] _positions;
+
+        public Samples(Skeleton skeleton, AnimationClip clip, float rate)
+        {
+            Skeleton = skeleton;
+            Clip = clip;
+            // A landing foot or a snap falls on a key, and samples beside that key would blur it.
+            var spacing = Math.Clamp(ShortestKeySpacing(clip), ShortestSpacing, LongestSpacing);
+            var samplesPerKey = MathF.Max(1f, MathF.Ceiling(spacing * rate - 0.01f));
+            Frames = Math.Max(4, (int)MathF.Round(MathF.Ceiling(clip.Duration / spacing - 0.01f) * samplesPerKey));
+            Step = clip.Duration / Frames;
+            KeySpacing = MathF.Max(Step, spacing);
+            _local = new JointTransform[(Frames + 1) * Joints];
+            _positions = new Vector3[_local.Length];
+            var root = skeleton.EvaluationOrder[0];
+            var model = new Matrix4x4[Joints];
+            for (var frame = 0; frame <= Frames; frame++)
+            {
+                var time = frame == Frames ? clip.Duration : frame * Step;
+                var local = _local.AsSpan(frame * Joints, Joints);
+                SkeletonPose.CopyRestPose(skeleton, local);
+                clip.Sample(time, local);
+                SkeletonPose.ComputeModelTransforms(skeleton, local, model);
+                for (var joint = 0; joint < Joints; joint++)
+                {
+                    _positions[frame * Joints + joint] = model[joint].Translation;
+                    var distance = Vector3.Distance(model[joint].Translation, model[root].Translation);
+                    if (Broken is null && (!(distance <= MaxJointExtentMeters) || !float.IsFinite(model[joint].GetDeterminant())))
+                    {
+                        // Reports must stay valid JSON, which has no infinity.
+                        Broken = new(AnimationCheckKind.InvalidPose, skeleton.Names[joint], time,
+                            float.IsFinite(distance) && distance > MaxJointExtentMeters ? distance : float.MaxValue, MaxJointExtentMeters, "m");
+                    }
+                }
+            }
+        }
+
+        public Skeleton Skeleton { get; }
+        public AnimationClip Clip { get; }
+        public int Joints => Skeleton.JointCount;
+        public int Frames { get; }
+        public float Step { get; }
+        /// <summary>
+        /// Between keys the speed is constant and all of its change falls on the key. Dividing by this time instead of
+        /// the step makes the same movement measure the same at 30 and at 60 keys per second.
+        /// </summary>
+        public float KeySpacing { get; }
+        public float Duration => Clip.Duration;
+        /// <summary>The first pose that cannot be measured.</summary>
+        public AnimationCheckMeasurement? Broken { get; }
+        public Vector3 Position(int frame, int joint) => _positions[frame * Joints + joint];
+        public JointTransform Local(int frame, int joint) => _local[frame * Joints + joint];
+        public Vector3 Velocity(int frame, int joint) => (Position(frame + 1, joint) - Position(frame, joint)) / Step;
+    }
 }

@@ -12,6 +12,7 @@ namespace Smoke.Platform.Tests;
 
 public sealed class AnimationCheckTests : IDisposable
 {
+    private const float Speed = 1.2f;
     private readonly string _root = Directory.CreateTempSubdirectory("smoke-anim-check-").FullName;
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
@@ -21,201 +22,217 @@ public sealed class AnimationCheckTests : IDisposable
     private string At(string name) => Path.Combine(_root, name);
 
     [Fact]
-    public void GoodIdleWalkAndRootMotionClipsPassApiAndCli()
+    public void GoodClipsPass()
     {
         var skeleton = BuildHumanoid();
-        var idle = BuildIdleClip(skeleton);
-        var walk = BuildInPlaceWalkClip(skeleton, speed: 1.2f, duration: 1f);
-        var rootMotion = BuildRootMotionWalkClip(skeleton, speed: 1.2f, duration: 1f);
-
-        Assert.True(AnimationClipChecker.Check(skeleton, [idle]).Passed);
-        var walkReport = AnimationClipChecker.Check(skeleton, [walk], options: new() { ExpectedVelocity = new Vector3(0f, 0f, 1.2f) });
-        Assert.True(walkReport.Passed, FormatIssues(walkReport));
-        var rootReport = AnimationClipChecker.Check(skeleton, [rootMotion], options: new() { AllowRootMotion = true });
-        Assert.True(rootReport.Passed, FormatIssues(rootReport));
-
-        // Walk clip with validated metadata passes without explicit ExpectedVelocity.
-        var walkWithMeta = walk.WithMetadata(new ClipMotionMetadata(true, 1.2f, new Vector3(0f, 0f, 1.2f), [], [], []));
-        Assert.True(AnimationClipChecker.Check(skeleton, [walkWithMeta]).Passed);
-
-        // Save GLB, .smanim and .smchar and verify CLI returns exit code 0.
-        var glbPath = At("walk.glb");
-        WriteHumanoidGlb(glbPath, skeleton, [walk]);
-        var (cookExit, _, cookError) = SmokeCliTests.Run("animation", "cook", glbPath, "--out", At("walk.smanim"));
-        Assert.True(cookExit == ExitCodes.Success, cookError);
-
-        var charPath = At("character.smchar");
-        WriteCharacter(charPath, skeleton, [idle]);
-
-        foreach (var (file, extra) in (ReadOnlySpan<(string, string[])>)
-                 [
-                     (glbPath, ["--speed", "1.2", "--reference", glbPath]),
-                     (At("walk.smanim"), ["--speed", "1.2", "--reference", glbPath]),
-                     (charPath, ["--clip", "Idle"])
-                 ])
-        {
-            var reportPath = At($"report-{Path.GetExtension(file).TrimStart('.')}.json");
-            string[] args = ["animation", "check", file, "--report", reportPath, .. extra];
-            var (exitCode, output, error) = SmokeCliTests.Run(args);
-            Assert.True(exitCode == ExitCodes.Success, $"file={file} exit={exitCode} error={error} out={output}");
-            Assert.True(File.Exists(reportPath));
-            using var doc = JsonDocument.Parse(output);
-            Assert.Equal(1, doc.RootElement.GetProperty("schemaVersion").GetInt32());
-            Assert.Equal("animation-check", doc.RootElement.GetProperty("kind").GetString());
-            Assert.True(doc.RootElement.GetProperty("passed").GetBoolean());
-            Assert.Equal(Path.GetFileName(file), doc.RootElement.GetProperty("input").GetString());
-        }
+        AssertIssues(AnimationClipChecker.Check(skeleton, BuildIdleClip(skeleton)));
+        var walk = BuildInPlaceWalkClip(skeleton, Speed, 1f);
+        var result = AnimationClipChecker.Check(skeleton, walk, new() { ExpectedVelocity = new(0f, 0f, Speed) });
+        AssertIssues(result);
+        Assert.Equal(Speed, result.GroundVelocity!.Value.Z, 2);
+        AssertIssues(AnimationClipChecker.Check(skeleton, walk.WithMetadata(new(true, Speed, new(0f, 0f, Speed), [], [], []))));
+        AssertIssues(AnimationClipChecker.Check(skeleton, BuildRootMotionWalkClip(skeleton, Speed, 1f), new() { AllowRootMotion = true }));
     }
 
     [Fact]
-    public void FootSlideIsDetectedOnGroundAndForWrongSpeed()
+    public void ASlidingFootIsFoundWithItsJointAndTime()
     {
         var skeleton = BuildHumanoid();
-        var sliding = BuildSlidingFootClip(skeleton, slideDistance: 0.12f);
-        var report = AnimationClipChecker.Check(skeleton, [sliding]);
-        var issue = Assert.Single(report.Clips[0].Issues, static i => i.Kind == AnimationCheckKind.FootSlide);
-        Assert.Equal("Foot.L", issue.Bone);
-        Assert.True(issue.Measured > issue.Limit);
+        var slide = Assert.Single(Issues(AnimationClipChecker.Check(skeleton, BuildSlidingFootClip(skeleton, 0.12f))));
+        Assert.Equal(AnimationCheckKind.FootSlide, slide.Kind);
+        Assert.True(slide.Joint is "Foot.L" or "Toe.L");
+        Assert.Equal(0.12f, slide.Measured, 3);
+        Assert.Equal(0.5f, slide.TimeSeconds, 1);
 
-        // Clean in-place walk checked with wrong expected speed fails FootSlide.
-        var walk = BuildInPlaceWalkClip(skeleton, speed: 1.2f, duration: 1f);
-        var mismatch = AnimationClipChecker.Check(skeleton, [walk], options: new() { ExpectedVelocity = new Vector3(0f, 0f, 2.0f) });
-        Assert.Contains(mismatch.Clips[0].Issues, static i => i.Kind == AnimationCheckKind.FootSlide);
-
-        // CLI returns exit code 1 with structured JSON issue.
-        var glbPath = At("sliding.glb");
-        WriteHumanoidGlb(glbPath, skeleton, [sliding]);
-        var (exitCode, output, error) = SmokeCliTests.Run("animation", "check", glbPath);
-        Assert.True(exitCode == ExitCodes.Failed, $"exit={exitCode} err={error}");
-        using var doc = JsonDocument.Parse(output);
-        Assert.False(doc.RootElement.GetProperty("passed").GetBoolean());
-        var first = doc.RootElement.GetProperty("issues").EnumerateArray().First(static e => e.GetProperty("kind").GetString() == "FootSlide");
-        Assert.Equal("SlidingFoot", first.GetProperty("clip").GetString());
-        Assert.Equal("Foot.L", first.GetProperty("bone").GetString());
-        Assert.True(first.GetProperty("measured").GetSingle() > first.GetProperty("limit").GetSingle());
+        // The same walk slides when the game moves the character at another speed, and the report says which one fits.
+        var walk = BuildInPlaceWalkClip(skeleton, Speed, 1f);
+        var wrong = AnimationClipChecker.Check(skeleton, walk, new() { ExpectedVelocity = new(0f, 0f, 2f) });
+        AssertIssues(wrong, AnimationCheckKind.FootSlide);
+        Assert.Equal(Speed, wrong.GroundVelocity!.Value.Z, 2);
     }
 
     [Fact]
-    public void AbruptAngularMotionIsDetected()
+    public void FeetThatCannotBeMeasuredAreNotReportedAsGood()
     {
-        var skeleton = BuildHumanoid();
-        var snap = BuildAbruptSnapClip(skeleton);
-        var report = AnimationClipChecker.Check(skeleton, [snap], options: new() { IsLooping = false });
-        Assert.False(report.Passed);
-        Assert.Contains(report.Clips[0].Issues, static i => i.Kind == AnimationCheckKind.AbruptAngularSpeed && i.Bone == "Head");
-        Assert.Contains(report.Clips[0].Issues, static i => i.Kind == AnimationCheckKind.AbruptAngularAcceleration && i.Bone == "Head");
+        var unknown = BuildHumanoid(mixamoNames: true);
+        var result = AnimationClipChecker.Check(unknown, BuildSlidingFootClip(unknown, 0.12f, "mixamorig:LeftFoot"));
+        Assert.DoesNotContain(result.Measurements, static m => m.Kind == AnimationCheckKind.FootSlide);
+        Assert.Null(result.GroundVelocity);
     }
 
     [Fact]
-    public void BadLoopSeamsAreDetected()
+    public void AbruptMotionIsFound()
     {
         var skeleton = BuildHumanoid();
+        var once = new AnimationCheckOptions { IsLooping = false };
+        var snap = AnimationClipChecker.Check(skeleton, BuildAbruptSnapClip(skeleton), once);
+        Assert.Contains(Issues(snap), static i => i is { Kind: AnimationCheckKind.AbruptAngularSpeed, Joint: "Head" });
+        Assert.Contains(Issues(snap), static i => i is { Kind: AnimationCheckKind.AbruptAngularAcceleration, Joint: "Head" });
 
-        // Position & rotation discontinuity.
+        // A jump between two keys is visible long before it is fast.
+        var pop = Assert.Single(Issues(AnimationClipChecker.Check(skeleton, BuildNod(skeleton, 60, badKey: 20, jumpDegrees: 9f), once)));
+        Assert.Equal((AnimationCheckKind.Pop, "Head"), (pop.Kind, pop.Joint));
+        Assert.Equal(20f / 60f, pop.TimeSeconds, 1);
+
+        var jump = new AnimationClip("Jump", skeleton.JointCount, [new(skeleton.IndexOf("Hips"), AnimationPath.Translation, AnimationInterpolation.Linear,
+            [0f, 0.5f, 0.52f, 1f], [new(0f, 1f, 0f, 0f), new(0f, 1f, 0f, 0f), new(0f, 1.3f, 0f, 0f), new(0f, 1f, 0f, 0f)])]);
+        AssertIssues(AnimationClipChecker.Check(skeleton, jump, once), AnimationCheckKind.AbruptTranslation);
+    }
+
+    [Fact]
+    public void TheSameMovementMeasuresTheSameAtAnyKeyRate()
+    {
+        var skeleton = BuildHumanoid();
+        var at30 = Acceleration(30);
+        Assert.InRange(at30, 1000f, 2000f);
+        foreach (var rate in (ReadOnlySpan<int>)[24, 60, 75])
+            Assert.InRange(Acceleration(rate) / at30, 0.9f, 1.1f);
+
+        float Acceleration(int rate) => AnimationClipChecker.Check(skeleton, BuildNod(skeleton, rate), new() { IsLooping = false })
+            .Measurements.Single(static m => m.Kind == AnimationCheckKind.AbruptAngularAcceleration).Measured;
+    }
+
+    [Fact]
+    public void BadLoopSeamsAreFoundOnlyInLoops()
+    {
+        var skeleton = BuildHumanoid();
         var cut = BuildBadSeamClip(skeleton);
-        var cutReport = AnimationClipChecker.Check(skeleton, [cut], options: new() { IsLooping = true });
-        Assert.Contains(cutReport.Clips[0].Issues, static i => i.Kind == AnimationCheckKind.LoopSeamPosition);
-        Assert.Contains(cutReport.Clips[0].Issues, static i => i.Kind == AnimationCheckKind.LoopSeamRotation && i.Bone == "Chest");
-        // Disabling loop skips seam checks.
-        var nonLoopReport = AnimationClipChecker.Check(skeleton, [cut], options: new() { IsLooping = false });
-        Assert.DoesNotContain(nonLoopReport.Clips[0].Issues, static i => i.Kind is AnimationCheckKind.LoopSeamPosition or AnimationCheckKind.LoopSeamRotation);
+        var issues = Issues(AnimationClipChecker.Check(skeleton, cut));
+        Assert.Contains(issues, static i => i.Kind == AnimationCheckKind.LoopSeamPosition);
+        Assert.Contains(issues, static i => i is { Kind: AnimationCheckKind.LoopSeamRotation, Joint: "Chest" });
+        AssertIssues(AnimationClipChecker.Check(skeleton, cut, new() { IsLooping = false }));
 
-        // Velocity kink: start and end poses are identical, velocity jumps at seam.
-        var kink = BuildVelocityKinkClip(skeleton);
-        var kinkReport = AnimationClipChecker.Check(skeleton, [kink], options: new() { IsLooping = true });
-        Assert.Contains(kinkReport.Clips[0].Issues, static i => i.Kind == AnimationCheckKind.LoopSeamVelocity);
-        Assert.DoesNotContain(kinkReport.Clips[0].Issues, static i => i.Kind == AnimationCheckKind.LoopSeamPosition);
+        // Both ends have the same pose but opposite speeds.
+        AssertIssues(AnimationClipChecker.Check(skeleton, BuildVelocityKinkClip(skeleton)), AnimationCheckKind.LoopSeamVelocity);
     }
 
     [Fact]
-    public void UnexpectedRootDisplacementIsDetected()
+    public void UnexpectedRootDisplacementIsFound()
     {
         var skeleton = BuildHumanoid();
-        var walk = BuildRootMotionWalkClip(skeleton, speed: 1.2f, duration: 1f);
-        var report = AnimationClipChecker.Check(skeleton, [walk], options: new() { AllowRootMotion = false, IsLooping = false });
-        var issue = Assert.Single(report.Clips[0].Issues, static i => i.Kind == AnimationCheckKind.UnexpectedRootDisplacement);
-        Assert.Equal("Hips", issue.Bone);
-        Assert.True(issue.Measured > 1.0f);
+        var issue = Assert.Single(Issues(AnimationClipChecker.Check(skeleton, BuildRootMotionWalkClip(skeleton, Speed, 1f), new() { IsLooping = false })));
+        Assert.Equal((AnimationCheckKind.UnexpectedRootDisplacement, "Hips"), (issue.Kind, issue.Joint));
+        Assert.Equal(Speed, issue.Measured, 3);
     }
 
     [Fact]
-    public void SkeletonMismatchesAreDetectedAndProportionsCanBeIgnored()
+    public void UnusableClipsAreReported()
+    {
+        var skeleton = BuildHumanoid();
+        AssertIssues(AnimationClipChecker.Check(skeleton, new("Empty", skeleton.JointCount, [])), AnimationCheckKind.EmptyClip);
+        AssertIssues(AnimationClipChecker.Check(skeleton, new("Other", 3, BuildIdleClip(skeleton).Tracks[..0])), AnimationCheckKind.SkeletonMismatch);
+        var far = new AnimationClip("Far", skeleton.JointCount, [new(skeleton.IndexOf("Head"), AnimationPath.Translation, AnimationInterpolation.Linear,
+            [0f, 1f], [Vector4.Zero, new(0f, 50f, 0f, 0f)])]);
+        AssertIssues(AnimationClipChecker.Check(skeleton, far), AnimationCheckKind.InvalidPose);
+    }
+
+    [Fact]
+    public void SkeletonsAreComparedByNameParentAndRestPose()
     {
         var reference = BuildHumanoid();
-        var missing = BuildHumanoid(skipBone: "Head");
-        var reparented = BuildHumanoid(reparentChestToHips: true);
-        var rotated = BuildHumanoid(rotateHeadDeg: 15f);
+        Assert.Empty(AnimationClipChecker.CompareSkeletons(BuildHumanoid(), reference));
+        Assert.Contains(AnimationClipChecker.CompareSkeletons(BuildHumanoid(skipBone: "Head"), reference), static i => i is { Joint: "Head", Unit: "missing joint" });
+        Assert.Contains(AnimationClipChecker.CompareSkeletons(reference, BuildHumanoid(skipBone: "Head")), static i => i is { Joint: "Head", Unit: "extra joint" });
+        Assert.Contains(AnimationClipChecker.CompareSkeletons(BuildHumanoid(reparentChestToHips: true), reference), static i => i is { Joint: "Chest", Unit: "other parent" });
+        Assert.Contains(AnimationClipChecker.CompareSkeletons(BuildHumanoid(rotateHeadDeg: 15f), reference), static i => i is { Joint: "Head", Unit: "deg" });
         var taller = BuildHumanoid(legScale: 1.2f);
-
-        Assert.Contains(AnimationClipChecker.CheckSkeletonCompatibility(missing, reference),
-            static i => i.Kind == AnimationCheckKind.SkeletonMismatch && i.Bone == "Head");
-        Assert.Contains(AnimationClipChecker.CheckSkeletonCompatibility(reparented, reference),
-            static i => i.Kind == AnimationCheckKind.SkeletonMismatch && i.Bone == "Chest");
-        Assert.Contains(AnimationClipChecker.CheckSkeletonCompatibility(rotated, reference),
-            static i => i.Kind == AnimationCheckKind.SkeletonMismatch && i.Bone == "Head");
-        Assert.Contains(AnimationClipChecker.CheckSkeletonCompatibility(taller, reference),
-            static i => i.Kind == AnimationCheckKind.SkeletonMismatch);
-        Assert.Empty(AnimationClipChecker.CheckSkeletonCompatibility(taller, reference, new() { CheckRestPoseProportions = false }));
+        Assert.NotEmpty(AnimationClipChecker.CompareSkeletons(taller, reference));
+        Assert.Empty(AnimationClipChecker.CompareSkeletons(taller, reference, new() { CheckRestPoseProportions = false }));
     }
 
     [Fact]
-    public void ConfigurableLimitsAndRigProfileWork()
+    public void TheCommandReportsSourceAndCookedFiles()
     {
         var skeleton = BuildHumanoid();
-        var sliding = BuildSlidingFootClip(skeleton, slideDistance: 0.04f);
-        Assert.False(AnimationClipChecker.Check(skeleton, [sliding]).Passed);
-        Assert.True(AnimationClipChecker.Check(skeleton, [sliding], options: new()
+        var glb = At("walk.glb");
+        WriteHumanoidGlb(glb, skeleton, [BuildInPlaceWalkClip(skeleton, Speed, 1f)]);
+        var (cooked, _, cookError) = SmokeCliTests.Run("animation", "cook", glb, "--out", At("walk.smanim"));
+        Assert.True(cooked == ExitCodes.Success, cookError);
+        WriteCharacter(At("character.smchar"), skeleton, [BuildIdleClip(skeleton)]);
+
+        foreach (var (file, extra) in (ReadOnlySpan<(string, string[])>)
+                 [(glb, ["--speed", "1.2", "--reference", glb]), (At("walk.smanim"), ["--velocity", "0,1.2", "--reference", glb]), (At("character.smchar"), ["--clip", "Idle"])])
         {
-            Limits = new AnimationCheckLimits { MaxFootSlideMeters = 0.1f }
-        }).Passed);
+            var (exit, output, error) = SmokeCliTests.Run(["animation", "check", file, "--report", At("report.json"), .. extra]);
+            Assert.True(exit == ExitCodes.Success, error + output);
+            using var report = JsonDocument.Parse(File.ReadAllText(At("report.json")));
+            Assert.True(report.RootElement.GetProperty("passed").GetBoolean());
+            Assert.Empty(report.RootElement.GetProperty("issues").EnumerateArray());
+            Assert.NotEmpty(report.RootElement.GetProperty("clips")[0].GetProperty("measurements").EnumerateArray());
+        }
 
-        var glbPath = At("alias.glb");
-        var aliased = BuildHumanoid(useCustomNames: true);
-        var aliasedSlide = BuildSlidingFootClip(aliased, slideDistance: 0.1f, leftFootName: "custom_foot_l");
-        WriteHumanoidGlb(glbPath, aliased, [aliasedSlide]);
-        var profilePath = At("profile.json");
-        File.WriteAllText(profilePath, """
-            {
-              "Hips": ["custom_hips"],
-              "LeftFoot": ["custom_foot_l"],
-              "LeftToe": ["custom_toe_l"],
-              "RightFoot": ["custom_foot_r"],
-              "RightToe": ["custom_toe_r"]
-            }
-            """);
-        var (exitCode, output, error) = SmokeCliTests.Run("animation", "check", glbPath, "--rig-profile", profilePath);
-        Assert.True(exitCode == ExitCodes.Failed, $"exit={exitCode} err={error}");
-        Assert.Contains("custom_foot_l", output, StringComparison.Ordinal);
-
-        // Mutually exclusive --speed and --velocity returns exit code 2.
-        var (badExit, _, _) = SmokeCliTests.Run("animation", "check", glbPath, "--speed", "1", "--velocity", "0,1");
-        Assert.Equal(ExitCodes.InvalidArgumentsOrInput, badExit);
+        Assert.Equal(ExitCodes.InvalidArgumentsOrInput, SmokeCliTests.Run("animation", "check", glb, "--speed", "1", "--velocity", "0,1").ExitCode);
+        Assert.Equal(ExitCodes.InvalidArgumentsOrInput, SmokeCliTests.Run("animation", "check", glb, "--clip", "None").ExitCode);
     }
 
-    private static string FormatIssues(AnimationCheckReport report) =>
-        string.Join("; ", report.SkeletonIssues.Concat(report.Clips.SelectMany(static c => c.Issues)).Select(static i => $"{i.Kind}:{i.Bone}:{i.Message}"));
+    [Fact]
+    public void TheCommandFailsWithTheDefectOfACommonRig()
+    {
+        var skeleton = BuildHumanoid(mixamoNames: true);
+        var glb = At("slide.glb");
+        WriteHumanoidGlb(glb, skeleton, [BuildSlidingFootClip(skeleton, 0.1f, "mixamorig:LeftFoot")]);
+        var (exit, output, _) = SmokeCliTests.Run("animation", "check", glb);
+        Assert.Equal(ExitCodes.Failed, exit);
+        using var report = JsonDocument.Parse(output);
+        var issue = Assert.Single(report.RootElement.GetProperty("issues").EnumerateArray());
+        Assert.Equal("SlidingFoot", issue.GetProperty("clip").GetString());
+        Assert.Equal("FootSlide", issue.GetProperty("kind").GetString());
+        Assert.StartsWith("mixamorig:Left", issue.GetProperty("joint").GetString(), StringComparison.Ordinal);
+        Assert.Equal(0.1f, issue.GetProperty("measured").GetSingle(), 3);
+        Assert.Equal(0.025f, issue.GetProperty("limit").GetSingle(), 3);
+        Assert.Equal(ExitCodes.Success, SmokeCliTests.Run("animation", "check", glb, "--max-foot-slide", "0.2").ExitCode);
+
+        // Joints renamed by the profile are no longer feet, which the command says instead of passing in silence.
+        File.WriteAllText(At("profile.json"), """{ "LeftFoot": ["a"], "RightFoot": ["a"], "LeftToe": ["a"], "RightToe": ["a"] }""");
+        var unknown = SmokeCliTests.Run("animation", "check", glb, "--rig-profile", At("profile.json"));
+        Assert.Equal(ExitCodes.Success, unknown.ExitCode);
+        Assert.Contains("were not checked", unknown.Error, StringComparison.Ordinal);
+    }
+
+    private static AnimationCheckMeasurement[] Issues(AnimationClipCheckResult result) => Array.FindAll(result.Measurements, static m => !m.Passed);
+
+    private static void AssertIssues(AnimationClipCheckResult result, params AnimationCheckKind[] expected)
+    {
+        Assert.Equal(expected, Issues(result).Select(static i => i.Kind));
+        Assert.Equal(expected.Length == 0, result.Passed);
+    }
+
+    /// <summary>A slow nod of one second, optionally with a jump to another angle.</summary>
+    private static AnimationClip BuildNod(Skeleton skeleton, int rate, int badKey = -1, float jumpDegrees = 0f)
+    {
+        var times = new float[rate + 1];
+        var values = new Vector4[rate + 1];
+        for (var key = 0; key <= rate; key++)
+        {
+            times[key] = key / (float)rate;
+            var degrees = 40f * MathF.Sin(times[key] * MathF.Tau) + (badKey >= 0 && key >= badKey ? jumpDegrees : 0f);
+            var rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitX, float.DegreesToRadians(degrees));
+            values[key] = new(rotation.X, rotation.Y, rotation.Z, rotation.W);
+        }
+        return new("Nod", skeleton.JointCount, [new(skeleton.IndexOf("Head"), AnimationPath.Rotation, AnimationInterpolation.Linear, times, values)]);
+    }
 
     private static Skeleton BuildHumanoid(
         string? skipBone = null,
         bool reparentChestToHips = false,
         float rotateHeadDeg = 0f,
         float legScale = 1f,
-        bool useCustomNames = false)
+        bool mixamoNames = false)
     {
         var specs = new List<(string Name, string? Parent, Vector3 Pos, Quaternion Rot)>
         {
-            (useCustomNames ? "custom_hips" : "Hips", null, new(0f, 1.0f * legScale, 0f), Quaternion.Identity),
-            ("Spine", useCustomNames ? "custom_hips" : "Hips", new(0f, 0.2f, 0f), Quaternion.Identity),
-            ("Chest", reparentChestToHips ? (useCustomNames ? "custom_hips" : "Hips") : "Spine", new(0f, 0.25f, 0f), Quaternion.Identity),
+            (mixamoNames ? "mixamorig:Hips" : "Hips", null, new(0f, 1.0f * legScale, 0f), Quaternion.Identity),
+            ("Spine", mixamoNames ? "mixamorig:Hips" : "Hips", new(0f, 0.2f, 0f), Quaternion.Identity),
+            ("Chest", reparentChestToHips ? (mixamoNames ? "mixamorig:Hips" : "Hips") : "Spine", new(0f, 0.25f, 0f), Quaternion.Identity),
             ("Head", "Chest", new(0f, 0.25f, 0f), rotateHeadDeg == 0f ? Quaternion.Identity : Quaternion.CreateFromAxisAngle(Vector3.UnitY, float.DegreesToRadians(rotateHeadDeg))),
-            ("UpperLeg.L", useCustomNames ? "custom_hips" : "Hips", new(0.1f, -0.05f, 0f), Quaternion.Identity),
+            ("UpperLeg.L", mixamoNames ? "mixamorig:Hips" : "Hips", new(0.1f, -0.05f, 0f), Quaternion.Identity),
             ("LowerLeg.L", "UpperLeg.L", new(0f, -0.45f * legScale, 0f), Quaternion.Identity),
-            (useCustomNames ? "custom_foot_l" : "Foot.L", "LowerLeg.L", new(0f, -0.45f * legScale, 0f), Quaternion.Identity),
-            (useCustomNames ? "custom_toe_l" : "Toe.L", useCustomNames ? "custom_foot_l" : "Foot.L", new(0f, -0.05f, 0.15f), Quaternion.Identity),
-            ("UpperLeg.R", useCustomNames ? "custom_hips" : "Hips", new(-0.1f, -0.05f, 0f), Quaternion.Identity),
+            (mixamoNames ? "mixamorig:LeftFoot" : "Foot.L", "LowerLeg.L", new(0f, -0.45f * legScale, 0f), Quaternion.Identity),
+            (mixamoNames ? "mixamorig:LeftToeBase" : "Toe.L", mixamoNames ? "mixamorig:LeftFoot" : "Foot.L", new(0f, -0.05f, 0.15f), Quaternion.Identity),
+            ("UpperLeg.R", mixamoNames ? "mixamorig:Hips" : "Hips", new(-0.1f, -0.05f, 0f), Quaternion.Identity),
             ("LowerLeg.R", "UpperLeg.R", new(0f, -0.45f * legScale, 0f), Quaternion.Identity),
-            (useCustomNames ? "custom_foot_r" : "Foot.R", "LowerLeg.R", new(0f, -0.45f * legScale, 0f), Quaternion.Identity),
-            (useCustomNames ? "custom_toe_r" : "Toe.R", useCustomNames ? "custom_foot_r" : "Foot.R", new(0f, -0.05f, 0.15f), Quaternion.Identity)
+            (mixamoNames ? "mixamorig:RightFoot" : "Foot.R", "LowerLeg.R", new(0f, -0.45f * legScale, 0f), Quaternion.Identity),
+            (mixamoNames ? "mixamorig:RightToeBase" : "Toe.R", mixamoNames ? "mixamorig:RightFoot" : "Foot.R", new(0f, -0.05f, 0.15f), Quaternion.Identity)
         };
         if (skipBone is not null)
             specs.RemoveAll(s => s.Name == skipBone);

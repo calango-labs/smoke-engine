@@ -9,267 +9,187 @@ using static Smoke.Cli.CommandLine;
 
 namespace Smoke.Cli.Models;
 
-/// <summary>Checks GLB, <c>.smanim</c> or <c>.smchar</c> clips for sliding feet, abrupt motion, seam errors, root drift and skeleton mismatches.</summary>
+/// <summary>Checks the clips of a source or cooked file for sliding feet, abrupt motion, bad seams, root drift and mismatched skeletons.</summary>
 internal static class AnimationCheckCommand
 {
+    /// <summary>Foot and hip names of the rigs sold with animation packs, used when the file has neither Smoke names nor a profile.</summary>
+    private static readonly Dictionary<HumanoidBone, string[]> CommonNames = new()
+    {
+        [HumanoidBone.Hips] = ["mixamorig:Hips", "pelvis", "Pelvis"],
+        [HumanoidBone.LeftFoot] = ["mixamorig:LeftFoot", "foot_l", "LeftFoot"],
+        [HumanoidBone.RightFoot] = ["mixamorig:RightFoot", "foot_r", "RightFoot"],
+        [HumanoidBone.LeftToe] = ["mixamorig:LeftToeBase", "ball_l", "LeftToeBase", "LeftToes"],
+        [HumanoidBone.RightToe] = ["mixamorig:RightToeBase", "ball_r", "RightToeBase", "RightToes"]
+    };
+
     public static Command Create()
     {
         var defaults = new AnimationCheckLimits();
         var input = new Argument<string>("input") { Description = "Source .glb, cooked .smanim or cooked .smchar file" };
-        var reference = new Option<string?>("--reference") { Description = "Optional reference skeleton (.glb, .smanim or .smchar)" };
-        var clipFilter = new Option<string?>("--clip") { Description = "Check only the clip with this exact name" };
-        var noLoop = new Option<bool>("--no-loop") { Description = "Disable loop seam checks" };
-        var speed = OptionalNumber<float>("--speed", "Expected character speed along +Z for in-place clips, in m/s", minimum: 0f);
+        var reference = new Option<string?>("--reference") { Description = "Skeleton that will play the clips (.glb, .smanim or .smchar)" };
+        var clipName = new Option<string?>("--clip") { Description = "Check only the clip with this exact name" };
+        var noLoop = new Option<bool>("--no-loop") { Description = "The clips play once, so their ends do not have to meet" };
+        var speed = OptionalNumber<float>("--speed", "Speed along +Z at which the game plays an in-place clip, in m/s", minimum: 0f);
         var velocity = new Option<Vector3?>("--velocity")
         {
-            Description = "Expected horizontal travel velocity x,z in m/s for in-place clips",
+            Description = "The same for any direction, in m/s. Use --velocity=x,z when x is negative",
             HelpName = "x,z",
-            CustomParser = result =>
-            {
-                var text = result.Tokens.Count == 1 ? result.Tokens[0].Value : "";
-                var parts = text.Split(',', StringSplitOptions.TrimEntries);
-                if (parts.Length == 2 &&
-                    float.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var x) &&
-                    float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var z) &&
-                    float.IsFinite(x) && float.IsFinite(z))
-                {
-                    return new Vector3(x, 0f, z);
-                }
-                result.AddError($"'{text}' is not a valid horizontal velocity. Expected 'x,z'.");
-                return null;
-            }
+            CustomParser = static result => ParseVelocity(result)
         };
-        var allowRootMotion = new Option<bool>("--allow-root-motion") { Description = "Allow net horizontal root displacement" };
-        var ignoreProportions = new Option<bool>("--ignore-proportions") { Description = "Ignore rest-pose joint offset lengths when comparing against --reference" };
-        var rigProfile = new Option<string?>("--rig-profile") { Description = "JSON file mapping HumanoidBone names to arrays of joint aliases" };
-        var sampleRate = Number("--sample-rate", defaults.SampleRateHz, "Sampling rate in Hz", minimum: 1f);
-        var maxFootSlide = Number("--max-foot-slide", defaults.MaxFootSlideMeters, "Maximum foot slide during support, in metres", minimum: 0f);
-        var maxSupportHeight = Number("--max-support-height", defaults.MaxSupportHeightMeters, "Height above lowest sole considered grounded, in metres", minimum: 0f);
-        var minSupportSeconds = Number("--min-support-seconds", defaults.MinSupportSeconds, "Minimum continuous support duration, in seconds", minimum: 0f);
-        var maxAngularSpeed = Number("--max-angular-speed", defaults.MaxAngularSpeedDegreesPerSecond, "Maximum angular speed, in deg/s", minimum: 1f);
-        var maxAngularAccel = Number("--max-angular-accel", defaults.MaxAngularAccelerationDegreesPerSecondSquared, "Maximum angular acceleration, in deg/s^2", minimum: 1f);
-        var maxLinearSpeed = Number("--max-linear-speed", defaults.MaxLinearSpeedMetersPerSecond, "Maximum model-space linear speed, in m/s", minimum: 0.01f);
-        var maxSeamPosition = Number("--max-seam-position", defaults.MaxSeamPositionMeters, "Maximum loop seam position gap, in metres", minimum: 0f);
-        var maxSeamRotation = Number("--max-seam-rotation", defaults.MaxSeamRotationDegrees, "Maximum loop seam rotation gap, in degrees", minimum: 0f);
-        var maxSeamVelocity = Number("--max-seam-velocity", defaults.MaxSeamVelocityMetersPerSecond, "Minimum loop seam velocity jump threshold, in m/s", minimum: 0f);
-        var seamVelocityRatio = Number("--seam-velocity-ratio", defaults.SeamVelocityRatio, "Allowed seam velocity jump ratio vs interior peak", minimum: 0.01f);
-        var maxRootDrift = Number("--max-root-drift", defaults.MaxRootDriftMeters, "Maximum unexpected net horizontal root drift, in metres", minimum: 0f);
-        var maxRestOffset = Number("--max-rest-offset", defaults.MaxRestOffsetMeters, "Maximum rest-pose joint offset vs reference, in metres", minimum: 0f);
-        var maxRestRotation = Number("--max-rest-rotation", defaults.MaxRestRotationDegrees, "Maximum rest-pose joint rotation vs reference, in degrees", minimum: 0f);
+        var allowRootMotion = new Option<bool>("--allow-root-motion") { Description = "The clips move the character themselves" };
+        var ignoreProportions = new Option<bool>("--ignore-proportions") { Description = "Accept other bone lengths than --reference" };
+        var rigProfile = new Option<string?>("--rig-profile") { Description = "JSON file with joint names for each HumanoidBone. Mixamo and Unreal feet are known" };
+        var maxFootSlide = Number("--max-foot-slide", defaults.MaxFootSlideMeters, "Largest slide of a planted foot, in metres", minimum: 0f);
+        var maxSupportHeight = Number("--max-support-height", defaults.MaxSupportHeightMeters, "Height above its lowest point at which a foot is still planted, in metres", minimum: 0f);
+        var maxAngularSpeed = Number("--max-angular-speed", defaults.MaxAngularSpeedDegreesPerSecond, "Largest local turn speed, in deg/s", minimum: 0f);
+        var maxAngularAcceleration = Number("--max-angular-accel", defaults.MaxAngularAccelerationDegreesPerSecondSquared, "Largest change of local turn speed, in deg/s^2", minimum: 0f);
+        var maxPop = Number("--max-pop", defaults.MaxPopDegrees, "Largest jump between neighbouring keys, in degrees. Use 1 for idles", minimum: 0f);
+        var maxTranslationSpeed = Number("--max-translation-speed", defaults.MaxTranslationSpeedMetersPerSecond, "Largest speed of a joint relative to its parent, in m/s", minimum: 0f);
+        var maxSeamPosition = Number("--max-seam-position", defaults.MaxSeamPositionMeters, "Largest gap between the ends of a loop, in metres", minimum: 0f);
+        var maxSeamRotation = Number("--max-seam-rotation", defaults.MaxSeamRotationDegrees, "Largest rotation between the ends of a loop, in degrees", minimum: 0f);
+        var maxSeamVelocity = Number("--max-seam-velocity", defaults.MaxSeamVelocityMetersPerSecond, "Change of velocity at the seam that is always accepted, in m/s", minimum: 0.001f);
+        var maxRootDrift = Number("--max-root-drift", defaults.MaxRootDriftMeters, "Largest horizontal displacement of an in-place clip, in metres", minimum: 0f);
         var report = new Option<string?>("--report") { Description = "Also write the JSON report to this file" };
 
-        var command = new Command("check", "Validate animation clips and emit a JSON quality report")
+        var command = new Command("check", "Find sliding feet, abrupt motion, bad loop seams, root drift and mismatched skeletons")
         {
-            input, reference, clipFilter, noLoop, speed, velocity, allowRootMotion, ignoreProportions, rigProfile,
-            sampleRate, maxFootSlide, maxSupportHeight, minSupportSeconds, maxAngularSpeed, maxAngularAccel,
-            maxLinearSpeed, maxSeamPosition, maxSeamRotation, maxSeamVelocity, seamVelocityRatio, maxRootDrift,
-            maxRestOffset, maxRestRotation, report
+            input, reference, clipName, noLoop, speed, velocity, allowRootMotion, ignoreProportions, rigProfile,
+            maxFootSlide, maxSupportHeight, maxAngularSpeed, maxAngularAcceleration, maxPop, maxTranslationSpeed,
+            maxSeamPosition, maxSeamRotation, maxSeamVelocity, maxRootDrift, report
         };
 
         command.SetAction(result =>
         {
-            var speedValue = result.GetValue(speed);
-            var velocityValue = result.GetValue(velocity);
-            if (speedValue.HasValue && velocityValue.HasValue)
+            var forward = result.GetValue(speed);
+            var expectedVelocity = result.GetValue(velocity);
+            if (forward is not null && expectedVelocity is not null)
                 throw new ArgumentException("Specify either --speed or --velocity, not both.");
 
-            var profile = result.GetValue(rigProfile) is { } profilePath ? LoadProfile(profilePath) : null;
+            var profile = LoadProfile(result.GetValue(rigProfile));
             var inputPath = result.GetRequiredValue(input);
-            var (skeleton, loadedClips) = LoadAsset(inputPath, profile);
+            var (skeleton, clips) = LoadClips(inputPath, profile);
+            if (result.GetValue(clipName) is { } wanted)
+                clips = Array.FindAll(clips, clip => clip.Name == wanted);
+            if (clips.Length == 0)
+                throw new InvalidDataException($"'{inputPath}' has no such clip.");
 
-            var referencePath = result.GetValue(reference);
-            Skeleton? referenceSkeleton = referencePath is null ? null : LoadAsset(referencePath, profile).Skeleton;
-
-            AnimationClip[] clips;
-            if (result.GetValue(clipFilter) is { } wanted)
-            {
-                clips = [.. loadedClips.Where(c => string.Equals(c.Name, wanted, StringComparison.Ordinal))];
-                if (clips.Length == 0)
-                    throw new ArgumentException($"Clip '{wanted}' was not found in '{Path.GetFileName(inputPath)}'.");
-            }
-            else
-            {
-                clips = loadedClips;
-            }
-
-            Vector3? expectedVelocity = velocityValue ?? (speedValue is { } s ? new Vector3(0f, 0f, s) : null);
-            var limits = new AnimationCheckLimits
-            {
-                SampleRateHz = result.GetValue(sampleRate),
-                MaxFootSlideMeters = result.GetValue(maxFootSlide),
-                MaxSupportHeightMeters = result.GetValue(maxSupportHeight),
-                MinSupportSeconds = result.GetValue(minSupportSeconds),
-                MaxAngularSpeedDegreesPerSecond = result.GetValue(maxAngularSpeed),
-                MaxAngularAccelerationDegreesPerSecondSquared = result.GetValue(maxAngularAccel),
-                MaxLinearSpeedMetersPerSecond = result.GetValue(maxLinearSpeed),
-                MaxSeamPositionMeters = result.GetValue(maxSeamPosition),
-                MaxSeamRotationDegrees = result.GetValue(maxSeamRotation),
-                MaxSeamVelocityMetersPerSecond = result.GetValue(maxSeamVelocity),
-                SeamVelocityRatio = result.GetValue(seamVelocityRatio),
-                MaxRootDriftMeters = result.GetValue(maxRootDrift),
-                MaxRestOffsetMeters = result.GetValue(maxRestOffset),
-                MaxRestRotationDegrees = result.GetValue(maxRestRotation)
-            };
-
-            var checkReport = AnimationClipChecker.Check(skeleton, clips, referenceSkeleton, new AnimationCheckOptions
+            var options = new AnimationCheckOptions
             {
                 IsLooping = !result.GetValue(noLoop),
-                ExpectedVelocity = expectedVelocity,
+                ExpectedVelocity = expectedVelocity ?? (forward is { } z ? new(0f, 0f, z) : null),
                 AllowRootMotion = result.GetValue(allowRootMotion),
                 CheckRestPoseProportions = !result.GetValue(ignoreProportions),
-                Limits = limits
-            });
-
-            var allIssues = new List<AnimationCheckIssueDto>(checkReport.SkeletonIssues.Length);
-            foreach (var issue in checkReport.SkeletonIssues)
-                allIssues.Add(ToDto(issue));
-            var clipDtos = new AnimationClipCheckDto[checkReport.Clips.Length];
-            for (var i = 0; i < checkReport.Clips.Length; i++)
-            {
-                var c = checkReport.Clips[i];
-                var issues = new AnimationCheckIssueDto[c.Issues.Length];
-                for (var j = 0; j < c.Issues.Length; j++)
+                Limits = new()
                 {
-                    issues[j] = ToDto(c.Issues[j]);
-                    allIssues.Add(issues[j]);
+                    MaxFootSlideMeters = result.GetValue(maxFootSlide),
+                    MaxSupportHeightMeters = result.GetValue(maxSupportHeight),
+                    MaxAngularSpeedDegreesPerSecond = result.GetValue(maxAngularSpeed),
+                    MaxAngularAccelerationDegreesPerSecondSquared = result.GetValue(maxAngularAcceleration),
+                    MaxPopDegrees = result.GetValue(maxPop),
+                    MaxTranslationSpeedMetersPerSecond = result.GetValue(maxTranslationSpeed),
+                    MaxSeamPositionMeters = result.GetValue(maxSeamPosition),
+                    MaxSeamRotationDegrees = result.GetValue(maxSeamRotation),
+                    MaxSeamVelocityMetersPerSecond = result.GetValue(maxSeamVelocity),
+                    MaxRootDriftMeters = result.GetValue(maxRootDrift)
                 }
-                clipDtos[i] = new AnimationClipCheckDto(c.ClipName, c.DurationSeconds, c.Passed, issues);
-            }
+            };
 
-            var output = new AnimationCheckCliReport(
+            var mismatches = result.GetValue(reference) is { } referencePath
+                ? AnimationClipChecker.CompareSkeletons(skeleton, LoadClips(referencePath, profile).Skeleton, options)
+                : [];
+            var checks = Array.ConvertAll(clips, clip => AnimationClipChecker.Check(skeleton, clip, options));
+            var output = new AnimationCheckReport(
                 SchemaVersion: 1,
                 Kind: "animation-check",
                 Input: Path.GetFileName(inputPath),
-                Reference: referencePath is null ? null : Path.GetFileName(referencePath),
-                Passed: checkReport.Passed,
-                ClipsChecked: clipDtos.Length,
-                Limits: new AnimationCheckLimitsDto(
-                    limits.SampleRateHz,
-                    limits.MaxFootSlideMeters,
-                    limits.MaxSupportHeightMeters,
-                    limits.MinSupportSeconds,
-                    limits.MaxAngularSpeedDegreesPerSecond,
-                    limits.MaxAngularAccelerationDegreesPerSecondSquared,
-                    limits.MaxLinearSpeedMetersPerSecond,
-                    limits.MaxSeamPositionMeters,
-                    limits.MaxSeamRotationDegrees,
-                    limits.MaxSeamVelocityMetersPerSecond,
-                    limits.SeamVelocityRatio,
-                    limits.MaxRootDriftMeters,
-                    limits.MaxRestOffsetMeters,
-                    limits.MaxRestRotationDegrees,
-                    limits.MaxRestScaleDelta,
-                    limits.MaxJointExtentMeters),
-                Clips: clipDtos,
-                Issues: [.. allIssues]);
-
-            WriteOutput(JsonSerializer.Serialize(output, AnimationCheckJsonContext.Default.AnimationCheckCliReport), result.GetValue(report));
-            return checkReport.Passed ? ExitCodes.Success : ExitCodes.Failed;
+                Passed: mismatches.Length == 0 && Array.TrueForAll(checks, static check => check.Passed),
+                Issues: [.. mismatches.Select(static issue => Describe(null, issue)),
+                    .. checks.SelectMany(static check => check.Measurements.Where(static m => !m.Passed).Select(m => Describe(check.Clip, m)))],
+                Clips: Array.ConvertAll(checks, static check => new AnimationCheckClip(
+                    check.Clip,
+                    check.Passed,
+                    check.DurationSeconds,
+                    check.GroundVelocity is { } ground ? [ground.X, ground.Z] : null,
+                    Array.ConvertAll(check.Measurements, m => Describe(check.Clip, m)))));
+            WriteOutput(JsonSerializer.Serialize(output, AnimationCheckJsonContext.Default.AnimationCheckReport), result.GetValue(report));
+            foreach (var check in checks)
+            {
+                if (!Array.Exists(check.Measurements, static m => m.Kind == AnimationCheckKind.FootSlide))
+                    Console.Error.WriteLine($"Warning: the feet of '{check.Clip}' were not checked. No known foot joint is planted. Name them with --rig-profile.");
+            }
+            return output.Passed ? ExitCodes.Success : ExitCodes.Failed;
         });
-
         return command;
     }
 
-    private static (Skeleton Skeleton, AnimationClip[] Clips) LoadAsset(string path, HumanoidRigProfile? profile)
+    private static AnimationCheckEntry Describe(string? clip, AnimationCheckMeasurement value) =>
+        new(clip, value.Kind, value.Joint, value.TimeSeconds, value.Measured, value.Limit, value.Unit);
+
+    private static Vector3? ParseVelocity(System.CommandLine.Parsing.ArgumentResult result)
+    {
+        var text = result.Tokens[0].Value;
+        var parts = text.Split(',', StringSplitOptions.TrimEntries);
+        if (parts.Length == 2 &&
+            float.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var x) &&
+            float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var z) &&
+            float.IsFinite(x) && float.IsFinite(z))
+            return new(x, 0f, z);
+        result.AddError($"'{text}' is not a horizontal velocity. Expected 'x,z'.");
+        return null;
+    }
+
+    private static (Skeleton Skeleton, AnimationClip[] Clips) LoadClips(string path, HumanoidRigProfile profile)
     {
         if (!File.Exists(path))
-            throw new FileNotFoundException($"Animation input '{path}' was not found.", path);
-
+            throw new FileNotFoundException($"Animation file '{path}' was not found.", path);
         var extension = Path.GetExtension(path);
-        if (extension.Equals(".glb", StringComparison.OrdinalIgnoreCase))
-        {
-            var pack = AnimationPackAuthoring.LoadGlb(path, profile);
-            return (pack.Skeleton, pack.Clips.ToArray());
-        }
-        if (extension.Equals(AnimationPack.CookedExtension, StringComparison.OrdinalIgnoreCase))
-        {
-            var pack = AnimationPack.Load(path, profile);
-            return (pack.Skeleton, pack.Clips.ToArray());
-        }
         if (extension.Equals(SkinnedModelAsset.CookedExtension, StringComparison.OrdinalIgnoreCase))
         {
             var model = SkinnedModelAsset.LoadCooked(path, profile);
             return (model.Skeleton, model.Clips.ToArray());
         }
-
-        throw new NotSupportedException(
-            $"Unsupported animation file extension '{extension}'. Expected .glb, {AnimationPack.CookedExtension}, or {SkinnedModelAsset.CookedExtension}.");
+        var isCooked = extension.Equals(AnimationPack.CookedExtension, StringComparison.OrdinalIgnoreCase);
+        if (!isCooked && !extension.Equals(".glb", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException($"'{path}' must be a .glb, {AnimationPack.CookedExtension} or {SkinnedModelAsset.CookedExtension} file.");
+        var pack = isCooked ? AnimationPack.Load(path, profile) : AnimationPackAuthoring.LoadGlb(path, profile);
+        return (pack.Skeleton, pack.Clips.ToArray());
     }
 
-    private static HumanoidRigProfile LoadProfile(string path)
+    private static HumanoidRigProfile LoadProfile(string? path)
     {
-        if (!File.Exists(path))
-            throw new FileNotFoundException($"Rig profile '{path}' was not found.", path);
-        using var stream = File.OpenRead(path);
-        var raw = JsonSerializer.Deserialize(stream, AnimationCheckJsonContext.Default.DictionaryStringStringArray)
-            ?? throw new InvalidDataException("Rig profile JSON is empty.");
-        var mapped = new Dictionary<HumanoidBone, string[]>(raw.Count);
-        foreach (var (key, names) in raw)
+        var names = new Dictionary<HumanoidBone, string[]>(CommonNames);
+        if (path is not null)
         {
-            if (!Enum.TryParse<HumanoidBone>(key, ignoreCase: true, out var bone))
-                throw new InvalidDataException($"Unknown HumanoidBone '{key}' in rig profile.");
-            mapped.Add(bone, names);
+            using var stream = File.OpenRead(path);
+            var authored = JsonSerializer.Deserialize(stream, AnimationCheckJsonContext.Default.DictionaryStringStringArray)
+                ?? throw new InvalidDataException($"'{path}' is empty.");
+            foreach (var (key, joints) in authored)
+            {
+                if (!Enum.TryParse<HumanoidBone>(key, ignoreCase: true, out var bone))
+                    throw new InvalidDataException($"'{path}' names '{key}', which is not a HumanoidBone.");
+                names[bone] = joints;
+            }
         }
-        return new HumanoidRigProfile(mapped);
+        return new(names);
     }
-
-    private static AnimationCheckIssueDto ToDto(AnimationCheckIssue issue) => new(
-        issue.Clip,
-        issue.Kind,
-        issue.Bone,
-        issue.TimeSeconds,
-        issue.Measured,
-        issue.Limit,
-        issue.Unit,
-        issue.Message);
 }
 
-internal sealed record AnimationCheckCliReport(
-    int SchemaVersion,
-    string Kind,
-    string Input,
-    string? Reference,
-    bool Passed,
-    int ClipsChecked,
-    AnimationCheckLimitsDto Limits,
-    AnimationClipCheckDto[] Clips,
-    AnimationCheckIssueDto[] Issues);
+/// <param name="Issues">The measurements above their limit.</param>
+internal sealed record AnimationCheckReport(int SchemaVersion, string Kind, string Input, bool Passed, AnimationCheckEntry[] Issues, AnimationCheckClip[] Clips);
 
-internal sealed record AnimationCheckLimitsDto(
-    float SampleRateHz,
-    float MaxFootSlideMeters,
-    float MaxSupportHeightMeters,
-    float MinSupportSeconds,
-    float MaxAngularSpeedDegreesPerSecond,
-    float MaxAngularAccelerationDegreesPerSecondSquared,
-    float MaxLinearSpeedMetersPerSecond,
-    float MaxSeamPositionMeters,
-    float MaxSeamRotationDegrees,
-    float MaxSeamVelocityMetersPerSecond,
-    float SeamVelocityRatio,
-    float MaxRootDriftMeters,
-    float MaxRestOffsetMeters,
-    float MaxRestRotationDegrees,
-    float MaxRestScaleDelta,
-    float MaxJointExtentMeters);
+/// <param name="GroundVelocity">Velocity x, z that would keep the planted feet still. Null when no foot is planted.</param>
+internal sealed record AnimationCheckClip(string Clip, bool Passed, float DurationSeconds, float[]? GroundVelocity, AnimationCheckEntry[] Measurements);
 
-internal sealed record AnimationClipCheckDto(
-    string ClipName,
-    float DurationSeconds,
-    bool Passed,
-    AnimationCheckIssueDto[] Issues);
-
-internal sealed record AnimationCheckIssueDto(
-    string Clip,
+internal sealed record AnimationCheckEntry(
+    string? Clip,
     [property: JsonConverter(typeof(JsonStringEnumConverter<AnimationCheckKind>))] AnimationCheckKind Kind,
-    string? Bone,
+    string? Joint,
     float TimeSeconds,
     float Measured,
     float Limit,
-    string Unit,
-    string Message);
+    string Unit);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true)]
-[JsonSerializable(typeof(AnimationCheckCliReport))]
+[JsonSerializable(typeof(AnimationCheckReport))]
 [JsonSerializable(typeof(Dictionary<string, string[]>))]
 internal sealed partial class AnimationCheckJsonContext : JsonSerializerContext;
