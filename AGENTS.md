@@ -49,7 +49,9 @@ Read [.github/copilot-instructions.md](.github/copilot-instructions.md) and the 
 ## Verify the change
 
 - For behavior changes, add or update a focused test under tests/Integration. Search by behavior as well as project name. Smoke.Platform.Tests covers game lifecycle, scenes, windows and input. Prefer headless tests when the behavior permits.
-- Before submitting changes, run this from the repository root with the SDK specified in global.json.
+- While working and before submitting changes, run only the tests affected by the change. Filter by the classes that cover the changed code and its direct callers.
+- CI has no GPU. Run the affected tests in the VisualVulkan category locally.
+- Leave the full suite to CI on the pull request. Before publishing a version, run it from the repository root with the SDK specified in global.json.
 
 ```sh
 dotnet test smoke.slnx -c Release
