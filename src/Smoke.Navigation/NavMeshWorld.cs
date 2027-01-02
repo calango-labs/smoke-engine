@@ -206,7 +206,7 @@ public sealed partial class NavMeshWorld
             in tcParams,
             storageParams,
             navMesh,
-            DtTileCacheFastLzCompressor.Shared,
+            new TileCacheDecompressor(),
             meshProcess);
 
         var hasAnyLayer = false;
@@ -412,7 +412,7 @@ public sealed partial class NavMeshWorld
             in tcParams,
             storageParams,
             navMesh,
-            DtTileCacheFastLzCompressor.Shared,
+            new TileCacheDecompressor(),
             meshProcess);
 
         var hasAnyLayer = false;
