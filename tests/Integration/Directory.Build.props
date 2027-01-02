@@ -1,0 +1,11 @@
+<Project>
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../../'))" />
+  <PropertyGroup>
+    <!--
+      Allocation tests read GC.GetAllocatedBytesForCurrentThread. In .NET 11.0.1 a background collection started by any
+      thread adds the unused part of every thread's allocation block, up to 8 KB, to that counter. Remove this once the
+      SDK in global.json includes https://github.com/dotnet/runtime/pull/134855.
+    -->
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+  </PropertyGroup>
+</Project>
