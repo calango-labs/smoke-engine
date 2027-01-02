@@ -337,11 +337,13 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
     }
 
     /// <summary>Adds a box at rest given its full dimensions, world-space center and mass.</summary>
+    /// <remarks><c>continuousCollision</c> is described in <see cref="AddDynamicSphere"/>.</remarks>
     public PhysicsBodyId AddDynamicBox(Vector3 size, Vector3 position, float mass, CollisionFilter? filter = null,
         bool continuousCollision = false) =>
         AddDynamicBox(size, position, Quaternion.Identity, mass, filter, continuousCollision);
 
     /// <summary>Adds an oriented box at rest given its full dimensions, world-space center, orientation and mass.</summary>
+    /// <remarks><c>continuousCollision</c> is described in <see cref="AddDynamicSphere"/>.</remarks>
     public PhysicsBodyId AddDynamicBox(
         Vector3 size,
         Vector3 position,
@@ -388,6 +390,7 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
     }
 
     /// <summary>Adds a dynamic multi-box compound body (e.g. tiered vehicle chassis + cab) with shifted inertia.</summary>
+    /// <remarks><c>continuousCollision</c> is described in <see cref="AddDynamicSphere"/>.</remarks>
     public PhysicsBodyId AddDynamicCompoundBox(
         ReadOnlySpan<(Vector3 Size, Vector3 LocalOffset, float Mass)> parts,
         Vector3 position,
@@ -420,6 +423,12 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
     }
 
     /// <summary>Adds a dynamic sphere at rest.</summary>
+    /// <remarks>
+    /// Set <c>continuousCollision</c> for small or fast bodies that must not cross thin geometry within one step. It
+    /// costs extra only near other colliders and during fast impacts. It does not cover a body moved by
+    /// <see cref="SetBodyPose"/>, a second surface hit within the same step, or the swing of a long or compound body
+    /// that hits at an angle. Against a static mesh, keep the displacement per step below about 7 meters.
+    /// </remarks>
     public PhysicsBodyId AddDynamicSphere(float radius, Vector3 position, float mass, CollisionFilter? filter = null,
         bool continuousCollision = false)
     {
@@ -438,11 +447,13 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
     }
 
     /// <summary>Adds a dynamic upright capsule at rest.</summary>
+    /// <remarks><c>continuousCollision</c> is described in <see cref="AddDynamicSphere"/>.</remarks>
     public PhysicsBodyId AddDynamicCapsule(float radius, float cylinderLength, Vector3 position, float mass,
         CollisionFilter? filter = null, bool continuousCollision = false) =>
         AddDynamicCapsule(radius, cylinderLength, position, Quaternion.Identity, mass, filter, continuousCollision);
 
     /// <summary>Adds an oriented dynamic capsule at rest.</summary>
+    /// <remarks><c>continuousCollision</c> is described in <see cref="AddDynamicSphere"/>.</remarks>
     public PhysicsBodyId AddDynamicCapsule(
         float radius,
         float cylinderLength,
@@ -467,11 +478,6 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
             CreateDynamicCollidable(shape, continuousCollision), new BodyActivityDescription(0.01f));
         return RegisterDynamicBody(_simulation.Bodies.Add(description), filter ?? CollisionFilter.DefaultDynamic);
     }
-
-    private static CollidableDescription CreateDynamicCollidable(TypedIndex shape, bool continuousCollision) =>
-        continuousCollision
-            ? new CollidableDescription(shape, 0.1f, ContinuousDetection.Continuous())
-            : new CollidableDescription(shape);
 
     /// <summary>Returns the current pose and velocity of a body. Throws if the body was removed.</summary>
     public PhysicsBodyState GetBodyState(PhysicsBodyId body)
@@ -841,6 +847,11 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
             BeginCharacterContacts(deltaSeconds);
         if (_vehicleContactTracker is { } vehicleTracker)
             vehicleTracker.BeginStep(deltaSeconds);
+        if (_usesContinuousCollision)
+        {
+            _stepSeconds = deltaSeconds;
+            _fastImpactInStep = false;
+        }
         // Below ~64 active bodies, waking a full ThreadDispatcher across Bepu's internal barriers costs more than the
         // step itself and introduces 10–20 ms OS-scheduler preemption stalls on the main thread.
         const int MultithreadedActiveBodyThreshold = 64;
