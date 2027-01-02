@@ -26,3 +26,5 @@ Games load the cooked files with `StaticModelAsset.LoadCooked`, `SkinnedModelAss
 `world cook` stores the textures that its models share once, in `textures` next to `assets`. Keep both folders together.
 
 Run `dotnet smoke <group> --help` for its commands. Every command exits with 0 on success, 1 when the input does not pass, 2 for invalid arguments or input and 3 for operational failures.
+
+After publishing a changed world, `world cook` removes the cooked files that neither this cook nor the previous one uses. Pass `--keep-unused` when a game stays open across several cooks.

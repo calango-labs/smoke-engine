@@ -72,6 +72,7 @@ public static class GlbWorldPipeline
     /// <summary>
     /// Validates and incrementally cooks a GLB world into <paramref name="outputDirectory"/>.
     /// Never overwrites the last valid published index when validation fails, an error occurs, or cancellation is requested.
+    /// Once a changed world is published, removes the files of older cooks; see <see cref="WorldCookOptions.RemoveUnusedFiles"/>.
     /// </summary>
     public static async Task<WorldCookResult> CookWorldAsync(
         string inputPath,
@@ -108,7 +109,8 @@ public static class GlbWorldPipeline
                 PreparedRegions: 0,
                 ReusedRegions: 0,
                 PreparedAssets: 0,
-                ReusedAssets: 0);
+                ReusedAssets: 0,
+                RemovedFiles: 0);
         }
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -318,6 +320,11 @@ public static class GlbWorldPipeline
             cancellationToken.ThrowIfCancellationRequested();
             await cookedIndex.SaveAsync(indexPath, cancellationToken).ConfigureAwait(false);
 
+            // Without a readable previous index, nothing says which files a running game may still load.
+            var removedFiles = options.RemoveUnusedFiles && previousIndex is not null
+                ? CookedWorldPruner.Prune(fullOutput, cookedIndex, previousIndex, stagingDir)
+                : 0;
+
             return new WorldCookResult(
                 Published: true,
                 IndexPath: indexPath,
@@ -327,7 +334,8 @@ public static class GlbWorldPipeline
                 PreparedRegions: preparedRegions,
                 ReusedRegions: reusedRegions,
                 PreparedAssets: preparedAssets,
-                ReusedAssets: reusedAssets);
+                ReusedAssets: reusedAssets,
+                RemovedFiles: removedFiles);
         }
         finally
         {
