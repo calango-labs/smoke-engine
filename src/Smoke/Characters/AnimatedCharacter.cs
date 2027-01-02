@@ -43,10 +43,8 @@ public sealed class AnimatedCharacter
     private int _eventCount;
     private float _airborneTime;
     private float _airborneWeight;
-    private AnimationClip? _overlay;
-    private BoneMask? _overlayMask;
-    private float _overlayWeight;
-    private float _overlayTime;
+    private DirectionalLocomotionState _directions;
+    private CharacterLayer[] _layers = [];
 
     /// <summary>Adds the character to a scene that is still loading, standing in the first locomotion clip.</summary>
     /// <param name="scene">The scene that draws it. Characters that share a set are drawn as instances.</param>
@@ -150,26 +148,21 @@ public sealed class AnimatedCharacter
     }
 
     /// <summary>
-    /// Blends a looping clip over the locomotion and below the current action, starting with the next <see cref="Advance"/>.
-    /// It stays until changed. Call it every step to change the weight: the same clip keeps its time.
+    /// Adds a layer above the ones added before it, to show clips at the same time as the locomotion and the action.
+    /// Create layers while loading. Only characters with layers pay for them.
     /// </summary>
-    /// <param name="clip">A clip of the model, such as an aim pose, or null to remove the overlay.</param>
     /// <param name="mask">The joints it moves. The whole body when null.</param>
-    /// <param name="weight">The blend from 0 to 1.</param>
-    /// <exception cref="ArgumentException">The clip or mask does not belong to the model.</exception>
-    public void SetOverlay(AnimationClip? clip, BoneMask? mask = null, float weight = 1f)
+    /// <param name="fade">Seconds of every transition of the layer.</param>
+    /// <param name="overAction">Draws it over the action of the <see cref="Animator"/>, such as a hit during an attack, instead of under it, such as an aim pose.</param>
+    /// <param name="isAdditive">Adds the movement since the first frame of the clip to the pose below, instead of replacing that pose.</param>
+    /// <exception cref="ArgumentException">The mask does not belong to the model.</exception>
+    public CharacterLayer AddLayer(BoneMask? mask = null, float fade = 0.12f, bool overAction = false, bool isAdditive = false)
     {
-        ArgumentOutOfRangeException.ThrowIfNotNormalized(weight);
         _set.RequireMask(mask, nameof(mask));
-        if (!ReferenceEquals(clip, _overlay))
-        {
-            if (clip is not null)
-                _set.RequireClip(clip, nameof(clip));
-            _overlay = clip;
-            _overlayTime = 0f;
-        }
-        _overlayMask = mask;
-        _overlayWeight = weight;
+        ArgumentOutOfRangeException.ThrowIfNotFiniteNonNegative(fade);
+        var layer = new CharacterLayer(_set, mask, fade, overAction, isAdditive);
+        _layers = [.. _layers, layer];
+        return layer;
     }
 
     /// <summary>Advances the animation by one step and evaluates the pose. Nothing visible changes until <see cref="Commit"/>.</summary>
@@ -191,8 +184,16 @@ public sealed class AnimatedCharacter
         Face(facing);
 
         // Strides are in model units.
-        var speed = new Vector2(state.Velocity.X, state.Velocity.Z).Length() / Entity.Scale.Z;
-        _set.Locomotion.Advance(ref _locomotion, speed, deltaTime);
+        if (_set.Directions is { } directions)
+        {
+            var velocity = Vector3.Transform(state.Velocity, Quaternion.Conjugate(_orientation)) / Entity.Scale;
+            directions.Advance(ref _directions, new(velocity.X, velocity.Z), deltaTime);
+        }
+        else
+        {
+            var speed = new Vector2(state.Velocity.X, state.Velocity.Z).Length() / Entity.Scale.Z;
+            _set.Locomotion.Advance(ref _locomotion, speed, deltaTime);
+        }
 
         if (_set.Airborne is { } airborne)
         {
@@ -200,8 +201,8 @@ public sealed class AnimatedCharacter
             var change = _set.AirborneFade > 0f ? deltaTime / _set.AirborneFade : 1f;
             _airborneWeight = Math.Clamp(_airborneWeight + (state.IsGrounded ? -change : change), 0f, 1f);
         }
-        if (_overlay is not null)
-            _overlayTime = _overlay.WrapTime(_overlayTime + deltaTime);
+        foreach (var layer in _layers)
+            layer.Advance(deltaTime);
 
         _eventCount = 0;
         var sample = default(CharacterLayerSample);
@@ -232,7 +233,7 @@ public sealed class AnimatedCharacter
 
     /// <summary>
     /// Moves the character to a new place in its initial pose, for a respawn or teleport, and commits it.
-    /// Cancels the action and overlay, clears <see cref="Events"/>, and restarts the motion history of the body and attached entities,
+    /// Cancels the action and the layers, clears <see cref="Events"/>, and restarts the motion history of the body and attached entities,
     /// so the jump causes no motion blur. The animator's parameters and triggers are kept.
     /// </summary>
     /// <param name="position">The world-space position.</param>
@@ -244,8 +245,10 @@ public sealed class AnimatedCharacter
         _position = position;
         Face(facing);
         _locomotion = default;
+        _directions = default;
         _airborneTime = _airborneWeight = 0f;
-        SetOverlay(null);
+        foreach (var layer in _layers)
+            layer.Clear();
         Animator.CancelAction();
         _eventCount = 0;
         Evaluate(default);
@@ -287,16 +290,28 @@ public sealed class AnimatedCharacter
     private void Evaluate(in CharacterLayerSample action)
     {
         var skeleton = _set.Model.Skeleton;
-        _set.Locomotion.EvaluateLocalPose(in _locomotion, _localPose, _workspace);
+        if (_set.Directions is { } directions)
+            directions.EvaluateLocalPose(in _directions, _localPose, _workspace);
+        else
+            _set.Locomotion.EvaluateLocalPose(in _locomotion, _localPose, _workspace);
         if (_set.Airborne is { } airborne)
             PoseBlend.SampleLayer(airborne, _airborneTime, _airborneWeight, null, skeleton.RestPose, _localPose, _scratch);
-        if (_overlay is not null)
-            PoseBlend.SampleLayer(_overlay, _overlayTime, _overlayWeight, _overlayMask, skeleton.RestPose, _localPose, _scratch);
+        ApplyLayers(overAction: false);
         if (action.Weight > 0f)
         {
             ref readonly var playing = ref _set.Actions[action.Clip];
             PoseBlend.SampleLayer(playing.Clip, action.Time, action.Weight, playing.Mask, skeleton.RestPose, _localPose, _scratch);
         }
+        ApplyLayers(overAction: true);
         SkeletonPose.ComputeModelTransforms(skeleton, _localPose, _modelTransforms);
+    }
+
+    private void ApplyLayers(bool overAction)
+    {
+        foreach (var layer in _layers)
+        {
+            if (layer.IsOverAction == overAction)
+                layer.Apply(_localPose);
+        }
     }
 }

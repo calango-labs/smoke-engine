@@ -107,8 +107,18 @@ public sealed class LocomotionBlend
             ? state.Speed + (groundSpeed - state.Speed) * (1f - MathF.Exp(-deltaSeconds / SpeedResponseTime))
             : groundSpeed;
 
+        var (syncedSpeed, stride) = GetCycle(state.Speed);
+        if (stride > 0f)
+            state.Phase = WrapUnit(state.Phase + syncedSpeed / stride * deltaSeconds);
+        if (_clips[0].IsStationary)
+            state.StationaryTime = _clips[0].Clip.WrapTime(state.StationaryTime + deltaSeconds);
+    }
+
+    /// <summary>The speed the cycle can follow and the ground distance of one cycle at <paramref name="speed"/>. The distance is zero while standing.</summary>
+    internal (float Speed, float Stride) GetCycle(float speed)
+    {
         Span<float> weights = _clips.Length <= 32 ? stackalloc float[_clips.Length] : new float[_clips.Length];
-        _space.Evaluate(state.Speed, weights);
+        _space.Evaluate(speed, weights);
         var movingWeight = 0f;
         var stride = 0f;
         for (var index = 0; index < _clips.Length; index++)
@@ -118,13 +128,7 @@ public sealed class LocomotionBlend
             movingWeight += weights[index];
             stride += weights[index] * _clips[index].StrideLength;
         }
-        if (movingWeight > 0f)
-        {
-            stride /= movingWeight;
-            state.Phase = WrapUnit(state.Phase + MathF.Min(state.Speed, _maxSyncedSpeed) / stride * deltaSeconds);
-        }
-        if (_clips[0].IsStationary)
-            state.StationaryTime = _clips[0].Clip.WrapTime(state.StationaryTime + deltaSeconds);
+        return (MathF.Min(speed, _maxSyncedSpeed), movingWeight > 0f ? stride / movingWeight : 0f);
     }
 
     /// <summary>Writes the blend weights for a smoothed speed, one per clip.</summary>

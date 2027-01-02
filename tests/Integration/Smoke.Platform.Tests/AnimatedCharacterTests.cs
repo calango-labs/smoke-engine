@@ -143,13 +143,13 @@ public sealed partial class AnimatedCharacterTests
     }
 
     [Fact]
-    public void OverlayMovesOnlyTheMaskedJointsAndKeepsItsTime()
+    public void ALoopingLayerMovesOnlyTheMaskedJointsAndKeepsItsTime()
     {
         var character = new AnimatedCharacter(new GameScene(), CreateSet());
-        var tip = BoneMask.FromSubtree(Model.Skeleton, Tip);
+        var layer = character.AddLayer(BoneMask.FromSubtree(Model.Skeleton, Tip), fade: 0f);
         for (var i = 0; i < 12; i++)
         {
-            character.SetOverlay(Model.GetClip("Run"), tip);
+            layer.Loop(Model.GetClip("Run"));
             character.Advance(Step, Grounded(speed: 1.5f), Vector3.UnitZ);
         }
         var walk = Sample("Walk", 12 * Step);
@@ -157,13 +157,13 @@ public sealed partial class AnimatedCharacterTests
         Assert.True(Angle(walk[Tip], run[Tip]) > 0.1f);
         AssertPose([run[Tip], walk[Root], walk[Mid]], character.LocalPose);
 
-        character.SetOverlay(Model.GetClip("Run"), tip, 0f);
+        layer.Weight = 0f;
         character.Advance(0f, Grounded(speed: 1.5f), Vector3.UnitZ);
         AssertPose(walk, character.LocalPose);
-        character.SetOverlay(Model.GetClip("Run"));
+        layer.Weight = 1f;
         character.Advance(0f, Grounded(speed: 1.5f), Vector3.UnitZ);
-        AssertPose(run, character.LocalPose);
-        character.SetOverlay(null);
+        AssertPose([run[Tip], walk[Root], walk[Mid]], character.LocalPose);
+        layer.Stop();
         character.Advance(0f, Grounded(speed: 1.5f), Vector3.UnitZ);
         AssertPose(walk, character.LocalPose);
     }
@@ -290,7 +290,8 @@ public sealed partial class AnimatedCharacterTests
         var set = CreateSet(Model.GetClip("Aim"), new CharacterAction(Model.GetClip("Walk"), Markers: new AnimationMarker<int>[] { new(0f, 1) }));
         var character = new AnimatedCharacter(scene, set);
         scene.Initialize(renderer);
-        character.SetOverlay(Model.GetClip("Run"));
+        var layer = character.AddLayer();
+        layer.Loop(Model.GetClip("Run"));
         character.Animator.PlayAction(0);
         character.Advance(0.1f, Airborne(), Vector3.UnitZ);
         character.Commit();
@@ -304,6 +305,7 @@ public sealed partial class AnimatedCharacterTests
         Assert.Equal([(false, 1f), (true, 1f)], renderer.SkinnedUpdates.Select(static u => (u.Instance.Visible, u.Instance.Position.X)));
         AssertNear(Column.SamplePalette("Idle", 0f), renderer.SkinnedBatches[0].Palettes);
         Assert.Equal(-1, character.Animator.ActionClip);
+        Assert.Null(layer.Clip);
         Assert.True(character.Events.IsEmpty);
         character.Advance(0.3f, Grounded(new(1f, 0f, 0f)), Vector3.Zero);
         AssertPose(Sample("Idle", 0.3f), character.LocalPose);
@@ -411,9 +413,10 @@ public sealed partial class AnimatedCharacterTests
 
         var scene = new GameScene();
         var character = new AnimatedCharacter(scene, CreateSet());
-        AssertForeign("'Aim' is not part of model", () => character.SetOverlay(other.GetClip("Aim")));
-        AssertForeign("mask covers 4 joints", () => character.SetOverlay(Model.GetClip("Aim"), mask));
-        Assert.Throws<ArgumentOutOfRangeException>(() => character.SetOverlay(null, weight: 2f));
+        AssertForeign("'Aim' is not part of model", () => character.AddLayer().Loop(other.GetClip("Aim")));
+        AssertForeign("mask covers 4 joints", () => character.AddLayer(mask));
+        Assert.Throws<ArgumentOutOfRangeException>(() => character.AddLayer(fade: -1f));
+        Assert.Throws<ArgumentOutOfRangeException>(() => character.AddLayer().Weight = 2f);
         Assert.Throws<ArgumentOutOfRangeException>(() => character.Advance(-1f, Grounded(), Vector3.UnitZ));
         Assert.Throws<ArgumentOutOfRangeException>(() => character.Advance(Step, Grounded(new(float.NaN)), Vector3.UnitZ));
         scene.Seal();
@@ -432,6 +435,7 @@ public sealed partial class AnimatedCharacterTests
         var mask = BoneMask.FromSubtree(Model.Skeleton, Tip);
         var overlay = Model.GetClip("Run");
         var characters = Enumerable.Range(0, 9).Select(_ => new AnimatedCharacter(scene, set)).ToArray();
+        var overlays = Array.ConvertAll(characters, character => character.AddLayer(mask));
         foreach (var character in characters)
             character.Attach(scene.Add(Primitives.Cube()), Model.GetSocket("Hand_R"), Transform3.Identity);
         var aim = new AimChainSolver(Model.Skeleton, [Mid], [1f]);
@@ -457,7 +461,8 @@ public sealed partial class AnimatedCharacterTests
                 var character = characters[i];
                 if (step % 90 == 0)
                     character.Animator.PlayAction(0);
-                character.SetOverlay(overlay, mask, (step % 60) / 60f);
+                overlays[i].Loop(overlay);
+                overlays[i].Weight = (step % 60) / 60f;
                 var position = new Vector3(i, 0f, step * 0.01f);
                 character.Advance(Step, (step / 30 & 1) == 0 ? Grounded(position, i) : Airborne(position), new(MathF.Sin(step), 0f, 1f));
                 events += character.Events.Length;
