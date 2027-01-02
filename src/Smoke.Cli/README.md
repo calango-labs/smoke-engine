@@ -15,12 +15,27 @@ dotnet smoke capture compare work/run --references tests/approved --diff work/di
 
 | Group | Use |
 | --- | --- |
+| `new` | Create a game with a test project, ready to run and to publish with Native AOT. It uses the engine version of the command and never overwrites files |
 | `world` | Inspect, validate, cook, compare, optimize and simulate GLB worlds. `cook --lods 0.45,0.15` adds levels of detail to every mesh |
 | `model` | Cook a static GLB into a `.smasset`, with optional levels of detail and a box collider |
 | `character` | Cook a skinned GLB with its skeleton, clips and sockets into a `.smchar` |
 | `animation` | Cook the skeleton and clips of a GLB, with or without a mesh, into a `.smanim`, and check clip quality with `check` |
 | `capture` | Check the reports and images written by game tests, and approve new images |
 | `shader` | Plan, compile and verify shader variants. Compiling needs the Vulkan SDK |
+
+Start a game with the command installed for the user, because there is no project yet.
+
+```sh
+dotnet tool install -g Calango.Smoke.Cli
+smoke new MyGame
+cd MyGame
+dotnet run --project src/MyGame
+dotnet test
+```
+
+The game starts in `src/MyGame/Program.cs`. By default it includes a moving cube and a headless movement test.
+Use `--empty` to start with an empty update loop and a startup test. Add `--no-test` to either variant to omit the test project and test dependencies.
+For example, `smoke new MyGame --empty --no-test --out .` creates a minimal game in the current directory.
 
 Games load the cooked files with `StaticModelAsset.LoadCooked`, `SkinnedModelAsset.LoadCooked` and `AnimationPack.Load`. Textures in source GLBs must be PNG.
 

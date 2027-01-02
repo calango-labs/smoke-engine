@@ -113,10 +113,24 @@ $env:NUGET_PACKAGES = "$out/packages-cli"
 try { dotnet tool install Calango.Smoke.Cli --version $version --tool-path "$out/cli" --configfile (Join-Path $out 'NuGet.Config') }
 finally { Remove-Item Env:NUGET_PACKAGES }
 if ($LASTEXITCODE) { throw 'Installing the command line failed' }
-foreach ($group in 'world', 'model', 'character', 'animation', 'capture', 'shader') {
+foreach ($group in 'new', 'world', 'model', 'character', 'animation', 'capture', 'shader') {
     & "$out/cli/smoke.exe" $group --help | Out-Null
     if ($LASTEXITCODE) { throw "smoke $group --help failed" }
 }
+# Create a game with the command and use it the way its instructions say. NuGet.Config in the parent folder points to the local packages.
+$starter = Join-Path $out 'Starter'
+& "$out/cli/smoke.exe" new Starter --out $starter
+if ($LASTEXITCODE) { throw 'smoke new failed' }
+& "$out/cli/smoke.exe" new Starter --out $starter 2>$null
+if ($LASTEXITCODE -ne 2) { throw 'smoke new did not refuse to overwrite a game' }
+# A game stands alone. This keeps it from inheriting build files of the engine.
+'<Project />' | Set-Content (Join-Path $starter 'Directory.Build.targets')
+$starterPackages = @("-p:RestorePackagesPath=$out/packages-starter", "-p:RestoreFallbackFolders=$globalPackages", '-warnaserror', '--nologo')
+dotnet test "$starter/Starter.slnx" -c Release @starterPackages
+if ($LASTEXITCODE) { throw 'Testing the created game failed' }
+dotnet publish "$starter/src/Starter" -c Release -o "$starter/publish" @starterPackages
+if ($LASTEXITCODE) { throw 'Publishing the created game failed' }
+if (Test-Path "$starter/publish/Smoke.dll") { throw 'The created game was not published with Native AOT' }
 if ($results.minimal.executableBytes -ge $results.default.executableBytes) { throw 'Feature switches did not reduce the executable' }
 if ($Run) {
     foreach ($name in $variants.Keys) {
@@ -125,4 +139,11 @@ if ($Run) {
         if ($process.ExitCode) { throw "$name exited with code $($process.ExitCode)" }
         Write-Output "$name rendered and exited"
     }
+    # The created game has no reason to close by itself.
+    $process = Start-Process "$starter/publish/Starter.exe" -PassThru
+    if ($process.WaitForExit(5000)) { throw "The created game exited with code $($process.ExitCode)" }
+    $null = $process.CloseMainWindow()
+    if (-not $process.WaitForExit(10000)) { $process.Kill(); throw 'The created game did not close' }
+    if ($process.ExitCode) { throw "The created game exited with code $($process.ExitCode)" }
+    Write-Output 'The created game rendered and closed'
 }

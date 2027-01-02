@@ -136,7 +136,7 @@ dotnet pack src/Smoke.Cli -c Release -o work/package
 ./tests/Packaging/verify-package.ps1 -Run
 ```
 
-The check needs Windows x64 and the Native AOT toolchain. It publishes games that reference only the engine package, then tests one of them from a project that references the testing package. It also installs the command line from its package and opens each command group. It fails if a game that uses no physics, navigation, audio or animation retains that code, or if disabled renderer effects remain. A physics game confirms that the symbol patterns match. `-Run` also starts each game and needs a Vulkan GPU. Results are written to `work/package-check/report.json`.
+The check needs Windows x64 and the Native AOT toolchain. It publishes games that reference only the engine package, then tests one of them from a project that references the testing package. It also installs the command line from its package, opens each command group, and tests and publishes the game that `smoke new` creates. It fails if a game that uses no physics, navigation, audio or animation retains that code, or if disabled renderer effects remain. A physics game confirms that the symbol patterns match. `-Run` also starts each game and needs a Vulkan GPU. Results are written to `work/package-check/report.json`.
 
 When adding an optional renderer effect, add its shaders and hooks to [ILLink.Substitutions.xml](../src/Smoke.Graphics.Vulkan/ILLink.Substitutions.xml) and its property to [Calango.Smoke.targets](../src/Smoke/Package/buildTransitive/Calango.Smoke.targets).
 
