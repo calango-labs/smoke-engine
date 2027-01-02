@@ -111,7 +111,7 @@ public readonly record struct EntityPart(
 
 /// <summary>Scene that batches entities by shared mesh for instanced rendering. Entities can come and go at any time.</summary>
 /// <remarks>
-/// <see cref="Add"/>, <see cref="Attach"/> and <see cref="Remove"/> also work while the game runs, and show on the next draw.
+/// <see cref="Add"/>, <see cref="Attach"/> and <see cref="Remove"/> also work while the game runs, and show on the next draw. New visuals can take a few more, see <see cref="UploadBudget"/>.
 /// Use the scene from its owning thread. The first entity with a new mesh or texture uploads it, which can take longer than a frame:
 /// add one during loading, or call <see cref="Preload(in MeshVisual, int)"/>.
 /// </remarks>
