@@ -23,7 +23,6 @@ public sealed class UIProfilerOverlayWidget : IHudWidget
     }
 
     public int Order => 1010;
-    public bool VisibleInOverlays => true;
     public bool Enabled { get; set; }
 
     public void Draw(ref UICanvas canvas, GameContext context, float width, float height) =>
