@@ -83,7 +83,7 @@ public sealed partial class AnimatedCharacterTests
         var character = new AnimatedCharacter(new GameScene(), CreateSet());
         const int head = 7;
         var hitboxes = new SkeletalHitboxSet(1, [SkeletalHitVolumeDescriptor.Sphere(1, Tip, head, new(0f, 0f, 0.6f), 0.15f)]);
-        character.SetOverlay(Model.GetClip("Aim"));
+        character.AddLayer(fade: 0f).Loop(Model.GetClip("Aim"));
         character.Advance(0.25f, Grounded(new(10f, 0f, 0f)), Vector3.UnitZ);
         hitboxes.UpdateFromModelTransforms(character.ModelTransforms, character.World);
 

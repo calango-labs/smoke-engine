@@ -68,10 +68,29 @@ public sealed class CharacterAnimationSet
         AirborneFade = airborneFade;
     }
 
+    /// <summary>Creates a set for characters that move in any direction while they face another, such as while aiming.</summary>
+    /// <param name="model">The mesh, skeleton and clips.</param>
+    /// <param name="directions">The clips of each direction, created with the model's skeleton.</param>
+    /// <param name="airborne">A looping clip played while the character is not grounded. The locomotion continues when null.</param>
+    /// <param name="actions">One-shot clips. <see cref="CharacterAnimator.PlayAction"/> takes an index into this list.</param>
+    /// <param name="airborneFade">Seconds to blend into and out of <paramref name="airborne"/>.</param>
+    /// <exception cref="ArgumentException">A clip or mask does not belong to the model.</exception>
+    public CharacterAnimationSet(SkinnedModelAsset model, DirectionalLocomotion directions, AnimationClip? airborne = null,
+        ReadOnlySpan<CharacterAction> actions = default, float airborneFade = 0.12f)
+        : this(model, directions?.Forward!, airborne, actions, airborneFade)
+    {
+        foreach (var blend in (ReadOnlySpan<LocomotionBlend>)[directions!.Back, directions.Left, directions.Right])
+            foreach (ref readonly var clip in blend.Clips)
+                RequireClip(clip.Clip, nameof(directions));
+        Directions = directions;
+    }
+
     /// <summary>The mesh, skeleton and clips.</summary>
     public SkinnedModelAsset Model { get; }
-    /// <summary>The speed blend.</summary>
+    /// <summary>The speed blend. With <see cref="Directions"/>, the one that moves forward.</summary>
     public LocomotionBlend Locomotion { get; }
+    /// <summary>The clips of each direction, or null when the character only moves the way it faces.</summary>
+    public DirectionalLocomotion? Directions { get; }
     /// <summary>The clip played while the character is not grounded.</summary>
     public AnimationClip? Airborne { get; }
     /// <summary>Seconds to blend into and out of <see cref="Airborne"/>.</summary>
