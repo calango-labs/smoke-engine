@@ -11,7 +11,7 @@ namespace Smoke.Characters;
 /// </summary>
 public sealed class CharacterLayer
 {
-    private readonly CharacterAnimationSet _set;
+    private CharacterAnimationSet _set;
     private readonly BoneMask? _mask;
     private readonly float _fade;
     private readonly bool _isAdditive;
@@ -108,11 +108,38 @@ public sealed class CharacterLayer
         _seek = null;
         Time = 0f;
         IsPlaying = true;
-        if (_isAdditive)
+        SampleStart();
+    }
+
+    /// <summary>
+    /// Continues with the clip of the same name in another set, at the same time and weight. Clears the layer when the set has no such clip.
+    /// </summary>
+    internal void ReplaceSet(CharacterAnimationSet set)
+    {
+        _set = set;
+        if (_clip is not { } old)
+            return;
+        _clip = null;
+        foreach (var clip in set.Model.Clips)
         {
-            _set.Model.Skeleton.RestPose.CopyTo(_start);
-            clip.Sample(0f, _start);
+            if (clip.Name == old.Name && clip.Duration > 0f)
+            {
+                _clip = clip;
+                break;
+            }
         }
+        if (_clip is null)
+            Clear();
+        else
+            SampleStart();
+    }
+
+    private void SampleStart()
+    {
+        if (!_isAdditive)
+            return;
+        _set.Model.Skeleton.RestPose.CopyTo(_start);
+        _clip!.Sample(0f, _start);
     }
 
     /// <summary>Moves the clock and the fades, and samples the clip.</summary>

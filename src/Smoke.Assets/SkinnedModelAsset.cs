@@ -73,6 +73,8 @@ public sealed partial class SkinnedModelAsset
     public ReadOnlyMemory<MeshTexture> Textures => _textures;
     /// <summary>Every clip of the model.</summary>
     public ReadOnlySpan<AnimationClip> Clips => _clips;
+    /// <summary>Every joint and named node that <see cref="GetSocket"/> can return.</summary>
+    public ReadOnlySpan<AssetSocketBinding> Sockets => _sockets;
 
     /// <summary>
     /// The distance added to each side of <see cref="AnimatedBounds"/>, in model units. It covers poses that no clip contains,
