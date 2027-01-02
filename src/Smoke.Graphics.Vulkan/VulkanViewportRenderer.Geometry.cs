@@ -183,7 +183,7 @@ public sealed unsafe partial class VulkanViewportRenderer
                 var bytes = (ulong)vertexData.Length + (ulong)indexData.Length + (ulong)skinData.Length;
                 if (sharedMaterials is null)
                     foreach (ref readonly var image in images)
-                        bytes += ImageStride(InitialImage(in image).Pixels.Length);
+                        bytes += TryGetSharedImage(in image, out _) ? 0 : ImageStride(InitialImage(in image).Pixels.Length);
                 ReserveMeshStaging(bytes);
             }
             var vertexStaging = CreateStagingBuffer(vertexData, staging);

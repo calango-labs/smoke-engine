@@ -9,6 +9,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Smoke.Assets;
 
@@ -73,7 +74,17 @@ public sealed record StaticModelAsset(MeshData Mesh, RgbaTextureImage[] Images, 
     }
 
     /// <summary>Loads a cooked <c>.smasset</c> model without referencing GLB or PNG importers.</summary>
-    public static StaticModelAsset LoadCooked(string path) => ReadCooked(path);
+    public static StaticModelAsset LoadCooked(string path) => ReadCooked(path, null);
+
+    /// <summary>
+    /// Loads a cooked model of a world, reusing the textures that earlier calls with the same dictionary read. The keys are
+    /// content hashes. Drop a texture by removing it, and do not share the dictionary between threads.
+    /// </summary>
+    public static StaticModelAsset LoadCooked(string path, IDictionary<string, RgbaTextureImage> sharedTextures)
+    {
+        ArgumentNullException.ThrowIfNull(sharedTextures);
+        return ReadCooked(path, sharedTextures);
+    }
 
     internal static StaticModelAsset FromImportedScene(ImportedScene scene, IImageDecoder decoder)
     {
@@ -328,19 +339,44 @@ public sealed record StaticModelAsset(MeshData Mesh, RgbaTextureImage[] Images, 
         WriteEntries(archive, index =>
         {
             cancellationToken.ThrowIfCancellationRequested();
-            ref readonly var image = ref Images[index];
-            if (image.PixelFormat != TexturePixelFormat.Rgba8 || image.MipCount > 1)
-                return CookedTexture.FromGpuImage(in image);
-            var format = compressTextures
-                ? SelectGpuTextureFormat(index, Mesh.Materials.Span, Textures, image)
-                : TexturePixelFormat.Rgba8;
-            return CookedTexture.CookFromRgba(image, generateMipmaps: true, format: format);
+            return CookImage(in Images[index], GetCookedFormat(index, compressTextures));
         });
 
-    private void WriteEntries(ZipArchive archive, Func<int, CookedTexture> cookImage)
+    /// <summary>Writes a model of a cooked world, with its textures in <paramref name="store"/>, and returns their hashes.</summary>
+    internal async Task<string[]> WriteCookedAsync(string path, bool compressTextures, CookedTextureStore store,
+        CancellationToken cancellationToken)
+    {
+        var hashes = new string[Images.Length];
+        for (var i = 0; i < hashes.Length; i++)
+            hashes[i] = await store.AddAsync(Images[i], GetCookedFormat(i, compressTextures), cancellationToken).ConfigureAwait(false);
+        await AtomicFile.ReplaceAsync(path, (stream, _) =>
+        {
+            using var archive = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true);
+            WriteEntries(archive, null, hashes);
+            return Task.CompletedTask;
+        }, cancellationToken: cancellationToken).ConfigureAwait(false);
+        return hashes;
+    }
+
+    private TexturePixelFormat GetCookedFormat(int index, bool compressTextures)
+    {
+        ref readonly var image = ref Images[index];
+        return image.PixelFormat == TexturePixelFormat.Rgba8 && image.MipCount == 1 && compressTextures
+            ? SelectGpuTextureFormat(index, Mesh.Materials.Span, Textures, image)
+            : image.PixelFormat;
+    }
+
+    /// <summary>Keeps an image that is already cooked as it is.</summary>
+    internal static CookedTexture CookImage(in RgbaTextureImage image, TexturePixelFormat format) =>
+        image.PixelFormat != TexturePixelFormat.Rgba8 || image.MipCount > 1
+            ? CookedTexture.FromGpuImage(in image)
+            : CookedTexture.CookFromRgba(image, generateMipmaps: true, format: format);
+
+    /// <summary>Stores the textures in the archive, or only their hashes when <paramref name="textureHashes"/> is set.</summary>
+    private void WriteEntries(ZipArchive archive, Func<int, CookedTexture>? cookImage, string[]? textureHashes = null)
     {
         using (var metadata = CreateEntry(archive, "model.json", CompressionLevel.Fastest))
-            JsonSerializer.Serialize(metadata, CreateCookedMetadata(Mesh.Name), AssetJsonContext.Default.CookedModelMetadata);
+            JsonSerializer.Serialize(metadata, CreateCookedMetadata(Mesh.Name, textureHashes), AssetJsonContext.Default.CookedModelMetadata);
         WriteArray(archive, "vertices.bin", Mesh.Vertices.Span);
         WriteArray(archive, "indices.bin", Mesh.Indices.Span);
         if (!Colliders.IsEmpty)
@@ -355,7 +391,7 @@ public sealed record StaticModelAsset(MeshData Mesh, RgbaTextureImage[] Images, 
             WriteArray(archive, "lod2.vertices.bin", lod2.Vertices.Span);
             WriteArray(archive, "lod2.indices.bin", lod2.Indices.Span);
         }
-        for (var index = 0; index < Images.Length; index++)
+        for (var index = 0; cookImage is not null && index < Images.Length; index++)
         {
             var cooked = cookImage(index);
             using var texture = CreateEntry(archive, $"textures/{index}.smkt", CompressionLevel.NoCompression);
@@ -456,10 +492,10 @@ public sealed record StaticModelAsset(MeshData Mesh, RgbaTextureImage[] Images, 
         }
     }
 
-    private CookedModelMetadata CreateCookedMetadata(string name) => new(CookedVersion, name,
+    private CookedModelMetadata CreateCookedMetadata(string name, string[]? textureHashes = null) => new(CookedVersion, name,
         Mesh.Primitives.ToArray(), Mesh.Materials.ToArray(), Textures, Images.Length,
         Lod1Mesh?.Primitives.ToArray(), Lod2Mesh?.Primitives.ToArray(),
-        Sockets.IsEmpty ? null : CookedSocketEntry.FromSockets(Sockets.Span));
+        Sockets.IsEmpty ? null : CookedSocketEntry.FromSockets(Sockets.Span), textureHashes);
 
     internal static Stream CreateEntry(ZipArchive archive, string name, CompressionLevel compressionLevel)
     {
@@ -468,19 +504,35 @@ public sealed record StaticModelAsset(MeshData Mesh, RgbaTextureImage[] Images, 
         return entry.Open();
     }
 
-    private static StaticModelAsset ReadCooked(string path)
+    private static StaticModelAsset ReadCooked(string path, IDictionary<string, RgbaTextureImage>? sharedTextures)
     {
         using var archive = ZipFile.OpenRead(path);
-        return ReadEntries(archive);
+        return ReadEntries(archive, path, sharedTextures);
+    }
+
+    private static RgbaTextureImage ReadSharedTexture(string path, string hash)
+    {
+        var info = new FileInfo(path);
+        if (!info.Exists)
+            throw new FileNotFoundException($"Cooked texture '{path}' was not found.", path);
+        if (info.Length > MaximumTextureBytes)
+            throw new InvalidDataException($"Cooked texture '{path}' is too large.");
+        var bytes = File.ReadAllBytes(path);
+        if (CookedTextureStore.ComputeHash(bytes) != hash)
+            throw new InvalidDataException($"Cooked texture '{path}' is damaged.");
+        return CookedTexture.Read(bytes).ToGpuImage() with { IsShared = true };
     }
 
     /// <summary>Reads what <see cref="WriteEntries(ZipArchive, bool, CancellationToken)"/> wrote.</summary>
-    internal static StaticModelAsset ReadEntries(ZipArchive archive)
+    internal static StaticModelAsset ReadEntries(ZipArchive archive, string? path = null,
+        IDictionary<string, RgbaTextureImage>? sharedTextures = null)
     {
         using var metadata = GetEntry(archive, "model.json", MaximumMetadataBytes).Open();
         var model = JsonSerializer.Deserialize(metadata, AssetJsonContext.Default.CookedModelMetadata);
         if (model is not { Version: LegacyCookedVersion or CookedVersion, Primitives: not null, Materials: not null, Textures: not null, ImageCount: >= 0 and <= 4096 })
             throw new InvalidDataException("The cooked model has missing or unsupported metadata.");
+        if (model.TextureHashes is { } stored && (path is null || stored.Length != model.ImageCount))
+            throw new InvalidDataException("The cooked model has invalid texture references.");
 
         var vertices = ReadArray<MeshVertex>(archive, "vertices.bin", ImportedScene.MaximumVertices, model.Version);
         var indices = ReadArray<uint>(archive, "indices.bin", ImportedScene.MaximumIndices, model.Version);
@@ -489,6 +541,17 @@ public sealed record StaticModelAsset(MeshData Mesh, RgbaTextureImage[] Images, 
         var remainingBytes = MaximumTextureBytes;
         for (var index = 0; index < images.Length; index++)
         {
+            if (model.TextureHashes is { } hashes)
+            {
+                var hash = hashes[index];
+                var texturePath = CookedTextureStore.GetPath(path!, hash);
+                if (sharedTextures is null || !sharedTextures.TryGetValue(hash, out images[index]))
+                {
+                    images[index] = ReadSharedTexture(texturePath, hash);
+                    sharedTextures?.Add(hash, images[index]);
+                }
+                continue;
+            }
             var entry = GetEntry(archive, $"textures/{index}.smkt", remainingBytes);
             var bytes = new byte[(int)entry.Length];
             using var source = entry.Open();
@@ -678,4 +741,5 @@ internal sealed record CookedSocketEntry(string Name, float Px, float Py, float 
 
 internal sealed record CookedModelMetadata(int Version, string Name, MeshPrimitive[] Primitives, MeshMaterial[] Materials,
     MeshTexture[] Textures, int ImageCount, MeshPrimitive[]? Lod1Primitives = null, MeshPrimitive[]? Lod2Primitives = null,
-    CookedSocketEntry[]? Sockets = null);
+    CookedSocketEntry[]? Sockets = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? TextureHashes = null);

@@ -41,6 +41,7 @@ public sealed record CookedWorldMarkerSummary(
 /// <summary>Metadata for a deduplicated shared cooked model asset referenced by one or more regions.</summary>
 /// <remarks>
 /// <c>ContentSha256</c> is the SHA-256 of the <c>.smasset</c> file; it is absent in indexes cooked before it existed.
+/// <c>TextureHashes</c> names the textures of the model, which the models of a world share. <c>CompressedBytes</c> excludes them.
 /// </remarks>
 public sealed record CookedSharedAssetEntry(
     string AssetHash,
@@ -54,7 +55,12 @@ public sealed record CookedSharedAssetEntry(
     long CompressedBytes,
     long EstimatedCpuBytes,
     long EstimatedGpuBytes,
-    string? ContentSha256 = null);
+    string? ContentSha256 = null,
+    string[]? TextureHashes = null)
+{
+    /// <summary>Path of a texture of <see cref="TextureHashes"/>, relative to the world directory.</summary>
+    public static string GetTextureRelativePath(string hash) => CookedTextureStore.GetRelativePath(hash);
+}
 
 /// <summary>Index entry describing one streamable world region without loading its meshes.</summary>
 public sealed record CookedWorldRegionEntry(
@@ -169,6 +175,8 @@ public sealed record CookedWorldIndex(
             if (asset is null || string.IsNullOrWhiteSpace(asset.AssetHash) || !assetHashes.Add(asset.AssetHash))
                 throw new InvalidDataException("Cooked world index contains a missing or duplicate SharedAsset hash.");
             ValidateRelativePath(asset.AssetRelativePath);
+            if (asset.TextureHashes?.All(CookedTextureStore.IsHash) == false)
+                throw new InvalidDataException($"Cooked asset '{asset.AssetHash}' has an invalid texture hash.");
         }
     }
 

@@ -240,7 +240,8 @@ public sealed class GameSceneTransformTests
 
 internal sealed class RecordingViewportRenderer : IViewportRenderer
 {
-    public sealed record BatchRecord(MeshBatchHandle Handle, MeshData Mesh, List<ViewportMeshInstance> Instances);
+    public sealed record BatchRecord(MeshBatchHandle Handle, MeshData Mesh, List<ViewportMeshInstance> Instances,
+        RgbaTextureImage[] Images, MeshTexture[] Textures);
     public readonly record struct InstanceUpdate(MeshBatchHandle Handle, int Index, ViewportMeshInstance Instance);
 
     /// <summary>One skinned batch with the palettes last submitted to it.</summary>
@@ -296,7 +297,7 @@ internal sealed class RecordingViewportRenderer : IViewportRenderer
     {
         CountUpload();
         var handle = new MeshBatchHandle(Batches.Count + 1);
-        Batches.Add(new BatchRecord(handle, mesh, [.. poses]));
+        Batches.Add(new BatchRecord(handle, mesh, [.. poses], images.ToArray(), textures.ToArray()));
         return handle;
     }
     public void SetMeshBatchInstance(MeshBatchHandle batch, int index, ViewportMeshInstance instance) =>
