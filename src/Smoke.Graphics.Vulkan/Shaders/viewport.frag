@@ -1008,7 +1008,6 @@ void main() {
         vec3 backLightDir = normalize(-lightDirection + normal * 0.42);
         float backScatter = pow(clamp(dot(viewDirection, backLightDir), 0.0, 1.0), 2.6);
         float wrapRim = clamp(1.0 - nDotV, 0.0, 1.0);
-        float foliageMask = (1.0 - metallic) * smoothstep(0.68, 0.92, roughness);
         if (isTreeFoliage && !splat) {
             float canopyShell = clamp(color.r * 1.15, 0.24, 1.0);
             float canopyWrap = pow(clamp(dot(normal, lightDirection) * 0.5 + 0.5, 0.0, 1.0), 1.35);
@@ -1022,8 +1021,9 @@ void main() {
             ambient += (shadow.skyAmbient.rgb * 0.28 + lightColor * (0.14 * lit)) * mix(baseColor, vec3(0.95, 0.98, 0.85), 0.10) * (leafFresnel * 0.42);
             // Soft inter-leaf bounce lifts harsh dark shadows without washing out interior AO depth.
             ambient *= mix(1.04, 1.18, canopyShell);
-        } else {
-            directTerm += baseColor * (backScatter * (0.22 + 0.32 * wrapRim) * foliageMask);
+        } else if (splat || shaderPreset == 2) {
+            // The plants that cover the ground glow too. Roughness alone must not decide it: plaster and cloth are as rough.
+            directTerm += baseColor * (backScatter * (0.22 + 0.32 * wrapRim) * (1.0 - metallic) * smoothstep(0.68, 0.92, roughness));
         }
     } else if (!specularEnabled) {
         ambient = baseColor * 0.20;
