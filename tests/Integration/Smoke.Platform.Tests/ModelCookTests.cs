@@ -1,3 +1,4 @@
+using Smoke.Animation;
 using Smoke.Assets;
 using Smoke.Assets.Gltf;
 using Smoke.Cli;
@@ -128,6 +129,77 @@ public sealed class ModelCookTests : IDisposable
         Assert.Equal(character.Clips.Length + pack.Clips.Length, character.WithClips(pack.Clips).Clips.Length);
         using var report = JsonDocument.Parse(output);
         Assert.Equal(0.6f, report.RootElement.GetProperty("clips")[2].GetProperty("duration").GetSingle(), 1e-5f);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AnimationCommandAcceptsAFileWithoutMeshes(bool keepsSkin)
+    {
+        File.WriteAllBytes(At("walk.glb"), SkinnedColumnFixture.BuildGlb(gltf =>
+        {
+            gltf.Remove("meshes");
+            gltf.Remove("materials");
+            // What an exporter writes for an armature alone. Nodes keep their numbers.
+            var column = gltf["nodes"]![0]!.AsObject();
+            column.Remove("mesh");
+            column.Remove("skin");
+            if (!keepsSkin)
+                gltf.Remove("skins");
+        }));
+        var (exitCode, _, error) = SmokeCliTests.Run("animation", "cook", At("walk.glb"), "--out", At("walk.smanim"));
+        Assert.True(exitCode == ExitCodes.Success, error);
+
+        var pack = AnimationPack.Load(At("walk.smanim"));
+        var character = SkinnedModelAssetTests.LoadColumn();
+        Assert.Equal(SkinnedColumnFixture.ClipSpecs.Select(static c => c.Name), pack.Names.ToArray());
+        string[] names = pack.Skeleton.Names.ToArray();
+        Assert.Equal(keepsSkin ? ["Tip", "Root", "Mid"] : ["Root", "Mid", "Tip"], names);
+        if (keepsSkin)
+            Assert.Equal(character.Skeleton.Layout, pack.Skeleton.Layout);
+
+        // Both skeletons put the joints in the same place.
+        var clip = pack.Clips[1];
+        var expected = JointPositions(character.Skeleton, character.Clips.ToArray().Single(c => c.Name == clip.Name));
+        foreach (var (name, position) in JointPositions(pack.Skeleton, clip))
+            Assert.True(Vector3.Distance(expected[name], position) < 1e-4f, $"{name}: {position} instead of {expected[name]}");
+
+        (exitCode, _, error) = SmokeCliTests.Run("model", "cook", At("walk.glb"), "--out", At("walk.smasset"));
+        Assert.Equal(ExitCodes.InvalidArgumentsOrInput, exitCode);
+        Assert.Contains("no meshes", error, StringComparison.Ordinal);
+
+        static Dictionary<string, Vector3> JointPositions(Skeleton skeleton, AnimationClip clip)
+        {
+            var count = skeleton.JointCount;
+            var palette = new Matrix4x4[count];
+            SkeletonPose.EvaluateLoopingPalette(skeleton, clip, 0.3f, new JointTransform[count], new Matrix4x4[count], palette);
+            var positions = new Dictionary<string, Vector3>();
+            for (var joint = 0; joint < count; joint++)
+            {
+                Assert.True(Matrix4x4.Invert(skeleton.InverseBindMatrices[joint], out var bind));
+                positions.Add(skeleton.Names[joint], (bind * palette[joint]).Translation);
+            }
+            return positions;
+        }
+    }
+
+    [Fact]
+    public void TexturesThatTheEngineCannotLoadFailTheCook()
+    {
+        // Only the header matters, so the image needs no pixels.
+        var png = Png.ToArray();
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(png.AsSpan(16), 8192);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(png.AsSpan(20), 4096);
+        WriteGrid(At("huge.glb"), png);
+        var (exitCode, _, error) = SmokeCliTests.Run("model", "cook", At("huge.glb"), "--out", At("huge.smasset"));
+        Assert.Equal(ExitCodes.InvalidArgumentsOrInput, exitCode);
+        Assert.Contains("'Image 0' has 8192 by 4096 pixels. Resize it", error, StringComparison.Ordinal);
+        Assert.False(File.Exists(At("huge.smasset")));
+
+        // Images from another decoder or from code reach the same check.
+        var strip = new RgbaTextureImage(1, 32768, new byte[32768 * 4]);
+        Assert.Throws<NotSupportedException>(() => CookedTexture.CookFromRgba(strip));
+        Assert.Throws<NotSupportedException>(() => CookedTexture.FromGpuImage(strip));
     }
 
     [Fact]

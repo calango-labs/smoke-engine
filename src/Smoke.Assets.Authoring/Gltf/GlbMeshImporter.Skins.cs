@@ -91,6 +91,57 @@ public static partial class GlbMeshImporter
         return skins.ToArray();
     }
 
+    /// <summary>Reads the clips and the joints they move. Exporters drop the skins when they write an armature without its mesh.</summary>
+    private static (ImportedSkin[] Skins, ImportedAnimation[] Animations) ReadSkeletonWithoutMeshes(JsonElement root, List<ImportedSceneNode> nodes,
+        Dictionary<int, int> sourceNodeIndices, ReadOnlySpan<byte> buffer)
+    {
+        var views = ToElementArray(RequiredArray(root, "bufferViews"));
+        var accessors = ToElementArray(RequiredArray(root, "accessors"));
+        var animations = ReadAnimations(root, sourceNodeIndices, views, accessors, buffer);
+        if (root.TryGetProperty("skins", out _))
+        {
+            var sourceSkins = ToElementArray(RequiredArray(root, "skins"));
+            var skins = new ImportedSkin[sourceSkins.Length];
+            for (var skin = 0; skin < skins.Length; skin++)
+                skins[skin] = ReadSkin(sourceSkins[skin], skin, sourceNodeIndices, views, accessors, buffer);
+            if (skins.Length != 0)
+                return (skins, animations);
+        }
+
+        // The joints are the animated nodes and those between them. Parents come before their children.
+        var isJoint = new bool[nodes.Count];
+        foreach (var animation in animations)
+            foreach (var channel in animation.Channels.Span)
+                isJoint[channel.NodeIndex] = true;
+        var hasJointAbove = new bool[nodes.Count];
+        for (var node = 0; node < nodes.Count; node++)
+            hasJointAbove[node] = nodes[node].ParentIndex is int parent && (isJoint[parent] || hasJointAbove[parent]);
+        for (var node = nodes.Count - 1; node >= 0; node--)
+        {
+            if (isJoint[node] && nodes[node].ParentIndex is int parent && hasJointAbove[parent])
+                isJoint[parent] = true;
+        }
+
+        var joints = new List<int>();
+        var world = new Matrix4x4[nodes.Count];
+        var inverseBind = new List<Matrix4x4>();
+        for (var node = 0; node < nodes.Count; node++)
+        {
+            world[node] = nodes[node].ParentIndex is int parent ? nodes[node].LocalTransform * world[parent] : nodes[node].LocalTransform;
+            if (!isJoint[node])
+                continue;
+            if (!Matrix4x4.Invert(world[node], out var inverse))
+                throw new InvalidDataException($"Animated node '{nodes[node].Name}' has a transform that cannot be inverted.");
+            joints.Add(node);
+            inverseBind.Add(inverse);
+        }
+        if (joints.Count == 0)
+            return ([], animations);
+        if (joints.Count > Skeleton.MaximumJoints)
+            throw new NotSupportedException($"The file animates {joints.Count} joints. Skinning supports at most {Skeleton.MaximumJoints}.");
+        return ([new ImportedSkin("Skeleton", [.. joints], [.. inverseBind], null)], animations);
+    }
+
     private static ImportedSkin ReadSkin(JsonElement skin, int sourceIndex, Dictionary<int, int> sourceNodeIndices,
         JsonElement[] views, JsonElement[] accessors, ReadOnlySpan<byte> buffer)
     {
