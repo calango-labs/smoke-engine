@@ -11,20 +11,25 @@ internal static class GlbMaterialWriter
     {
         var usesUnlit = false;
         var usesEmissiveStrength = false;
+        var usesAnisotropy = false;
         foreach (var material in materials)
         {
             if (material.ShaderPreset == MaterialShaderPreset.UnlitEmissive)
                 usesUnlit = true;
             if (MathF.Max(material.EmissiveRed, MathF.Max(material.EmissiveGreen, material.EmissiveBlue)) > 1f)
                 usesEmissiveStrength = true;
+            if (material.AnisotropyStrength != 0f)
+                usesAnisotropy = true;
         }
-        if (usesUnlit || usesEmissiveStrength)
+        if (usesUnlit || usesEmissiveStrength || usesAnisotropy)
         {
             writer.WriteStartArray("extensionsUsed");
             if (usesUnlit)
                 writer.WriteStringValue("KHR_materials_unlit");
             if (usesEmissiveStrength)
                 writer.WriteStringValue("KHR_materials_emissive_strength");
+            if (usesAnisotropy)
+                writer.WriteStringValue("KHR_materials_anisotropy");
             writer.WriteEndArray();
         }
     }
@@ -63,7 +68,9 @@ internal static class GlbMaterialWriter
             }
             writer.WriteEndObject();
 
-            if (mat.ShaderPreset is MaterialShaderPreset.Water or MaterialShaderPreset.FoliageWind or MaterialShaderPreset.UnlitEmissive || mat.BreaksUpTiling || mat.FoliageCard || mat.FoliageColors.HasValue)
+            var hasSubsurface = mat.SubsurfaceStrength > 0f || mat.SubsurfaceColor != Vector3.One || mat.SubsurfaceWrap != SubsurfaceProfile.DefaultWrap;
+            if (mat.ShaderPreset is MaterialShaderPreset.Water or MaterialShaderPreset.FoliageWind or MaterialShaderPreset.UnlitEmissive ||
+                mat.BreaksUpTiling || mat.FoliageCard || mat.FoliageColors.HasValue || hasSubsurface)
             {
                 writer.WriteStartObject("extras");
                 if (mat.ShaderPreset == MaterialShaderPreset.Water)
@@ -77,20 +84,29 @@ internal static class GlbMaterialWriter
                 if (mat.FoliageColors is { } palette)
                 {
                     writer.WriteStartArray("smokeFoliagePalette");
-                    WritePaletteColor(palette.ShadeA);
-                    WritePaletteColor(palette.LightA);
-                    WritePaletteColor(palette.ShadeB);
-                    WritePaletteColor(palette.LightB);
+                    WriteColor(palette.ShadeA);
+                    WriteColor(palette.LightA);
+                    WriteColor(palette.ShadeB);
+                    WriteColor(palette.LightB);
                     writer.WriteEndArray();
                     if (palette.VertexShading)
                         writer.WriteBoolean("smokeFoliageVertexShading", true);
                 }
                 if (mat.BreaksUpTiling)
                     writer.WriteBoolean("smokeBreaksUpTiling", true);
+                if (hasSubsurface)
+                {
+                    writer.WriteStartObject("smokeSubsurface");
+                    writer.WriteNumber("strength", mat.SubsurfaceStrength);
+                    writer.WritePropertyName("color");
+                    WriteColor(mat.SubsurfaceColor);
+                    writer.WriteNumber("wrap", mat.SubsurfaceWrap);
+                    writer.WriteEndObject();
+                }
                 writer.WriteEndObject();
             }
 
-            void WritePaletteColor(Vector3 color)
+            void WriteColor(Vector3 color)
             {
                 writer.WriteStartArray();
                 writer.WriteNumberValue(color.X);
@@ -137,7 +153,7 @@ internal static class GlbMaterialWriter
                 writer.WriteEndArray();
             }
 
-            if (mat.ShaderPreset == MaterialShaderPreset.UnlitEmissive || hasEmissiveStrength)
+            if (mat.ShaderPreset == MaterialShaderPreset.UnlitEmissive || hasEmissiveStrength || mat.AnisotropyStrength != 0f)
             {
                 writer.WriteStartObject("extensions");
                 if (mat.ShaderPreset == MaterialShaderPreset.UnlitEmissive)
@@ -149,6 +165,14 @@ internal static class GlbMaterialWriter
                 {
                     writer.WriteStartObject("KHR_materials_emissive_strength");
                     writer.WriteNumber("emissiveStrength", maxEmissive);
+                    writer.WriteEndObject();
+                }
+                if (mat.AnisotropyStrength != 0f)
+                {
+                    writer.WriteStartObject("KHR_materials_anisotropy");
+                    writer.WriteNumber("anisotropyStrength", MathF.Abs(mat.AnisotropyStrength));
+                    if (mat.AnisotropyStrength < 0f)
+                        writer.WriteNumber("anisotropyRotation", MathF.PI / 2f);
                     writer.WriteEndObject();
                 }
                 writer.WriteEndObject();

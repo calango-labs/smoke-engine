@@ -59,7 +59,8 @@ public static partial class GlbMeshImporter
             foreach (var extension in extensions.EnumerateArray())
             {
                 var extensionName = extension.ValueKind == JsonValueKind.String ? extension.GetString() : null;
-                if (extensionName is not ("KHR_materials_unlit" or "KHR_materials_emissive_strength"))
+                if (extensionName is not ("KHR_materials_unlit" or "KHR_materials_emissive_strength" or
+                    "KHR_materials_anisotropy" or "KHR_materials_diffuse_transmission"))
                     throw new NotSupportedException($"Required glTF extension '{extension}' is unsupported in the preview.");
             }
         }
@@ -719,8 +720,14 @@ public static partial class GlbMeshImporter
                 _ => MaterialShaderPreset.StandardPbr
             };
         }
+        var anisotropy = 0f;
+        var subsurface = new SubsurfaceProfile();
         if (element.TryGetProperty("extensions", out var matExtensions) && matExtensions.ValueKind == JsonValueKind.Object)
         {
+            if (matExtensions.TryGetProperty("KHR_materials_anisotropy", out var anisotropyExt) && anisotropyExt.ValueKind == JsonValueKind.Object)
+                anisotropy = ReadAnisotropy(anisotropyExt);
+            if (matExtensions.TryGetProperty("KHR_materials_diffuse_transmission", out var diffuseExt) && diffuseExt.ValueKind == JsonValueKind.Object)
+                subsurface = ReadSubsurface(diffuseExt, "diffuseTransmissionFactor", "diffuseTransmissionColorFactor");
             if (!hasSmokeShader && matExtensions.TryGetProperty("KHR_materials_unlit", out var unlitExt) && unlitExt.ValueKind == JsonValueKind.Object)
                 shaderPreset = MaterialShaderPreset.UnlitEmissive;
             if (matExtensions.TryGetProperty("KHR_materials_emissive_strength", out var emStrExt) && emStrExt.ValueKind == JsonValueKind.Object)
@@ -736,6 +743,14 @@ public static partial class GlbMeshImporter
                 emissiveGreen *= emissiveStrength;
                 emissiveBlue *= emissiveStrength;
             }
+        }
+        if (hasExtras && extras.TryGetProperty("smokeSubsurface", out var subsurfaceExtra))
+        {
+            if (subsurfaceExtra.ValueKind != JsonValueKind.Object)
+                throw new InvalidDataException("'smokeSubsurface' must be an object with 'strength' and optional 'color' and 'wrap'.");
+            subsurface = ReadSubsurface(subsurfaceExtra, "strength", "color");
+            if (subsurfaceExtra.TryGetProperty("wrap", out var wrap))
+                subsurface = subsurface with { Wrap = ReadFactor(wrap, "smokeSubsurface.wrap") };
         }
         var foliageCard = hasExtras && extras.TryGetProperty("smokeFoliageCard", out var foliage) && foliage.ValueKind == JsonValueKind.True;
         FoliagePalette? foliagePalette = null;
@@ -769,8 +784,42 @@ public static partial class GlbMeshImporter
             ShaderPreset = shaderPreset,
             FoliageCard = foliageCard,
             FoliageColors = foliagePalette,
-            BreaksUpTiling = breaksUpTiling
+            BreaksUpTiling = breaksUpTiling,
+            AnisotropyStrength = anisotropy,
+            SubsurfaceStrength = subsurface.Strength,
+            SubsurfaceColor = subsurface.Color,
+            SubsurfaceWrap = subsurface.Wrap
         };
+    }
+
+    /// <summary>
+    /// The shader stretches highlights along the tangent, or across it for a negative strength. Any other rotation keeps the share
+    /// along the closer of the two axes. Anisotropy textures are not read.
+    /// </summary>
+    private static float ReadAnisotropy(JsonElement extension)
+    {
+        var strength = extension.TryGetProperty("anisotropyStrength", out var strengthElement)
+            ? ReadFactor(strengthElement, "KHR_materials_anisotropy.anisotropyStrength")
+            : 0f;
+        var rotation = extension.TryGetProperty("anisotropyRotation", out var rotationElement) ? ReadFiniteFloat(rotationElement) : 0f;
+        return strength * MathF.Cos(2f * rotation);
+    }
+
+    private static SubsurfaceProfile ReadSubsurface(JsonElement source, string strengthName, string colorName)
+    {
+        var profile = new SubsurfaceProfile();
+        if (source.TryGetProperty(strengthName, out var strength))
+            profile = profile with { Strength = ReadFactor(strength, strengthName) };
+        if (source.TryGetProperty(colorName, out var color))
+        {
+            if (color.ValueKind != JsonValueKind.Array || color.GetArrayLength() != 3)
+                throw new InvalidDataException($"'{colorName}' must contain three values.");
+            profile = profile with
+            {
+                Color = new Vector3(ReadFactor(color[0], colorName), ReadFactor(color[1], colorName), ReadFactor(color[2], colorName))
+            };
+        }
+        return profile;
     }
 
     private static float ReadFactor(JsonElement element, string property)

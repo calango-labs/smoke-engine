@@ -4,6 +4,7 @@ using Smoke.Cli.World;
 using Smoke.Graphics.Abstractions;
 using Smoke.Platform.Tests.GlbWorld;
 using System.Buffers.Binary;
+using System.Numerics;
 using System.Text;
 using System.Text.Json;
 using Xunit;
@@ -169,6 +170,10 @@ public sealed class ModelAuthoringTests
             {
                 VertexShading = true
             },
+            SubsurfaceStrength = 0.45f,
+            SubsurfaceColor = new(0.9f, 0.35f, 0.25f),
+            SubsurfaceWrap = 0.65f,
+            AnisotropyStrength = -0.55f,
         };
 
     private static GlbSceneSpec CreateTexturedScene(MeshMaterial material)
@@ -190,6 +195,47 @@ public sealed class ModelAuthoringTests
 
     private static MeshMaterial ImportedMaterialOf(ImportedScene scene) =>
         scene.Materials.Span[(int)scene.Meshes.Span[0].Primitives.Span[0].MaterialIndex];
+
+    [Theory]
+    [InlineData("\"anisotropyStrength\": 0.6", 0.6f)]
+    [InlineData("\"anisotropyStrength\": 0.6, \"anisotropyRotation\": 1.5707964", -0.6f)]
+    [InlineData("\"anisotropyStrength\": 0.6, \"anisotropyRotation\": 3.1415927", 0.6f)]
+    [InlineData("\"anisotropyRotation\": 1", 0f)]
+    public void StandardAnisotropyTurnsIntoAStrengthAlongTheTangent(string extension, float expected)
+    {
+        var material = ImportMinimalMaterial("\"extensions\": { \"KHR_materials_anisotropy\": { " + extension + " } }", "KHR_materials_anisotropy");
+        Assert.Equal(expected, material.AnisotropyStrength, 5);
+    }
+
+    [Fact]
+    public void StandardDiffuseTransmissionTurnsIntoSubsurface()
+    {
+        const string extension = "\"extensions\": { \"KHR_materials_diffuse_transmission\": " +
+            "{ \"diffuseTransmissionFactor\": 0.4, \"diffuseTransmissionColorFactor\": [0.2, 0.6, 0.1] } }";
+        var material = ImportMinimalMaterial(extension, "KHR_materials_diffuse_transmission");
+        Assert.Equal((0.4f, new Vector3(0.2f, 0.6f, 0.1f), SubsurfaceProfile.DefaultWrap),
+            (material.SubsurfaceStrength, material.SubsurfaceColor, material.SubsurfaceWrap));
+
+        // The engine field replaces the whole profile.
+        material = ImportMinimalMaterial(extension + ", \"extras\": { \"smokeSubsurface\": { \"strength\": 0.8, \"wrap\": 0.3 } }");
+        Assert.Equal((0.8f, Vector3.One, 0.3f), (material.SubsurfaceStrength, material.SubsurfaceColor, material.SubsurfaceWrap));
+    }
+
+    [Theory]
+    [InlineData("\"extensions\": { \"KHR_materials_anisotropy\": { \"anisotropyStrength\": 1.5 } }")]
+    [InlineData("\"extensions\": { \"KHR_materials_diffuse_transmission\": { \"diffuseTransmissionColorFactor\": [1, 1] } }")]
+    [InlineData("\"extras\": { \"smokeSubsurface\": 0.5 }")]
+    [InlineData("\"extras\": { \"smokeSubsurface\": { \"strength\": -1 } }")]
+    [InlineData("\"extras\": { \"smokeSubsurface\": { \"strength\": 1, \"wrap\": 2 } }")]
+    public void InvalidSurfaceProfilesAreRejected(string material) =>
+        Assert.Throws<InvalidDataException>(() => ImportMinimalMaterial(material));
+
+    private static MeshMaterial ImportMinimalMaterial(string material, string? requiredExtension = null)
+    {
+        var mesh = GlbMeshImporter.Load(BuildMinimalTriangleGlb(
+            requiredExtension is null ? "" : $"\"extensionsRequired\": [\"{requiredExtension}\"],", material));
+        return mesh.Materials.Span[(int)mesh.Primitives.Span[0].MaterialIndex];
+    }
 
     [Theory]
     [InlineData(false)]

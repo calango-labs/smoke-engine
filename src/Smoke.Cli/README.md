@@ -23,6 +23,8 @@ dotnet smoke capture compare work/run --references tests/approved --diff work/di
 
 Games load the cooked files with `StaticModelAsset.LoadCooked`, `SkinnedModelAsset.LoadCooked` and `AnimationPack.Load`. Textures in source GLBs must be PNG.
 
+Brushed metal and hair take their stretched highlights from `KHR_materials_anisotropy`, without its texture and with the rotation reduced to along or across the tangent. Skin, wax and thin cloth take their scattered light from `KHR_materials_diffuse_transmission` or, in full, from the material extra `"smokeSubsurface": { "strength": 0.5, "color": [1, 0.4, 0.3], "wrap": 0.5 }`. Leaves need the extra `"smokeFoliageCard": true` to glow against the sun.
+
 `world cook` stores the textures that its models share once, in `textures` next to `assets`. Keep both folders together.
 
 Run `dotnet smoke <group> --help` for its commands. Every command exits with 0 on success, 1 when the input does not pass, 2 for invalid arguments or input and 3 for operational failures.
