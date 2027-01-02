@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace Smoke.Cli;
 
 /// <summary>Process exit codes shared by every command.</summary>
@@ -13,4 +15,8 @@ public static class ExitCodes
 
     /// <summary>Unexpected operational failure or cancellation.</summary>
     public const int OperationalFailure = 3;
+
+    /// <summary>The exit code of a command that an exception ended.</summary>
+    internal static int For(Exception exception) => exception is ArgumentException or FileNotFoundException or DirectoryNotFoundException
+        or InvalidDataException or NotSupportedException or JsonException ? InvalidArgumentsOrInput : OperationalFailure;
 }

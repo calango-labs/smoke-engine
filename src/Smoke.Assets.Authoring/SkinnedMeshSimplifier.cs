@@ -2,10 +2,6 @@ using Smoke.Graphics.Abstractions;
 
 namespace Smoke.Assets;
 
-/// <summary>Requests one level of detail.</summary>
-/// <param name="ScreenSize">The size below which it is drawn. See <see cref="SkinnedMeshLod.ScreenSize"/>.</param>
-/// <param name="TriangleRatio">The share of the full triangle count to aim for, in (0, 1).</param>
-public readonly record struct SkinnedLodTarget(float ScreenSize, float TriangleRatio);
 
 /// <summary>Generates levels of detail for skinned meshes.</summary>
 public static class SkinnedMeshSimplifier
@@ -17,7 +13,7 @@ public static class SkinnedMeshSimplifier
     /// </remarks>
     /// <param name="mesh">The full-detail mesh.</param>
     /// <param name="targets">The levels, from the largest screen size to the smallest.</param>
-    public static SkinnedMeshData AddLods(SkinnedMeshData mesh, params ReadOnlySpan<SkinnedLodTarget> targets)
+    public static SkinnedMeshData AddLods(SkinnedMeshData mesh, params ReadOnlySpan<LodTarget> targets)
     {
         ArgumentNullException.ThrowIfNull(mesh);
         var lods = new List<SkinnedMeshLod>(targets.Length);

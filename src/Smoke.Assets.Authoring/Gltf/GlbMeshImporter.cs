@@ -23,8 +23,34 @@ public static partial class GlbMeshImporter
     public static MeshData Load(ReadOnlyMemory<byte> file, string name = "GLB mesh") =>
         LoadScene(file, name).CreatePreviewMesh();
 
+    /// <summary>Imports a GLB. Its images can also be files that it names relative to its own folder.</summary>
     public static ImportedScene LoadScene(string path) =>
-        LoadScene(ReadFile(path), Path.GetFileNameWithoutExtension(path));
+        LoadSceneCore(ReadFile(path), Path.GetFileNameWithoutExtension(path), requestedSceneIndex: null, allowEmptyMeshes: false,
+            directory: GetDirectory(path));
+
+    /// <summary>Returns the full paths of the image files that a GLB names, without reading them.</summary>
+    /// <exception cref="NotSupportedException">An image is a data URI, an absolute path or an address.</exception>
+    public static string[] GetImageFiles(string path)
+    {
+        var (json, _) = ReadChunks(ReadFile(path), allowMissingBinaryChunk: true);
+        using var document = JsonDocument.Parse(json);
+        if (!document.RootElement.TryGetProperty("images", out var images) || images.ValueKind != JsonValueKind.Array)
+            return [];
+        var directory = GetDirectory(path);
+        return [.. images.EnumerateArray()
+            .Select((image, index) => image.TryGetProperty("uri", out var uri) ? ResolveImageFile(directory, uri, index) : null)
+            .OfType<string>().Distinct()];
+    }
+
+    private static string GetDirectory(string path) => Path.GetDirectoryName(Path.GetFullPath(path))!;
+
+    private static string ResolveImageFile(string directory, JsonElement uri, int sourceIndex)
+    {
+        var relative = uri.ValueKind == JsonValueKind.String ? Uri.UnescapeDataString(uri.GetString()!) : "";
+        if (relative.Length == 0 || relative.Contains(':') || relative[0] is '/' or '\\')
+            throw new NotSupportedException($"Image {sourceIndex} must be embedded in a buffer view or name a file relative to the GLB.");
+        return Path.GetFullPath(relative, directory);
+    }
 
     private static byte[] ReadFile(string path)
     {
@@ -46,14 +72,16 @@ public static partial class GlbMeshImporter
 
     /// <summary>Imports a GLB for its clips. A file without meshes keeps its skeleton, which other imports ignore.</summary>
     internal static ImportedScene LoadAnimationScene(string path) =>
-        LoadSceneCore(ReadFile(path), Path.GetFileNameWithoutExtension(path), requestedSceneIndex: null, allowEmptyMeshes: true, readsSkeleton: true);
+        LoadSceneCore(ReadFile(path), Path.GetFileNameWithoutExtension(path), requestedSceneIndex: null, allowEmptyMeshes: true, readsSkeleton: true,
+            directory: GetDirectory(path));
 
     internal static ImportedScene LoadSceneCore(
         ReadOnlyMemory<byte> file,
         string name,
         int? requestedSceneIndex,
         bool allowEmptyMeshes,
-        bool readsSkeleton = false)
+        bool readsSkeleton = false,
+        string? directory = null)
     {
         var (jsonChunk, binaryChunk) = ReadChunks(file, allowMissingBinaryChunk: allowEmptyMeshes);
         using var document = JsonDocument.Parse(jsonChunk);
@@ -94,7 +122,7 @@ public static partial class GlbMeshImporter
         var buffer = ReadEmbeddedBuffer(root, binaryChunk);
         var views = ToElementArray(RequiredArray(root, "bufferViews"));
         var accessors = ToElementArray(RequiredArray(root, "accessors"));
-        var textureReader = new TextureReader(root, views, buffer);
+        var textureReader = new TextureReader(root, views, buffer, directory);
         var materials = new List<MeshMaterial> { MeshMaterial.PreviewDefault };
         var importedMaterials = new Dictionary<int, uint>();
         var sourceMaterials = root.TryGetProperty("materials", out var materialArray) && materialArray.ValueKind == JsonValueKind.Array

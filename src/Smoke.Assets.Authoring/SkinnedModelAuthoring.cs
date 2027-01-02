@@ -18,7 +18,7 @@ public static class SkinnedModelAuthoring
     /// <exception cref="InvalidDataException">The file has no skin or more than one, or is malformed.</exception>
     /// <exception cref="NotSupportedException">The skin has more than 256 joints, or a vertex set has more than four influences.</exception>
     public static SkinnedModelAsset LoadGlb(string path, float boundsMargin = 0.25f, IImageDecoder? decoder = null,
-        ReadOnlySpan<SkinnedLodTarget> lods = default)
+        ReadOnlySpan<LodTarget> lods = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         var scene = GlbMeshImporter.LoadScene(path);

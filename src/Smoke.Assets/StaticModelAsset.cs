@@ -22,6 +22,8 @@ public sealed record StaticModelAsset(MeshData Mesh, RgbaTextureImage[] Images, 
 
     /// <summary>Cooked file-name tag; bumped whenever a cook adds data so older cooked copies are not reused.</summary>
     public const string CookedLayoutTag = "c5";
+    private const float DefaultLod1ScreenSize = 0.25f;
+    private const float DefaultLod2ScreenSize = 0.08f;
     private const string ColliderEntryName = "colliders.bin";
     private const int MaximumColliders = 4096;
     internal const int MaximumMetadataBytes = 16 * 1024 * 1024;
@@ -36,6 +38,12 @@ public sealed record StaticModelAsset(MeshData Mesh, RgbaTextureImage[] Images, 
 
     /// <summary>Optional far-distance LOD2 mesh when authored with explicit <c>_LOD2</c> suffixes.</summary>
     public MeshData? Lod2Mesh { get; init; }
+
+    /// <summary>The level is drawn below this size, in (0, 1]: the diameter of the mesh as a fraction of the view height.</summary>
+    public float Lod1ScreenSize { get; init; } = DefaultLod1ScreenSize;
+
+    /// <inheritdoc cref="Lod1ScreenSize"/>
+    public float Lod2ScreenSize { get; init; } = DefaultLod2ScreenSize;
 
     /// <summary>
     /// Authored <c>COL_*</c> boxes in model space (walls, floors, stairs, doorway jambs). Empty for models cooked
@@ -495,7 +503,8 @@ public sealed record StaticModelAsset(MeshData Mesh, RgbaTextureImage[] Images, 
     private CookedModelMetadata CreateCookedMetadata(string name, string[]? textureHashes = null) => new(CookedVersion, name,
         Mesh.Primitives.ToArray(), Mesh.Materials.ToArray(), Textures, Images.Length,
         Lod1Mesh?.Primitives.ToArray(), Lod2Mesh?.Primitives.ToArray(),
-        Sockets.IsEmpty ? null : CookedSocketEntry.FromSockets(Sockets.Span), textureHashes);
+        Sockets.IsEmpty ? null : CookedSocketEntry.FromSockets(Sockets.Span), textureHashes,
+        Lod1Mesh is null ? null : Lod1ScreenSize, Lod2Mesh is null ? null : Lod2ScreenSize);
 
     internal static Stream CreateEntry(ZipArchive archive, string name, CompressionLevel compressionLevel)
     {
@@ -590,10 +599,17 @@ public sealed record StaticModelAsset(MeshData Mesh, RgbaTextureImage[] Images, 
             ? []
             : ReadArray<StaticModelCollider>(archive, ColliderEntryName, MaximumColliders, model.Version);
 
+        // Files from before the sizes were stored have none.
+        var (lod1Size, lod2Size) = (model.Lod1ScreenSize ?? DefaultLod1ScreenSize, model.Lod2ScreenSize ?? DefaultLod2ScreenSize);
+        if (lod1Size is not (> 0f and <= 1f) || lod2Size is not (> 0f and <= 1f) || (lod1Mesh is not null && lod2Mesh is not null && lod2Size >= lod1Size))
+            throw new InvalidDataException("The cooked model has invalid level of detail sizes.");
+
         return new StaticModelAsset(mesh, images, model.Textures)
         {
             Lod1Mesh = lod1Mesh,
             Lod2Mesh = lod2Mesh,
+            Lod1ScreenSize = lod1Size,
+            Lod2ScreenSize = lod2Size,
             Colliders = colliders,
             Sockets = model.Sockets is { Length: > 0 } ? CookedSocketEntry.ToSockets(model.Sockets) : ReadOnlyMemory<StaticModelSocket>.Empty
         };
@@ -742,4 +758,6 @@ internal sealed record CookedSocketEntry(string Name, float Px, float Py, float 
 internal sealed record CookedModelMetadata(int Version, string Name, MeshPrimitive[] Primitives, MeshMaterial[] Materials,
     MeshTexture[] Textures, int ImageCount, MeshPrimitive[]? Lod1Primitives = null, MeshPrimitive[]? Lod2Primitives = null,
     CookedSocketEntry[]? Sockets = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? TextureHashes = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? TextureHashes = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] float? Lod1ScreenSize = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] float? Lod2ScreenSize = null);

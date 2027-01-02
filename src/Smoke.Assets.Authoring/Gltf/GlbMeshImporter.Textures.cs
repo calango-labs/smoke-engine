@@ -5,7 +5,7 @@ namespace Smoke.Assets.Gltf;
 
 public static partial class GlbMeshImporter
 {
-    private sealed class TextureReader(JsonElement root, JsonElement[] views, ReadOnlyMemory<byte> buffer)
+    private sealed class TextureReader(JsonElement root, JsonElement[] views, ReadOnlyMemory<byte> buffer, string? directory = null)
     {
         private const int MaximumTextures = 256;
         private const int MaximumImageBytes = 32 * 1024 * 1024;
@@ -18,7 +18,9 @@ public static partial class GlbMeshImporter
         private JsonElement[]? _samplers;
         private JsonElement[]? _images;
         private readonly Dictionary<int, byte[]> _viewBytes = [];
+        private readonly Dictionary<string, byte[]> _fileBytes = [];
         private long _totalImageBytes;
+        private long _totalFileBytes;
 
         public List<ImportedImage> Images { get; } = [];
         public List<MeshTexture> Textures { get; } = [];
@@ -55,8 +57,8 @@ public static partial class GlbMeshImporter
                 return imageIndex;
 
             var image = GetElement(ref _images, "images", sourceIndex);
-            if (image.TryGetProperty("uri", out _))
-                throw new NotSupportedException($"Image {sourceIndex} must be embedded in a GLB buffer view. Image URIs are unsupported.");
+            if (image.TryGetProperty("uri", out var uri))
+                return AddFile(image, uri, sourceIndex, colorSpace);
             var format = image.TryGetProperty("mimeType", out var mime) && mime.ValueKind == JsonValueKind.String
                 ? mime.GetString() switch
                 {
@@ -98,6 +100,30 @@ public static partial class GlbMeshImporter
             });
             _imageIndices.Add((sourceIndex, colorSpace), imageIndex);
             return imageIndex;
+        }
+
+        private int AddFile(JsonElement image, JsonElement uri, int sourceIndex, TextureColorSpace colorSpace)
+        {
+            if (directory is null)
+                throw new NotSupportedException($"Image {sourceIndex} must be embedded in a GLB buffer view. Image files are only read for a GLB loaded by path.");
+            var path = ResolveImageFile(directory, uri, sourceIndex);
+            if (!_fileBytes.TryGetValue(path, out var bytes))
+            {
+                var file = new FileInfo(path);
+                if (!file.Exists)
+                    throw new FileNotFoundException($"Image {sourceIndex} names '{path}', which does not exist.", path);
+                if (file.Length > MaximumImageBytes || (_totalFileBytes += file.Length) > MaximumFileBytes)
+                    throw new NotSupportedException(
+                        $"Image '{path}' has {file.Length:N0} bytes. Images can have up to {MaximumImageBytes / (1024 * 1024)} MiB each and {MaximumFileBytes / (1024 * 1024)} MiB together.");
+                _fileBytes.Add(path, bytes = File.ReadAllBytes(path));
+            }
+            var format = bytes.AsSpan().StartsWith(PngSignature) ? ImportedImageFormat.Png
+                : bytes.AsSpan().StartsWith(JpegSignature) ? ImportedImageFormat.Jpeg
+                : throw new NotSupportedException($"Image '{path}' is neither PNG nor JPEG.");
+            var index = Images.Count;
+            Images.Add(new ImportedImage(ReadName(image, Path.GetFileNameWithoutExtension(path)), format, bytes) { ColorSpace = colorSpace });
+            _imageIndices.Add((sourceIndex, colorSpace), index);
+            return index;
         }
 
         private JsonElement GetElement(ref JsonElement[]? cache, string arrayName, int index)

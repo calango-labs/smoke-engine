@@ -1,6 +1,9 @@
 using Smoke.Assets;
+using Smoke.Assets.Gltf;
 using Smoke.Core;
+using Smoke.Graphics.Abstractions;
 using System.CommandLine;
+using System.Globalization;
 using System.Numerics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -8,124 +11,152 @@ using static Smoke.Cli.CommandLine;
 
 namespace Smoke.Cli.Models;
 
-/// <summary>Cooks single GLB models and animations into the files that a game loads.</summary>
+/// <summary>Cooks GLB models and animations into the files that a game loads.</summary>
 internal static class ModelCommand
 {
     public static Command CreateModel()
     {
-        var (input, output, compress, report) = CookArguments(StaticModelAsset.CookedExtension);
-        var lods = StaticLods("One or two decreasing triangle ratios, such as 0.45,0.15. Authored _LOD meshes take precedence");
-        var box = new Option<bool>("--box-collider") { Description = "Add a box around the model when it has no COL_ meshes" };
-        var cook = new Command("cook", "Cook a static model") { input, output, lods, box, compress, report };
-        cook.SetAction(async (result, cancellationToken) =>
+        var batch = new CookBatch(StaticModelAsset.CookedExtension) { GetOtherSources = GlbMeshImporter.GetImageFiles };
+        var lods = Lods("One or two levels of detail. Authored _LOD meshes take precedence");
+        var box = new Option<bool>("--box-collider") { Description = "Add a box around a model without COL_ meshes" };
+        var compress = CompressTextures();
+        var cook = new Command("cook", "Cook static models") { lods, box, compress };
+        batch.AddTo(cook);
+        cook.SetAction((result, cancellationToken) =>
         {
-            var (source, target) = CheckPaths(result.GetRequiredValue(input), result.GetRequiredValue(output), StaticModelAsset.CookedExtension);
-            var model = StaticModelAuthoring.LoadGlb(source);
-            if (result.GetValue(lods) is { Length: > 0 } ratios)
-                model = StaticModelAuthoring.AddLods(model, ratios);
-            if (result.GetValue(box))
-                model = StaticModelAuthoring.AddBoxCollider(model);
-            await model.WriteCookedAsync(target, cancellationToken, result.GetValue(compress)).ConfigureAwait(false);
-
-            var (min, max) = (new Vector3(float.MaxValue), new Vector3(float.MinValue));
-            foreach (ref readonly var vertex in model.Mesh.Vertices.Span)
+            var levels = result.GetValue(lods) ?? [];
+            var (addBox, compresses) = (result.GetValue(box), result.GetValue(compress));
+            return batch.RunAsync(result, $"model {Describe(levels)} {addBox} {compresses}", async (source, target, token) =>
             {
-                min = Vector3.Min(min, new(vertex.X, vertex.Y, vertex.Z));
-                max = Vector3.Max(max, new(vertex.X, vertex.Y, vertex.Z));
-            }
-            int[] levels = [.. new[] { model.Lod1Mesh, model.Lod2Mesh }.OfType<Graphics.Abstractions.MeshData>().Select(static mesh => mesh.Indices.Length / 3)];
-            var summary = new ModelCookReport(model.Mesh.Name, model.Mesh.Indices.Length / 3, levels, model.Images.Length, model.Colliders.Length,
-                [min.X, min.Y, min.Z], [max.X, max.Y, max.Z]);
-            WriteOutput(JsonSerializer.Serialize(summary, ModelJsonContext.Default.ModelCookReport), result.GetValue(report));
-            return ExitCodes.Success;
+                var model = StaticModelAuthoring.LoadGlb(source);
+                if (levels.Length != 0)
+                    model = StaticModelAuthoring.AddLods(model, levels);
+                if (addBox)
+                    model = StaticModelAuthoring.AddBoxCollider(model);
+                await model.WriteCookedAsync(target, token, compresses).ConfigureAwait(false);
+                var (min, max) = GetBounds(model.Mesh);
+                return JsonSerializer.SerializeToElement(new ModelCookReport(model.Mesh.Name, model.Mesh.Indices.Length / 3, CountLodTriangles(model),
+                    model.Images.Length, model.Colliders.Length, ToArray(min), ToArray(max)), ModelJsonContext.Default.ModelCookReport);
+            }, cancellationToken);
         });
-        return new("model", "Cook static GLB models") { cook };
+        return new("model", "Cook and inspect static models") { cook, CreateInspect() };
+    }
+
+    private static Command CreateInspect()
+    {
+        var input = new Argument<string>("input") { Description = "A .glb or cooked .smasset" };
+        var report = new Option<string?>("--report") { Description = "Also write the JSON report to this file" };
+        var inspect = new Command("inspect", "Report the size, triangles, materials, colliders and sockets of a static model without cooking it") { input, report };
+        inspect.SetAction(result =>
+        {
+            var model = StaticModelAuthoring.Load(result.GetRequiredValue(input));
+            var (min, max) = GetBounds(model.Mesh);
+            var materials = model.Mesh.Materials.ToArray();
+            var triangles = new int[materials.Length];
+            foreach (var primitive in model.Mesh.Primitives.Span)
+                triangles[primitive.MaterialIndex] += (int)(primitive.IndexCount / 3);
+            var inspection = new ModelInspectionReport(model.Mesh.Name, ToArray(max - min), ToArray(min), ToArray(max),
+                model.Mesh.Vertices.Length, model.Mesh.Indices.Length / 3, CountLodTriangles(model),
+                [.. materials.Index().Where(item => triangles[item.Index] != 0).Select(item => new MaterialReport(item.Item.Name, triangles[item.Index],
+                    SizeOf(item.Item.BaseColorTextureIndex), SizeOf(item.Item.NormalTextureIndex), SizeOf(item.Item.MetallicRoughnessTextureIndex),
+                    SizeOf(item.Item.OcclusionTextureIndex), SizeOf(item.Item.EmissiveTextureIndex)))],
+                [.. model.Colliders.ToArray().Select(static box => new ColliderReport(ToArray(box.Center), ToArray(box.Size)))],
+                [.. model.Sockets.ToArray().Select(static socket => socket.Name)]);
+            WriteOutput(JsonSerializer.Serialize(inspection, ModelJsonContext.Default.ModelInspectionReport), result.GetValue(report));
+            return ExitCodes.Success;
+
+            int[]? SizeOf(int? texture) => texture is { } index && model.Images[model.Textures[index].ImageIndex] is var image ? [image.Width, image.Height] : null;
+        });
+        return inspect;
     }
 
     public static Command CreateCharacter()
     {
-        var (input, output, compress, report) = CookArguments(SkinnedModelAsset.CookedExtension);
-        var lods = new Option<SkinnedLodTarget[]>("--lods")
-        {
-            Description = "Levels as screen size:triangle ratio, such as 0.35:0.5,0.15:0.2. The screen size is a fraction of the view height",
-            HelpName = "levels",
-            CustomParser = result => ParseList(result, static text =>
-                text.Split(':') is [var size, var ratio] && Ratio(size) is { } screenSize && Ratio(ratio) is { } triangles
-                    ? new SkinnedLodTarget(screenSize, triangles)
-                    : (SkinnedLodTarget?)null)
-        };
+        var batch = new CookBatch(SkinnedModelAsset.CookedExtension) { GetOtherSources = GlbMeshImporter.GetImageFiles };
+        var lods = Lods("Levels of detail");
         var margin = Number("--bounds-margin", 0.25f, "Space around the clips for IK, ragdolls and blends, in model units", minimum: 0f);
-        var cook = new Command("cook", "Cook a skinned model with its skeleton, clips and sockets") { input, output, lods, margin, compress, report };
-        cook.SetAction(async (result, cancellationToken) =>
+        var compress = CompressTextures();
+        var cook = new Command("cook", "Cook skinned models with their skeleton, clips and sockets") { lods, margin, compress };
+        batch.AddTo(cook);
+        cook.SetAction((result, cancellationToken) =>
         {
-            var (source, target) = CheckPaths(result.GetRequiredValue(input), result.GetRequiredValue(output), SkinnedModelAsset.CookedExtension);
             var levels = result.GetValue(lods) ?? [];
             for (var index = 1; index < levels.Length; index++)
             {
                 if (levels[index].ScreenSize >= levels[index - 1].ScreenSize)
                     throw new ArgumentException("Each level of detail needs a smaller screen size than the one before it.");
             }
-            var model = SkinnedModelAuthoring.LoadGlb(source, result.GetValue(margin), lods: levels);
-            await model.WriteCookedAsync(target, cancellationToken, result.GetValue(compress)).ConfigureAwait(false);
-
-            var bounds = model.AnimatedBounds;
-            var summary = new CharacterCookReport(model.Mesh.Mesh.Name, model.Mesh.Mesh.Indices.Length / 3,
-                [.. model.Mesh.Lods.ToArray().Select(static lod => lod.Indices.Length / 3)], model.Images.Length, model.Skeleton.JointCount,
-                [.. model.Clips.ToArray().Select(static clip => clip.Name)], [bounds.Min.X, bounds.Min.Y, bounds.Min.Z], [bounds.Max.X, bounds.Max.Y, bounds.Max.Z]);
-            WriteOutput(JsonSerializer.Serialize(summary, ModelJsonContext.Default.CharacterCookReport), result.GetValue(report));
-            return ExitCodes.Success;
+            var (space, compresses) = (result.GetValue(margin), result.GetValue(compress));
+            return batch.RunAsync(result, string.Create(CultureInfo.InvariantCulture, $"character {Describe(levels)} {space:R} {compresses}"), async (source, target, token) =>
+            {
+                var model = SkinnedModelAuthoring.LoadGlb(source, space, lods: levels);
+                await model.WriteCookedAsync(target, token, compresses).ConfigureAwait(false);
+                var bounds = model.AnimatedBounds;
+                return JsonSerializer.SerializeToElement(new CharacterCookReport(model.Mesh.Mesh.Name, model.Mesh.Mesh.Indices.Length / 3,
+                    [.. model.Mesh.Lods.ToArray().Select(static lod => lod.Indices.Length / 3)], model.Images.Length, model.Skeleton.JointCount,
+                    [.. model.Clips.ToArray().Select(static clip => clip.Name)], ToArray(bounds.Min), ToArray(bounds.Max)), ModelJsonContext.Default.CharacterCookReport);
+            }, cancellationToken);
         });
         return new("character", "Cook skinned GLB characters") { cook };
     }
 
     public static Command CreateAnimation()
     {
-        var input = new Argument<string>("input") { Description = "Source .glb. Its .motion.json and .direction-only.txt files are read too" };
-        var output = CookedFile(AnimationPack.CookedExtension);
-        var report = Report();
-        var cook = new Command("cook", "Cook the skeleton and every clip, without meshes") { input, output, report };
-        cook.SetAction(async (result, cancellationToken) =>
+        var batch = new CookBatch(AnimationPack.CookedExtension)
         {
-            var (source, target) = CheckPaths(result.GetRequiredValue(input), result.GetRequiredValue(output), AnimationPack.CookedExtension);
+            GetOtherSources = static source =>
+                [Path.ChangeExtension(source, ".motion.json"), Path.ChangeExtension(source, ".direction-only.txt"), .. GlbMeshImporter.GetImageFiles(source)]
+        };
+        var cook = new Command("cook", "Cook skeletons and every clip, without meshes. The .motion.json and .direction-only.txt files beside a source are read too");
+        batch.AddTo(cook);
+        cook.SetAction((result, cancellationToken) => batch.RunAsync(result, "animation", static async (source, target, token) =>
+        {
             var pack = AnimationPackAuthoring.LoadGlb(source);
             if (pack.Clips.IsEmpty)
-                throw new InvalidDataException($"'{source}' has no animations.");
+                throw new InvalidDataException("The file has no animations.");
             await AtomicFile.ReplaceAsync(target, (stream, _) =>
             {
                 pack.Write(stream);
                 return Task.CompletedTask;
-            }, cancellationToken: cancellationToken).ConfigureAwait(false);
-
-            var summary = new AnimationCookReport(pack.Skeleton.JointCount,
-                [.. pack.Clips.ToArray().Select(static clip => new AnimationClipReport(clip.Name, clip.Duration))]);
-            WriteOutput(JsonSerializer.Serialize(summary, ModelJsonContext.Default.AnimationCookReport), result.GetValue(report));
-            return ExitCodes.Success;
-        });
+            }, cancellationToken: token).ConfigureAwait(false);
+            return JsonSerializer.SerializeToElement(new AnimationCookReport(pack.Skeleton.JointCount,
+                [.. pack.Clips.ToArray().Select(static clip => new AnimationClipReport(clip.Name, clip.Duration))]), ModelJsonContext.Default.AnimationCookReport);
+        }, cancellationToken));
         return new("animation", "Cook and check GLB or cooked animations") { cook, AnimationCheckCommand.Create() };
     }
 
-    private static Option<string> CookedFile(string extension) => new("--out") { Description = $"Cooked {extension} file", Required = true };
+    private static Option<bool> CompressTextures() => new("--compress-textures") { Description = "Compress cooked textures" };
 
-    private static Option<string?> Report() => new("--report") { Description = "Also write the JSON report to this file" };
+    private static string Describe(LodTarget[] levels) =>
+        string.Join(',', levels.Select(static level => string.Create(CultureInfo.InvariantCulture, $"{level.ScreenSize:R}:{level.TriangleRatio:R}")));
 
-    private static (Argument<string> Input, Option<string> Output, Option<bool> Compress, Option<string?> Report) CookArguments(string extension) => (
-        new("input") { Description = "Source .glb" },
-        CookedFile(extension),
-        new("--compress-textures") { Description = "Compress cooked textures" },
-        Report());
+    private static int[] CountLodTriangles(StaticModelAsset model) =>
+        [.. new[] { model.Lod1Mesh, model.Lod2Mesh }.OfType<MeshData>().Select(static mesh => mesh.Indices.Length / 3)];
 
-    private static (string Source, string Target) CheckPaths(string source, string target, string extension)
+    private static (Vector3 Min, Vector3 Max) GetBounds(MeshData mesh)
     {
-        if (!Path.GetExtension(source).Equals(".glb", StringComparison.OrdinalIgnoreCase))
-            throw new ArgumentException($"'{source}' is not a .glb file.");
-        // Games choose the loader by extension.
-        if (!Path.GetExtension(target).Equals(extension, StringComparison.OrdinalIgnoreCase))
-            throw new ArgumentException($"The output '{target}' must have the extension {extension}.");
-        return (source, target);
+        var (min, max) = (new Vector3(float.MaxValue), new Vector3(float.MinValue));
+        foreach (ref readonly var vertex in mesh.Vertices.Span)
+        {
+            min = Vector3.Min(min, new(vertex.X, vertex.Y, vertex.Z));
+            max = Vector3.Max(max, new(vertex.X, vertex.Y, vertex.Z));
+        }
+        return (min, max);
     }
+
+    private static float[] ToArray(Vector3 value) => [value.X, value.Y, value.Z];
 }
 
 internal sealed record ModelCookReport(string Name, int Triangles, int[] LodTriangles, int Images, int Colliders, float[] BoundsMin, float[] BoundsMax);
+
+/// <param name="Size">Width, height and depth in model units.</param>
+internal sealed record ModelInspectionReport(string Name, float[] Size, float[] BoundsMin, float[] BoundsMax, int Vertices, int Triangles, int[] LodTriangles,
+    MaterialReport[] Materials, ColliderReport[] Colliders, string[] Sockets);
+
+/// <summary>Each texture is its width and height in pixels. Absent textures are left out.</summary>
+internal sealed record MaterialReport(string Name, int Triangles, int[]? BaseColor, int[]? Normal, int[]? MetallicRoughness, int[]? Occlusion, int[]? Emissive);
+
+internal sealed record ColliderReport(float[] Center, float[] Size);
 
 /// <param name="BoundsMin">Includes every clip and the margin.</param>
 internal sealed record CharacterCookReport(string Name, int Triangles, int[] LodTriangles, int Images, int Joints, string[] Clips, float[] BoundsMin, float[] BoundsMax);
@@ -134,8 +165,10 @@ internal sealed record AnimationCookReport(int Joints, AnimationClipReport[] Cli
 
 internal sealed record AnimationClipReport(string Name, float Duration);
 
-[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true)]
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true,
+    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(ModelCookReport))]
+[JsonSerializable(typeof(ModelInspectionReport))]
 [JsonSerializable(typeof(CharacterCookReport))]
 [JsonSerializable(typeof(AnimationCookReport))]
 internal sealed partial class ModelJsonContext : JsonSerializerContext;

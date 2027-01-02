@@ -83,8 +83,8 @@ public static class GlbWorldPipeline
         ArgumentException.ThrowIfNullOrWhiteSpace(inputPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(outputDirectory);
         options ??= new WorldCookOptions();
-        if (options.LodTriangleRatios.Length != 0)
-            StaticModelAuthoring.ValidateLodRatios(options.LodTriangleRatios);
+        if (options.Lods.Length != 0)
+            StaticModelAuthoring.ValidateLods(options.Lods);
 
         var fullInput = Path.GetFullPath(inputPath);
         var fullOutput = Path.GetFullPath(outputDirectory);
@@ -183,9 +183,9 @@ public static class GlbWorldPipeline
                 {
                     var stagedAsset = Path.Combine(stagingDir, $"{assetWork.AssetHash}{StaticModelAsset.CookedExtension}");
                     // Simplified only now, so that a reused model costs nothing. The ratios are part of the asset hash.
-                    var model = options.LodTriangleRatios.Length == 0
+                    var model = options.Lods.Length == 0
                         ? assetWork.Asset
-                        : StaticModelAuthoring.AddLods(assetWork.Asset, options.LodTriangleRatios);
+                        : StaticModelAuthoring.AddLods(assetWork.Asset, options.Lods);
                     textureHashes = await model.WriteCookedAsync(stagedAsset, options.CompressTextures, textures, cancellationToken)
                         .ConfigureAwait(false);
                     cancellationToken.ThrowIfCancellationRequested();
@@ -1685,9 +1685,9 @@ public static class GlbWorldPipeline
     }
 
     // Empty without levels, so that cooks from before the option keep their hashes.
-    private static string DescribeLods(WorldCookOptions options) => options.LodTriangleRatios.Length == 0
+    private static string DescribeLods(WorldCookOptions options) => options.Lods.Length == 0
         ? string.Empty
-        : $"|lods={string.Join(',', options.LodTriangleRatios.Select(static ratio => ratio.ToString("R", CultureInfo.InvariantCulture)))}|";
+        : $"|lods={string.Join(',', options.Lods.Select(static lod => string.Create(CultureInfo.InvariantCulture, $"{lod.ScreenSize:R}:{lod.TriangleRatio:R}")))}|";
 
     private static string ComputeSha256Hex16(string text) => ComputeSha256Hex16(Encoding.UTF8.GetBytes(text));
 

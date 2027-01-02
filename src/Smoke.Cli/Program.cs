@@ -1,7 +1,6 @@
 using Smoke.Cli.Models;
 using System.CommandLine;
 using System.Globalization;
-using System.Text.Json;
 
 namespace Smoke.Cli;
 
@@ -35,11 +34,6 @@ public static class Program
             }
             return await parsed.InvokeAsync(new InvocationConfiguration { EnableDefaultExceptionHandler = false }).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is ArgumentException or FileNotFoundException or DirectoryNotFoundException or InvalidDataException or NotSupportedException or JsonException)
-        {
-            Console.Error.WriteLine($"Input/argument error: {ex.Message}");
-            return ExitCodes.InvalidArgumentsOrInput;
-        }
         catch (OperationCanceledException)
         {
             Console.Error.WriteLine("Operation cancelled.");
@@ -47,8 +41,9 @@ public static class Program
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"Error: {ex.Message}");
-            return ExitCodes.OperationalFailure;
+            var exitCode = ExitCodes.For(ex);
+            Console.Error.WriteLine($"{(exitCode == ExitCodes.OperationalFailure ? "Error" : "Input/argument error")}: {ex.Message}");
+            return exitCode;
         }
     }
 }

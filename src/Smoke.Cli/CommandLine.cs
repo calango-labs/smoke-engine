@@ -1,3 +1,4 @@
+using Smoke.Assets;
 using System.CommandLine;
 using System.CommandLine.Parsing;
 using System.Globalization;
@@ -37,12 +38,15 @@ internal static class CommandLine
         return default;
     }
 
-    /// <summary>The <c>--lods</c> option of static meshes.</summary>
-    public static Option<float[]> StaticLods(string description) => new("--lods")
+    /// <summary>The <c>--lods</c> option of every command that adds levels of detail.</summary>
+    public static Option<LodTarget[]> Lods(string description) => new("--lods")
     {
-        Description = description,
-        HelpName = "ratios",
-        CustomParser = static result => ParseList(result, static text => Ratio(text))
+        Description = description + ". Each is a screen size and a triangle ratio, such as 0.25:0.45,0.08:0.15. The screen size is a fraction of the view height",
+        HelpName = "levels",
+        CustomParser = static result => ParseList(result, static text =>
+            text.Split(':') is [var size, var ratio] && Ratio(size) is { } screenSize && Ratio(ratio) is { } triangles
+                ? new LodTarget(screenSize, triangles)
+                : (LodTarget?)null)
     };
 
     public static T[] ParseList<T>(ArgumentResult result, Func<string, T?> parse) where T : struct

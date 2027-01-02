@@ -7,33 +7,43 @@ public static partial class StaticModelAuthoring
     /// <summary>Adds simplified meshes for distant views. A model with authored <c>_LOD1</c> or <c>_LOD2</c> meshes keeps them and is returned as is.</summary>
     /// <remarks>A level that would not have fewer triangles than the one before it is left out.</remarks>
     /// <param name="model">The model to simplify.</param>
-    /// <param name="triangleRatios">One or two decreasing shares of the full triangle count, each in (0, 1).</param>
-    public static StaticModelAsset AddLods(StaticModelAsset model, params ReadOnlySpan<float> triangleRatios)
+    /// <param name="targets">One or two levels, with decreasing screen sizes and triangle ratios.</param>
+    public static StaticModelAsset AddLods(StaticModelAsset model, params ReadOnlySpan<LodTarget> targets)
     {
         ArgumentNullException.ThrowIfNull(model);
-        ValidateLodRatios(triangleRatios);
+        ValidateLods(targets);
         if (model.Lod1Mesh is not null || model.Lod2Mesh is not null)
             return model;
 
         var triangles = model.Mesh.Indices.Length / 3;
-        foreach (var level in MeshSimplifier.GenerateLodChain(model.Mesh, triangleRatios))
+        var ratios = new float[targets.Length];
+        for (var index = 0; index < ratios.Length; index++)
+            ratios[index] = targets[index].TriangleRatio;
+        var levels = MeshSimplifier.GenerateLodChain(model.Mesh, ratios);
+        for (var index = 0; index < ratios.Length; index++)
         {
+            var level = levels[index];
             if (level.OutputTriangleCount >= triangles)
                 continue;
             triangles = level.OutputTriangleCount;
-            model = model.Lod1Mesh is null ? model with { Lod1Mesh = level.Mesh } : model with { Lod2Mesh = level.Mesh };
+            model = model.Lod1Mesh is null
+                ? model with { Lod1Mesh = level.Mesh, Lod1ScreenSize = targets[index].ScreenSize }
+                : model with { Lod2Mesh = level.Mesh, Lod2ScreenSize = targets[index].ScreenSize };
         }
         return model;
     }
 
-    internal static void ValidateLodRatios(ReadOnlySpan<float> triangleRatios)
+    internal static void ValidateLods(ReadOnlySpan<LodTarget> targets)
     {
-        if (triangleRatios.Length is 0 or > 2)
-            throw new ArgumentException("A static model has one or two levels of detail.", nameof(triangleRatios));
-        for (var index = 0; index < triangleRatios.Length; index++)
+        if (targets.Length is 0 or > 2)
+            throw new ArgumentException("A static model has one or two levels of detail.", nameof(targets));
+        for (var index = 0; index < targets.Length; index++)
         {
-            if (!(triangleRatios[index] > 0f && triangleRatios[index] < (index == 0 ? 1f : triangleRatios[index - 1])))
-                throw new ArgumentException("Level of detail ratios must decrease and stay between 0 and 1.", nameof(triangleRatios));
+            var (size, ratio) = targets[index];
+            if (!(ratio > 0f && ratio < (index == 0 ? 1f : targets[index - 1].TriangleRatio)))
+                throw new ArgumentException("Level of detail ratios must decrease and stay between 0 and 1.", nameof(targets));
+            if (!(size > 0f && (index == 0 ? size <= 1f : size < targets[index - 1].ScreenSize)))
+                throw new ArgumentException("Each level of detail needs a smaller screen size than the one before it, above 0 and at most 1.", nameof(targets));
         }
     }
 
