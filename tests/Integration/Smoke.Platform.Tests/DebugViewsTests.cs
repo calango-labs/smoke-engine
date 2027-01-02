@@ -157,7 +157,7 @@ public sealed class DebugViewsTests
             views.AddLabel(new(0f, 0f, 5f), "behind");
             views.AddLabel(new(0f, 0f, -500f), "far");
             views.AddLabel(new(50f, 0f, -5f), "beside");
-            views.DrawLabels(new UICanvas(list, _fonts), camera, 1600f, 900f, 20f);
+            views.DrawLabels(list, _fonts, camera, 1600f, 900f, 20f);
         }
         Assert.Equal(0L, GC.GetAllocatedBytesForCurrentThread() - before);
         var glyphs = list.Glyphs;

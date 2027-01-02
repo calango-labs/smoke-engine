@@ -4,7 +4,6 @@ using Smoke.Mathematics;
 using Smoke.Navigation;
 using Smoke.Perception;
 using Smoke.Physics;
-using Smoke.UI;
 using System.Numerics;
 
 namespace Smoke.Debugging;
@@ -248,16 +247,18 @@ public sealed class DebugViews(int maxLines = 32768, int maxOverlayLines = 4096)
     }
 
     /// <summary>Draws the texts of this frame, centred above their places. Call it where the game draws its HUD, for example from a widget.</summary>
-    /// <param name="canvas">The canvas of the HUD.</param>
+    /// <param name="hud">The list that the HUD is drawn with.</param>
+    /// <param name="fonts">The fonts of the HUD.</param>
     /// <param name="camera">The camera that draws the world.</param>
-    /// <param name="width">Width of the HUD in the units of the canvas.</param>
-    /// <param name="height">Height of the HUD in the units of the canvas.</param>
-    /// <param name="fontSize">Size of the text in the units of the canvas.</param>
-    public void DrawLabels(UICanvas canvas, in Camera3D camera, float width, float height, float fontSize = 16f)
+    /// <param name="width">Width of the HUD in its own units.</param>
+    /// <param name="height">Height of the HUD in its own units.</param>
+    /// <param name="fontSize">Size of the text in the units of the HUD.</param>
+    public void DrawLabels(UIDrawList hud, MsdfFontAtlasSet fonts, in Camera3D camera, float width, float height, float fontSize = 16f)
     {
         if (!Has(DebugLayers.Labels) || _labelCount == 0 || width <= 0f || height <= 0f)
             return;
         var toClip = camera.CreateVulkanViewProjection(width / height);
+        var metrics = fonts.GetMetrics(FontRole.AnalogTabularNumber);
         for (var i = 0; i < _labelCount; i++)
         {
             ref readonly var label = ref _labels![i];
@@ -266,8 +267,10 @@ public sealed class DebugViews(int maxLines = 32768, int maxOverlayLines = 4096)
                 continue;
             var text = _labelText.AsSpan(label.Start, label.Length);
             var place = new Vector2((clip.X / clip.W + 1f) * 0.5f * width, (clip.Y / clip.W + 1f) * 0.5f * height);
-            canvas.DrawText(FontRole.AnalogTabularNumber, text,
-                place - new Vector2(canvas.MeasureText(FontRole.AnalogTabularNumber, text, fontSize) * 0.5f, fontSize), fontSize, label.Color);
+            var textWidth = 0f;
+            foreach (var character in text)
+                textWidth += metrics.GetGlyph(character).AdvanceEm * fontSize;
+            hud.AddText(FontRole.AnalogTabularNumber, text, place - new Vector2(textWidth * 0.5f, fontSize), fontSize, label.Color, metrics);
         }
     }
 
