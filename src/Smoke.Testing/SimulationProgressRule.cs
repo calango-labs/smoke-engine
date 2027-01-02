@@ -22,7 +22,10 @@ public enum SimulationWaitFailureKind
     NoProgress,
 
     /// <summary>The progress selector produced a non-finite value (NaN or Infinity).</summary>
-    InvalidProgress
+    InvalidProgress,
+
+    /// <summary>No way to the destination of a <see cref="ScriptedPlayer{TGame}"/> exists.</summary>
+    NoPath
 }
 
 /// <summary>

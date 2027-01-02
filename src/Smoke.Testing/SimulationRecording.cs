@@ -14,6 +14,8 @@ public sealed class SimulationRecording<TGame> : IAsyncDisposable where TGame : 
     private bool _stopped;
     private bool _overflow;
     private bool _faulted;
+    /// <summary>The seed and parameters this run was created from.</summary>
+    public ReplaySetup Setup => _data.Setup;
     public GameTestSession<TGame> Session { get; }
 
     private SimulationRecording(GameTestSession<TGame> session, ReplayScenario<TGame> scenario, ReplaySetup setup,
@@ -132,6 +134,13 @@ public sealed class SimulationRecording<TGame> : IAsyncDisposable where TGame : 
     public async Task<SimulationReplay> RunAndExportAsync(string runDirectory, Action<SimulationRecording<TGame>> run,
         CancellationToken cancellationToken = default)
     {
+        await RunAsync(runDirectory, run);
+        return await ExportAsync(runDirectory, cancellationToken);
+    }
+
+    /// <summary>Runs the script and writes the recording only when it fails.</summary>
+    internal async Task RunAsync(string runDirectory, Action<SimulationRecording<TGame>> run)
+    {
         try
         {
             run(this);
@@ -150,7 +159,6 @@ public sealed class SimulationRecording<TGame> : IAsyncDisposable where TGame : 
             }
             throw;
         }
-        return await ExportAsync(runDirectory, cancellationToken);
     }
 
     public ValueTask DisposeAsync()
