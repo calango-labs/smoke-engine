@@ -2,7 +2,7 @@
   <img src="docs/smoke-logo.png" width="160" alt="Smoke, the gray cat the engine is named after">
 </p>
 
-# Smoke Engine
+<h1 align="center">Smoke Engine</h1>
 
 Smoke is a modular 3D engine designed for building games with AI coding agents. You and your agent define scenes, controls and gameplay directly in C#, without a game editor. You can run and test game logic without opening a window.
 
