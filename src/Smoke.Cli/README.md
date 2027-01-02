@@ -17,7 +17,7 @@ dotnet smoke capture compare work/run --references tests/approved --diff work/di
 | `world` | Inspect, validate, cook, compare, optimize and simulate GLB worlds. `cook --lods 0.45,0.15` adds levels of detail to every mesh |
 | `model` | Cook a static GLB into a `.smasset`, with optional levels of detail and a box collider |
 | `character` | Cook a skinned GLB with its skeleton, clips and sockets into a `.smchar` |
-| `animation` | Cook the skeleton and clips of a GLB, with or without a mesh, into a `.smanim` |
+| `animation` | Cook the skeleton and clips of a GLB into a `.smanim` |
 | `capture` | Check the reports and images written by game tests, and approve new images |
 | `shader` | Plan, compile and verify shader variants. Compiling needs the Vulkan SDK |
 
