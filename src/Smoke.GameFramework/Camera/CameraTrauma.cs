@@ -9,7 +9,26 @@ public readonly record struct CameraShakeOffset(
     Vector3 Translation,
     float PitchRadians,
     float YawRadians,
-    float RollRadians);
+    float RollRadians)
+{
+    /// <summary>Returns the camera moved along its own right, up and forward axes, and then turned in place: up, left and clockwise for positive angles.</summary>
+    public Camera3D Apply(in Camera3D camera)
+    {
+        if (this == default)
+            return camera;
+        camera.ComputeBasis(out var right, out var up, out var forward);
+        var eye = camera.Eye + right * Translation.X + up * Translation.Y + forward * Translation.Z;
+        var turn = Quaternion.CreateFromAxisAngle(forward, RollRadians)
+            * Quaternion.CreateFromAxisAngle(up, YawRadians)
+            * Quaternion.CreateFromAxisAngle(right, PitchRadians);
+        return camera with
+        {
+            Eye = eye,
+            Target = eye + Vector3.Transform(forward, turn) * Vector3.Distance(camera.Eye, camera.Target),
+            Up = Vector3.Transform(up, turn)
+        };
+    }
+}
 
 /// <summary>
 /// Perlin-noise quadratic camera trauma/shake generator with deterministic decay and zero allocations.

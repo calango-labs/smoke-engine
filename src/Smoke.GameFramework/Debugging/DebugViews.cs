@@ -27,7 +27,9 @@ public enum DebugLayers
     HearingRanges = 1 << 5,
     /// <summary>Recent sounds, sights and smells, fading over <see cref="DebugViews.StimulusSeconds"/>.</summary>
     Stimuli = 1 << 6,
-    All = (1 << 7) - 1
+    /// <summary>Texts at places in the world. <see cref="DebugViews.DrawLabels"/> draws them on the HUD, also in front of walls.</summary>
+    Labels = 1 << 7,
+    All = (1 << 8) - 1
 }
 
 /// <summary>Draws the state of physics, navigation and perception as lines over the game, one switch per layer.</summary>
@@ -53,11 +55,24 @@ public sealed class DebugViews(int maxLines = 32768, int maxOverlayLines = 4096)
     private static readonly UIColorRgba SightColor = new(255, 110, 180);
     private static readonly UIColorRgba HearingColor = new(140, 200, 255);
 
+    private const int MaxLabels = 128;
+    private const int MaxLabelCharacters = 4096;
+
+    private record struct Sight(Vector3 Eye, Vector2 Facing, SightCone Cone, UIColorRgba Color, float Distance);
+
+    private record struct Label(Vector3 Position, int Start, int Length, UIColorRgba Color);
+
     private record struct Stimulus(Vector3 Origin, float Radius, SensoryChannel Channel, float Age);
 
     private DebugDrawList? _lines;
     private Stimulus[]? _stimuli;
     private int _stimulusCount;
+    private Sight[]? _sights;
+    private int _sightCount;
+    private Label[]? _labels;
+    private char[]? _labelText;
+    private int _labelCount;
+    private int _labelLength;
     private bool _isSubmitted;
     private Vector3 _eye;
 
@@ -73,6 +88,31 @@ public sealed class DebugViews(int maxLines = 32768, int maxOverlayLines = 4096)
     /// <summary>How long a stimulus stays visible.</summary>
     public float StimulusSeconds { get; set; } = 3f;
 
+    /// <summary>How many sight cones are drawn, those of the nearest observers. The lines of a crowd cross too much to read.</summary>
+    public int MaxSightCones
+    {
+        get;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            field = value;
+        }
+    } = 16;
+
+    /// <summary>A color that is easy to tell from those of the neighbouring numbers, to mark what belongs to one observer.</summary>
+    public static UIColorRgba ColorOf(int observer)
+    {
+        // Steps of the golden ratio never repeat a hue and keep consecutive ones far apart.
+        var hue = (observer * 0.618034f % 1f + 1f) % 1f * 6f;
+        return new(Channel(5f), Channel(3f), Channel(1f));
+
+        byte Channel(float offset)
+        {
+            var k = (offset + hue) % 6f;
+            return (byte)(255f * (1f - 0.75f * Math.Clamp(MathF.Min(k, 4f - k), 0f, 1f)));
+        }
+    }
+
     /// <summary>Lines of the last frame that did not fit. Above zero the picture is incomplete: reduce the distances or the layers, or raise the capacity.</summary>
     public int DroppedLines => _lines?.DroppedLineCount ?? 0;
 
@@ -83,6 +123,7 @@ public sealed class DebugViews(int maxLines = 32768, int maxOverlayLines = 4096)
     public bool Begin(Vector3 eye, float deltaSeconds)
     {
         _eye = eye;
+        _sightCount = _labelCount = _labelLength = 0;
         if (!Has(DebugLayers.Stimuli))
             _stimulusCount = 0;
         if (Layers == DebugLayers.None)
@@ -135,35 +176,102 @@ public sealed class DebugViews(int maxLines = 32768, int maxOverlayLines = 4096)
         }
     }
 
-    /// <summary>Adds the field of view of one observer.</summary>
+    /// <summary>Adds the field of view of one observer. Only the <see cref="MaxSightCones"/> nearest are drawn.</summary>
     /// <param name="eye">Where the observer looks from.</param>
     /// <param name="facing">Direction in X and Z. Zero sees all around, as in <see cref="SightCone.Contains(Vector3, Vector2)"/>.</param>
     /// <param name="cone">The cone the observer tests with.</param>
-    public void AddSightCone(Vector3 eye, Vector2 facing, in SightCone cone)
+    /// <param name="color">Pink by default. <see cref="ColorOf"/> gives each observer its own.</param>
+    public void AddSightCone(Vector3 eye, Vector2 facing, in SightCone cone, UIColorRgba? color = null)
     {
-        if (!Has(DebugLayers.SightCones) || !IsNear(eye, cone.Range))
+        if (!Has(DebugLayers.SightCones) || MaxSightCones == 0 || !IsNear(eye, cone.Range))
             return;
+        if (_sights is null || _sights.Length < MaxSightCones)
+            Array.Resize(ref _sights, MaxSightCones);
+        var distance = Vector3.DistanceSquared(eye, _eye);
+        var slot = Math.Min(_sightCount, MaxSightCones);
+        if (slot == MaxSightCones)
+        {
+            slot = 0;
+            for (var i = 1; i < MaxSightCones; i++)
+                if (_sights[i].Distance > _sights[slot].Distance)
+                    slot = i;
+            if (_sights[slot].Distance <= distance)
+                return;
+        }
+        else
+            _sightCount++;
+        _sights[slot] = new(eye, facing, cone, color ?? SightColor, distance);
+    }
+
+    private void DrawSightCone(in Sight sight)
+    {
+        var (eye, facing, cone, color, _) = sight;
         var half = facing == Vector2.Zero ? MathF.PI : MathF.Acos(Math.Clamp(cone.HalfAngleCosine, -1f, 1f));
         var middle = MathF.Atan2(facing.Y, facing.X);
         var segments = Math.Max(4, (int)(half * 12f));
         var previous = Around(eye, cone.Range, middle - half);
         if (half < MathF.PI - 1e-3f)
-            _lines!.AddLine(eye, previous, SightColor);
+            _lines!.AddLine(eye, previous, color);
         for (var i = 1; i <= segments; i++)
         {
             var next = Around(eye, cone.Range, middle - half + 2f * half * i / segments);
-            _lines!.AddLine(previous, next, SightColor);
+            _lines!.AddLine(previous, next, color);
             previous = next;
         }
         if (half < MathF.PI - 1e-3f)
-            _lines!.AddLine(previous, eye, SightColor);
+            _lines!.AddLine(previous, eye, color);
     }
 
     /// <summary>Adds the range of one listener.</summary>
-    public void AddHearingRange(Vector3 ear, in HearingRange range)
+    /// <param name="ear">Where the listener hears from.</param>
+    /// <param name="range">The range the listener tests with.</param>
+    /// <param name="color">Light blue by default. <see cref="ColorOf"/> gives each observer its own.</param>
+    public void AddHearingRange(Vector3 ear, in HearingRange range, UIColorRgba? color = null)
     {
         if (Has(DebugLayers.HearingRanges) && IsNear(ear, range.Radius))
-            AddRing(ear, range.Radius, HearingColor);
+            AddRing(ear, range.Radius, color ?? HearingColor);
+    }
+
+    /// <summary>Adds a text at a place in the world, such as the state of a character. What does not fit in 128 texts or 4096 characters is left out.</summary>
+    public void AddLabel(Vector3 position, ReadOnlySpan<char> text, UIColorRgba? color = null)
+    {
+        if (!Has(DebugLayers.Labels) || text.IsEmpty || !IsNear(position, 0f))
+            return;
+        _labels ??= new Label[MaxLabels];
+        _labelText ??= new char[MaxLabelCharacters];
+        if (_labelCount == MaxLabels || _labelLength + text.Length > MaxLabelCharacters)
+            return;
+        text.CopyTo(_labelText.AsSpan(_labelLength));
+        _labels[_labelCount++] = new(position, _labelLength, text.Length, color ?? BorderColor);
+        _labelLength += text.Length;
+    }
+
+    /// <summary>Draws the texts of this frame, centred above their places. Call it where the game draws its HUD, for example from a widget.</summary>
+    /// <param name="hud">The list that the HUD is drawn with.</param>
+    /// <param name="fonts">The fonts of the HUD.</param>
+    /// <param name="camera">The camera that draws the world.</param>
+    /// <param name="width">Width of the HUD in its own units.</param>
+    /// <param name="height">Height of the HUD in its own units.</param>
+    /// <param name="fontSize">Size of the text in the units of the HUD.</param>
+    public void DrawLabels(UIDrawList hud, MsdfFontAtlasSet fonts, in Camera3D camera, float width, float height, float fontSize = 16f)
+    {
+        if (!Has(DebugLayers.Labels) || _labelCount == 0 || width <= 0f || height <= 0f)
+            return;
+        var toClip = camera.CreateVulkanViewProjection(width / height);
+        var metrics = fonts.GetMetrics(FontRole.AnalogTabularNumber);
+        for (var i = 0; i < _labelCount; i++)
+        {
+            ref readonly var label = ref _labels![i];
+            var clip = Vector4.Transform(new Vector4(label.Position, 1f), toClip);
+            if (clip.W <= camera.NearPlane || MathF.Abs(clip.X) > clip.W || MathF.Abs(clip.Y) > clip.W)
+                continue;
+            var text = _labelText.AsSpan(label.Start, label.Length);
+            var place = new Vector2((clip.X / clip.W + 1f) * 0.5f * width, (clip.Y / clip.W + 1f) * 0.5f * height);
+            var textWidth = 0f;
+            foreach (var character in text)
+                textWidth += metrics.GetGlyph(character).AdvanceEm * fontSize;
+            hud.AddText(FontRole.AnalogTabularNumber, text, place - new Vector2(textWidth * 0.5f, fontSize), fontSize, label.Color, metrics);
+        }
     }
 
     /// <summary>Remembers a stimulus for <see cref="StimulusSeconds"/>. Call it once when the game emits one, also between frames.</summary>
@@ -198,6 +306,10 @@ public sealed class DebugViews(int maxLines = 32768, int maxOverlayLines = 4096)
             _isSubmitted = false;
             return;
         }
+        for (var i = 0; i < _sightCount; i++)
+            DrawSightCone(in _sights![i]);
+        // A second Submit in the same frame must not draw them twice.
+        _sightCount = 0;
         for (var i = 0; i < _stimulusCount; i++)
         {
             ref readonly var stimulus = ref _stimuli![i];

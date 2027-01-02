@@ -1146,6 +1146,61 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
         CharacterController? ignoredCharacter, out PhysicsRayHit hit) =>
         RaycastCore(origin, direction, maxDistance, layerMask, ignoredCharacter, hasIgnoredBody: false, ignoredBodyHandle: -1, out hit);
 
+    /// <summary>Writes every collider on the ray, nearest first, for example to count the walls that muffle a sound. Does not allocate.</summary>
+    /// <remarks>Each collider counts once, where the ray first meets it. Walls that share one mesh collider are one hit.</remarks>
+    /// <param name="origin">Start of the ray.</param>
+    /// <param name="direction">Direction of any length except zero.</param>
+    /// <param name="maxDistance">Length of the ray in metres.</param>
+    /// <param name="layerMask">Layers to include.</param>
+    /// <param name="results">Receives the hits. When there are more, it keeps the nearest.</param>
+    /// <returns>The number of hits written.</returns>
+    public int RaycastAll(Vector3 origin, Vector3 direction, float maxDistance, CollisionLayer layerMask, Span<PhysicsRayHit> results)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ValidateFinite(origin, nameof(origin));
+        ValidateFinite(direction, nameof(direction));
+        if (direction == Vector3.Zero)
+            throw new ArgumentException("Ray direction must be nonzero.", nameof(direction));
+        ArgumentOutOfRangeException.ThrowIfNotFinitePositive(maxDistance);
+        if (results.IsEmpty)
+            return 0;
+
+        var unitDirection = NormalizeRayDirection(direction);
+        const int StackHits = 64;
+        var rented = results.Length > StackHits ? System.Buffers.ArrayPool<RawRayHit>.Shared.Rent(results.Length) : null;
+        try
+        {
+            Span<RawRayHit> raw = rented ?? stackalloc RawRayHit[StackHits];
+            raw = raw[..results.Length];
+            int count;
+            // The handler cannot hold a span, so it gets the address of this buffer, which outlives the cast.
+            fixed (RawRayHit* hits = raw)
+            {
+                var all = new AllRayHits { World = this, Mask = layerMask, Hits = hits, Capacity = raw.Length };
+                _simulation.RayCast(origin, unitDirection, maxDistance, _pool, ref all);
+                count = all.Count;
+            }
+            for (var i = 0; i < count; i++)
+            {
+                ref readonly var hit = ref raw[i];
+                var character = GetCharacterProxy(hit.Collidable);
+                results[i] = new PhysicsRayHit(hit.Distance, origin + unitDirection * hit.Distance, hit.Normal, GetBodyId(hit.Collidable))
+                {
+                    Layer = GetFilter(hit.Collidable).Layer,
+                    SurfaceTag = GetSurfaceTag(hit.Collidable),
+                    IsCharacter = character is not null,
+                    Character = character
+                };
+            }
+            return count;
+        }
+        finally
+        {
+            if (rented is not null)
+                System.Buffers.ArrayPool<RawRayHit>.Shared.Return(rented);
+        }
+    }
+
     /// <summary>Finds the closest matching collider, omitting the specified character proxies during candidate selection.</summary>
     public bool Raycast(Vector3 origin, Vector3 direction, float maxDistance, CollisionLayer layerMask,
         CharacterController? ignoredCharacter, ReadOnlySpan<CharacterController?> ignoredCharacters,
@@ -1676,6 +1731,44 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
             Distance = maximumT = t;
             Normal = normal;
             Collidable = collidable;
+        }
+    }
+
+    /// <summary>Keeps the nearest hit of each collider, sorted by distance.</summary>
+    private struct AllRayHits : IRayHitHandler
+    {
+        public PhysicsWorld World;
+        public CollisionLayer Mask;
+        public RawRayHit* Hits;
+        public int Capacity;
+        public int Count;
+
+        public readonly bool AllowTest(CollidableReference collidable) => (World.GetFilter(collidable).Layer & Mask) != 0;
+
+        public readonly bool AllowTest(CollidableReference collidable, int childIndex) => AllowTest(collidable);
+
+        public void OnRayHit(in RayData ray, ref float maximumT, float t, Vector3 normal,
+            CollidableReference collidable, int childIndex)
+        {
+            // The slot that this hit frees: its own, when the collider was already met, or the last one.
+            var slot = 0;
+            while (slot < Count && Hits[slot].Collidable.Packed != collidable.Packed)
+                slot++;
+            if (slot < Count)
+            {
+                if (t >= Hits[slot].Distance)
+                    return;
+            }
+            else if (Count < Capacity)
+                Count++;
+            else if (t >= Hits[--slot].Distance)
+                return;
+
+            for (; slot > 0 && Hits[slot - 1].Distance > t; slot--)
+                Hits[slot] = Hits[slot - 1];
+            Hits[slot] = new RawRayHit { Distance = t, Normal = normal, Collidable = collidable, Found = true };
+            if (Count == Capacity)
+                maximumT = Hits[Count - 1].Distance;
         }
     }
 

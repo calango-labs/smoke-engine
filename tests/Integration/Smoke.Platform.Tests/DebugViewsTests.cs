@@ -1,3 +1,5 @@
+using Smoke.Mathematics;
+using Smoke.UI;
 using Smoke.Debugging;
 using Smoke.Graphics.Abstractions;
 using Smoke.Navigation;
@@ -53,7 +55,7 @@ public sealed class DebugViewsTests
 
         foreach (var layer in Enum.GetValues<DebugLayers>())
         {
-            if (layer is DebugLayers.None or DebugLayers.All)
+            if (layer is DebugLayers.None or DebugLayers.All or DebugLayers.Labels)
                 continue;
             views.Layers = layer;
             Frame();
@@ -87,6 +89,7 @@ public sealed class DebugViewsTests
             views.AddPath(path);
             views.AddSightCone(Vector3.UnitY, Vector2.UnitX, new SightCone(5f, 0.5f));
             views.AddHearingRange(Vector3.UnitY, new HearingRange(5f));
+            views.AddLabel(Vector3.UnitY, "idle");
             views.AddStimulus(new SensoryStimulusEvent(SensoryChannel.Hearing, Vector3.Zero, 1f, 3f));
         }
     }
@@ -122,6 +125,48 @@ public sealed class DebugViewsTests
             target.Submit(renderer);
         }
     }
+
+    [Fact]
+    public void OnlyTheNearestObserversShowTheirConesEachInItsColor()
+    {
+        var (renderer, state) = FakeRenderer.Create();
+        var views = new DebugViews { Layers = DebugLayers.SightCones, MaxSightCones = 3 };
+        views.Begin(Vector3.Zero, 0f);
+        foreach (var observer in (ReadOnlySpan<int>)[7, 2, 9, 1, 5, 3, 8])
+            views.AddSightCone(new(observer, 0f, 0f), Vector2.UnitX, new SightCone(5f, 0.5f), DebugViews.ColorOf(observer));
+        views.Submit(renderer);
+        var colors = state.Lists[^1]!.DepthTestedVertices.ToArray().Select(static vertex => vertex.Color).ToHashSet();
+        Assert.Equal([DebugViews.ColorOf(1), DebugViews.ColorOf(2), DebugViews.ColorOf(3)], colors);
+        Assert.Equal(64, Enumerable.Range(0, 64).Select(DebugViews.ColorOf).Distinct().Count());
+    }
+
+    [Fact]
+    public void LabelsStandAboveTheirPlaces()
+    {
+        var views = new DebugViews { Layers = DebugLayers.Labels };
+        var camera = new Camera3D(Vector3.Zero, -Vector3.UnitZ, Vector3.UnitY, 1f, 0.1f, 100f);
+        var list = new UIDrawList();
+        var before = 0L;
+        for (var i = 0; i < 100; i++)
+        {
+            if (i == 1)
+                before = GC.GetAllocatedBytesForCurrentThread();
+            list.Begin();
+            views.Begin(Vector3.Zero, 0f);
+            views.AddLabel(new(0f, 0f, -5f), "ab");
+            views.AddLabel(new(0f, 0f, 5f), "behind");
+            views.AddLabel(new(0f, 0f, -500f), "far");
+            views.AddLabel(new(50f, 0f, -5f), "beside");
+            views.DrawLabels(list, _fonts, camera, 1600f, 900f, 20f);
+        }
+        Assert.Equal(0L, GC.GetAllocatedBytesForCurrentThread() - before);
+        var glyphs = list.Glyphs;
+        Assert.Equal(2, glyphs.Length);
+        Assert.True(glyphs[0].MinPosition.X < 800f && glyphs[1].MaxPosition.X > 800f);
+        Assert.InRange(glyphs[0].MaxPosition.Y, 875f / 2f, 460f);
+    }
+
+    private static readonly MsdfFontAtlasSet _fonts = MsdfFontAtlasSet.CreateMonospaceFallback();
 
     [Fact]
     public void StimuliFadeAndTheNewestReplaceTheOldest()

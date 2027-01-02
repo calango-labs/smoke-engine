@@ -1,5 +1,6 @@
 using Smoke.Camera;
 using Smoke.Hosting;
+using Smoke.Mathematics;
 using Smoke.Physics;
 using System.Numerics;
 using Xunit;
@@ -14,6 +15,27 @@ public sealed class CameraFeedbackTests
 
         public void Step(float clearance, float dt) =>
             Reach = UpdateBoomReach(Reach, clearance, 8, dt);
+    }
+
+    [Fact]
+    public void ShakeMovesAndTurnsTheCameraInItsOwnAxes()
+    {
+        // Looks along +X, so its right is +Z.
+        var camera = new Camera3D(new(1f, 2f, 3f), new(5f, 2f, 3f), Vector3.UnitY, 1f, 0.1f, 100f);
+        Assert.Equal(camera, default(CameraShakeOffset).Apply(camera));
+        var moved = new CameraShakeOffset(new(0.1f, 0.2f, 0.3f), 0f, 0f, 0f).Apply(camera);
+        Assert.True(Vector3.Distance(moved.Eye, new(1.3f, 2.2f, 3.1f)) < 1e-5f);
+        Assert.True(Vector3.Distance(moved.Target - moved.Eye, new(4f, 0f, 0f)) < 1e-5f);
+        Assert.True(Forward(new(default, 0.1f, 0f, 0f)).Y > 0.05f);
+        Assert.True(Forward(new(default, 0f, 0.1f, 0f)).Z < -0.05f);
+        new CameraShakeOffset(default, 0f, 0f, 0.1f).Apply(camera).ComputeBasis(out _, out var up, out var ahead);
+        Assert.True(up.Z > 0.05f && Vector3.Distance(ahead, Vector3.UnitX) < 1e-5f);
+
+        Vector3 Forward(CameraShakeOffset shake)
+        {
+            shake.Apply(camera).ComputeBasis(out _, out _, out var forward);
+            return forward;
+        }
     }
 
     [Fact]

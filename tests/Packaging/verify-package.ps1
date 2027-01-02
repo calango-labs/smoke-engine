@@ -11,17 +11,25 @@ $out = Join-Path $root 'work/package-check'
 $feed = Join-Path $out 'feed'
 if (Test-Path $out) { Remove-Item -Recurse -Force $out }
 New-Item -ItemType Directory -Force $feed | Out-Null
+$globalPackages = (dotnet nuget locals global-packages --list) -replace '^[^:]*:\s*', ''
+# The fallback folder below comes before the local feed, so a cached release of the same version would be tested in place of this build.
+[xml]$properties = Get-Content -Raw (Join-Path $root 'Directory.Build.props')
+$version = $properties.SelectSingleNode('//Version').InnerText
+if (Get-ChildItem $globalPackages -Filter 'calango.smoke*' | Where-Object { Test-Path (Join-Path $_ $version) }) {
+    $version = "$version-check.$([DateTime]::UtcNow.ToString('yyyyMMddHHmmss'))"
+}
 foreach ($project in 'Smoke', 'Smoke.Testing') {
-    dotnet pack (Join-Path $root "src/$project") -c Release -p:SmokePack=true -o $feed --nologo -v quiet
+    dotnet pack (Join-Path $root "src/$project") -c Release -p:SmokePack=true "-p:Version=$version" -o $feed --nologo -v quiet
     if ($LASTEXITCODE) { throw "Packing $project failed" }
 }
-dotnet pack (Join-Path $root 'src/Smoke.Cli') -c Release -o $feed --nologo -v quiet
+dotnet pack (Join-Path $root 'src/Smoke.Cli') -c Release "-p:Version=$version" -o $feed --nologo -v quiet
 if ($LASTEXITCODE) { throw 'Packing Smoke.Cli failed' }
 $packages = @(Get-ChildItem $feed -Filter *.nupkg)
 $testing = @($packages | Where-Object Name -Like 'Calango.Smoke.Testing.*')
 if ($packages.Count -ne 3 -or $testing.Count -ne 1) { throw "Expected three packages but found $($packages.Name -join ', ')" }
-$version = $testing[0].BaseName.Substring('Calango.Smoke.Testing.'.Length)
-if ($packages.Name -notcontains "Calango.Smoke.Cli.$version.nupkg") { throw "The command line version does not match $version" }
+foreach ($id in 'Calango.Smoke', 'Calango.Smoke.Testing', 'Calango.Smoke.Cli') {
+    if ($packages.Name -notcontains "$id.$version.nupkg") { throw "$id does not have version $version" }
+}
 
 function Read-Package([string]$Id) {
     $zip = [IO.Compression.ZipFile]::OpenRead((Join-Path $feed "$Id.$version.nupkg"))
@@ -56,7 +64,6 @@ $removed = 'SmokeVolumetricFog', 'SmokeVolumetricClouds', 'SmokeLakeWater', 'Smo
 $off = @($removed | ForEach-Object { "-p:$_=false" })
 # effects-off calls every optional effect, so only the switches can remove it. physics proves that the symbol patterns match.
 $variants = [ordered]@{ default = @(); minimal = $off; 'effects-off' = $off + '-p:UseEffects=true'; physics = @('-p:UsePhysics=true') }
-$globalPackages = (dotnet nuget locals global-packages --list) -replace '^[^:]*:\s*', ''
 $jobs = foreach ($name in $variants.Keys) {
     $dir = Join-Path $out $name
     Copy-Item -Recurse (Join-Path $PSScriptRoot 'Game') $dir -Exclude bin, obj

@@ -10,6 +10,7 @@ namespace Smoke.Characters;
 /// Hands the pose of an <see cref="AnimatedCharacter"/> to a <see cref="RagdollRig"/> and draws the simulated body. The size and mass of the body
 /// come from the skeleton and the mesh. Create one per model while loading. Any number of characters and threads can share it.
 /// </summary>
+/// <remarks>A game with its own animation passes the joint matrices and the matrix of the character instead of an <see cref="AnimatedCharacter"/>.</remarks>
 /// <example>
 /// <code>
 /// ragdoll.Activate(rig, character, velocity);
@@ -73,25 +74,41 @@ public sealed class CharacterRagdoll
     /// <param name="velocity">The velocity of the whole body in metres per second.</param>
     public void Activate(RagdollRig rig, AnimatedCharacter character, Vector3 velocity)
     {
+        ArgumentNullException.ThrowIfNull(character);
+        Activate(rig, character.ModelTransforms, character.World, velocity);
+    }
+
+    /// <summary>Starts to simulate a character that is not an <see cref="AnimatedCharacter"/>.</summary>
+    /// <param name="rig">A rig of the same physics world as the ground.</param>
+    /// <param name="modelTransforms">The model-space matrix of each joint, as <see cref="SkeletonPose.ComputeModelTransforms"/> writes them.</param>
+    /// <param name="world">The matrix that draws the character, with the scale given to the constructor.</param>
+    /// <param name="velocity">The velocity of the whole body in metres per second.</param>
+    public void Activate(RagdollRig rig, ReadOnlySpan<Matrix4x4> modelTransforms, in Matrix4x4 world, Vector3 velocity)
+    {
         ArgumentNullException.ThrowIfNull(rig);
         Span<RagdollBonePose> pose = stackalloc RagdollBonePose[RagdollRig.BoneCount];
-        ReadPose(character, velocity, pose);
-        rig.Activate(character.World.Translation, Quaternion.Identity, pose, shape: Shape);
+        ReadPose(modelTransforms, world, velocity, pose);
+        rig.Activate(world.Translation, Quaternion.Identity, pose, shape: Shape);
     }
 
     /// <summary>Reads the pose that the character shows, for <see cref="RagdollReactionPool.TriggerHitReaction"/>. Pass it <see cref="Shape"/> too.</summary>
     public void ReadPose(AnimatedCharacter character, Vector3 velocity, Span<RagdollBonePose> destination)
     {
-        RequireCharacter(character);
+        ArgumentNullException.ThrowIfNull(character);
+        ReadPose(character.ModelTransforms, character.World, velocity, destination);
+    }
+
+    /// <summary>Reads the pose of a character that is not an <see cref="AnimatedCharacter"/>. The parameters are those of <see cref="Activate(RagdollRig, ReadOnlySpan{Matrix4x4}, in Matrix4x4, Vector3)"/>.</summary>
+    public void ReadPose(ReadOnlySpan<Matrix4x4> modelTransforms, in Matrix4x4 world, Vector3 velocity, Span<RagdollBonePose> destination)
+    {
+        RequirePose(modelTransforms.Length, world);
         ArgumentOutOfRangeException.ThrowIfNotFinite(velocity);
         ArgumentOutOfRangeException.ThrowIfLessThan(destination.Length, RagdollRig.BoneCount, nameof(destination));
         Span<RagdollWorldPose> bodies = stackalloc RagdollWorldPose[RagdollRig.BoneCount];
-        var model = character.ModelTransforms;
-        var world = character.World;
-        _binder.ReadWorldBodyPoses(model, world, _bodyToJoint, bodies);
+        _binder.ReadWorldBodyPoses(modelTransforms, world, _bodyToJoint, bodies);
         for (var i = 0; i < bodies.Length; i++)
         {
-            var joint = Vector3.Transform(model[_binder.GetJointForBodySlot(i)].Translation, world);
+            var joint = Vector3.Transform(modelTransforms[_binder.GetJointForBodySlot(i)].Translation, world);
             destination[i] = new(new(bodies[i].Position, bodies[i].Orientation, velocity, Vector3.Zero), joint);
         }
     }
@@ -105,32 +122,57 @@ public sealed class CharacterRagdoll
     /// <param name="weight">Zero keeps the animated pose and one shows the simulated one. Lower it over time to stand up again.</param>
     public void Apply(RagdollRig rig, AnimatedCharacter character, float weight = 1f)
     {
-        ArgumentNullException.ThrowIfNull(rig);
-        RequireCharacter(character);
-        ArgumentOutOfRangeException.ThrowIfNotNormalized(weight);
-        if (weight == 0f || rig.GetBoneBodyId(RagdollBone.Pelvis) == default)
-            return;
-        Span<RagdollWorldPose> bodies = stackalloc RagdollWorldPose[RagdollRig.BoneCount];
-        for (var i = 0; i < bodies.Length; i++)
-        {
-            var state = rig.GetBoneState((RagdollBone)i);
-            bodies[i] = new(state.Position, state.Orientation);
-        }
+        ArgumentNullException.ThrowIfNull(character);
         var model = character.ModelTransforms;
-        _binder.BlendWorldBodyPoses(_skeleton, character.LocalPose, model, character.World, _bodyToJoint, bodies, weight);
+        if (!Blend(rig, character.LocalPose, model, character.World, weight))
+            return;
         // The culling box stays around a body that falls or flies away.
         if (weight == 1f)
             character.MoveUnderPose(Vector3.Transform(model[_binder.GetJointForBodySlot(0)].Translation, character.World) - new Vector3(0f, _hipHeight, 0f));
         RagdollPoseBinder.ExtractLocalPoseFromModelTransforms(_skeleton, model, character.LocalPose);
     }
 
-    private void RequireCharacter(AnimatedCharacter character)
+    /// <summary>
+    /// Puts the simulated body in the pose of a character that is not an <see cref="AnimatedCharacter"/>. The character stays where it is, so its culling
+    /// box must cover a body that falls or flies away. Does not allocate.
+    /// </summary>
+    /// <param name="rig">An active rig.</param>
+    /// <param name="localPose">The animated pose, which receives the result.</param>
+    /// <param name="modelTransforms">The model-space matrices of that pose, which receive the result too.</param>
+    /// <param name="world">The matrix that draws the character, with the scale given to the constructor.</param>
+    /// <param name="weight">Zero keeps the animated pose and one shows the simulated one.</param>
+    public void Apply(RagdollRig rig, Span<JointTransform> localPose, Span<Matrix4x4> modelTransforms, in Matrix4x4 world, float weight = 1f)
     {
-        ArgumentNullException.ThrowIfNull(character);
-        if (character.ModelTransforms.Length != _skeleton.JointCount)
-            throw new ArgumentException("The character has another skeleton than the ragdoll.", nameof(character));
-        if (Vector3.Distance(character.Entity.Scale, new(_scale)) > 1e-3f * _scale)
-            throw new ArgumentException($"The character has a scale of {character.Entity.Scale}, but its ragdoll was made for {_scale}.", nameof(character));
+        if (Blend(rig, localPose, modelTransforms, world, weight))
+            RagdollPoseBinder.ExtractLocalPoseFromModelTransforms(_skeleton, modelTransforms, localPose);
+    }
+
+    private bool Blend(RagdollRig rig, ReadOnlySpan<JointTransform> localPose, Span<Matrix4x4> modelTransforms, in Matrix4x4 world, float weight)
+    {
+        ArgumentNullException.ThrowIfNull(rig);
+        RequirePose(modelTransforms.Length, world);
+        ArgumentOutOfRangeException.ThrowIfNotEqual(localPose.Length, _skeleton.JointCount);
+        ArgumentOutOfRangeException.ThrowIfNotNormalized(weight);
+        if (weight == 0f || rig.GetBoneBodyId(RagdollBone.Pelvis) == default)
+            return false;
+        Span<RagdollWorldPose> bodies = stackalloc RagdollWorldPose[RagdollRig.BoneCount];
+        for (var i = 0; i < bodies.Length; i++)
+        {
+            var state = rig.GetBoneState((RagdollBone)i);
+            bodies[i] = new(state.Position, state.Orientation);
+        }
+        _binder.BlendWorldBodyPoses(_skeleton, localPose, modelTransforms, world, _bodyToJoint, bodies, weight);
+        return true;
+    }
+
+    private void RequirePose(int jointCount, in Matrix4x4 world)
+    {
+        if (jointCount != _skeleton.JointCount)
+            throw new ArgumentException($"The character has another skeleton than the ragdoll: {jointCount} joints instead of {_skeleton.JointCount}.");
+        var scale = new Vector3(new Vector3(world.M11, world.M12, world.M13).Length(), new Vector3(world.M21, world.M22, world.M23).Length(),
+            new Vector3(world.M31, world.M32, world.M33).Length());
+        if (Vector3.Distance(scale, new(_scale)) > 1e-3f * _scale)
+            throw new ArgumentException($"The character has a scale of {scale}, but its ragdoll was made for {_scale}.");
     }
 
     /// <summary>The skeleton joint that moves with each part.</summary>

@@ -134,6 +134,36 @@ public sealed class NavMeshWorldTests
             Assert.True(waypoints[i].X < 2.0f, $"Restored path should return to Doorway A, got X={waypoints[i].X}.");
     }
 
+    [Theory]
+    [InlineData(0.3f)]
+    [InlineData(0.6f)]
+    public void PathsKeepTheAgentRadiusFromObstacles(float radius)
+    {
+        var geometry = new NavMeshGeometryBuilder();
+        geometry.AddBox(new Vector3(0f, -0.5f, 0f), new Vector3(30f, 1f, 30f), Quaternion.Identity);
+        var world = NavMeshWorld.BuildTiled(geometry, NavMeshBuildSettings.HumanoidDefault with { AgentRadius = radius, CellSize = 0.1f });
+        world.AddBoxObstacle(new(0f, 0.5f, 0f), new(2f, 1f, 0.5f));
+        world.AddCylinderObstacle(new(0f, 0f, 6f), 1f, 2f);
+        while (!world.UpdateDynamicObstacles()) { }
+        var query = world.CreateQuery();
+        Span<Vector3> path = stackalloc Vector3[32];
+        foreach (var z in (ReadOnlySpan<float>)[0f, 6f])
+        {
+            var count = query.FindPath(new(0.2f, 0f, z - 2.9f), new(0.2f, 0f, z + 2.9f), path, DefaultHalfExtents, out var partial);
+            Assert.False(partial);
+            Assert.True(count > 2);
+            for (var i = 1; i < count; i++)
+                for (var t = 0f; t <= 1f; t += 0.01f)
+                {
+                    var point = Vector3.Lerp(path[i - 1], path[i], t) - new Vector3(0f, 0f, z);
+                    var gap = z == 0f ? new Vector2(MathF.Max(0f, MathF.Abs(point.X) - 2f), MathF.Max(0f, MathF.Abs(point.Z) - 0.5f)).Length()
+                        : new Vector2(point.X, point.Z).Length() - 1f;
+                    // The edge follows the cells and is simplified by about one of them.
+                    Assert.True(gap > radius - 0.2f, $"{gap} m from the obstacle at {point}");
+                }
+        }
+    }
+
     [Fact]
     public void NearestPointAndDeterministicRandomPointAroundCircle()
     {
