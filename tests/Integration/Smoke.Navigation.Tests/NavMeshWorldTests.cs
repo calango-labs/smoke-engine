@@ -218,6 +218,29 @@ public sealed class NavMeshWorldTests
         Assert.True(allocated == 0, $"Expected 0 allocated bytes across 500 NavMesh queries, measured {allocated} bytes.");
     }
 
+    [Fact]
+    public void ObstaclesThatComeAndGoReuseTheDecompressedTile()
+    {
+        var geometry = new NavMeshGeometryBuilder();
+        geometry.AddBox(new Vector3(0f, -0.5f, 0f), new Vector3(15f, 1f, 15f), Quaternion.Identity);
+        var world = NavMeshWorld.BuildTiled(geometry, NavMeshBuildSettings.HumanoidDefault with { CellSize = 0.15f, TileSize = 100 });
+        Cycle();
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 10; i++)
+            Cycle();
+        // One tile changes twice. Without reuse, its 30 KB of cells come on top each time.
+        var perChange = (GC.GetAllocatedBytesForCurrentThread() - before) / 20;
+        Assert.InRange(perChange, 0, 65_000);
+
+        void Cycle()
+        {
+            var obstacle = world.AddBoxObstacle(new(0f, 0.8f, 0f), new(1f, 0.8f, 2.3f));
+            while (!world.UpdateDynamicObstacles()) { }
+            world.RemoveObstacle(obstacle);
+            while (!world.UpdateDynamicObstacles()) { }
+        }
+    }
+
     /// <summary>A pillar field that makes long routes expand many more polygons than short ones.</summary>
     private static NavMeshWorld BuildPillarField()
     {
