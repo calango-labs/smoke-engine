@@ -188,7 +188,8 @@ public sealed class RagdollReactionPool : IDisposable
         bool isFatal,
         in RagdollMotorProfile profile,
         ReadOnlySpan<RagdollBonePose> initialPose = default,
-        uint absentBones = 0)
+        uint absentBones = 0,
+        RagdollShape? shape = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
@@ -196,14 +197,14 @@ public sealed class RagdollReactionPool : IDisposable
         if (!alreadyOwnedByEntity || (!initialPose.IsEmpty && slot.BlendWeight < 1f))
         {
             if (!slot.HasInitialPose && slot.Rig.IsIntact &&
-                initialPose.IsEmpty && absentBones == 0)
+                initialPose.IsEmpty && absentBones == 0 && slot.Rig.Shape == (shape ?? RagdollShape.Average))
             {
                 slot.Rig.ResetToPose(rootPosition, rootOrientation);
             }
             else
             {
                 Retire(slot);
-                slot.Rig.Activate(rootPosition, rootOrientation, initialPose, absentBones);
+                slot.Rig.Activate(rootPosition, rootOrientation, initialPose, absentBones, shape);
             }
             slot.HasInitialPose = !initialPose.IsEmpty;
         }

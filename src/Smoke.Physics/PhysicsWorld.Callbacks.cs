@@ -72,6 +72,8 @@ public sealed partial class PhysicsWorld
             var softPropContact = world._characterContacts is { Count: > 0 } && world.CollectCharacterPush(pair, ref manifold);
             var friction = CollisionFilter.ResolveFriction(filterA.SurfaceMaterial, filterB.SurfaceMaterial);
             var maxRecoveryVelocity = softPropContact ? 10f : 2f;
+            if (filterA.SeparatesGently || filterB.SeparatesGently)
+                maxRecoveryVelocity = 0.5f;
 
             // Cap lateral friction and recovery speed on shallow lateral vehicle contacts so scraping glides smoothly.
             if (world._vehicleBodyCount > 0 && manifold.Count > 0)

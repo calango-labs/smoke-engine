@@ -70,6 +70,9 @@ public readonly record struct CollisionFilter(CollisionLayer Layer, CollisionLay
     public static CollisionFilter DefaultTrigger { get; } =
         new(CollisionLayer.Trigger, CollisionLayer.WorldDynamic | CollisionLayer.Character);
 
+    /// <summary>Pushes overlapping bodies apart slowly. An animated foot can start inside the floor, which must not throw the body up.</summary>
+    internal bool SeparatesGently { get; init; }
+
     /// <summary>Creates a filter for articulated ragdoll bones that skips self-collision within <paramref name="nonCollidingGroup"/>.</summary>
     public static CollisionFilter ForRagdoll(uint nonCollidingGroup) =>
         new(CollisionLayer.Ragdoll, CollisionLayer.WorldStatic | CollisionLayer.WorldDynamic | CollisionLayer.Ragdoll, nonCollidingGroup);

@@ -45,6 +45,7 @@ public struct RagdollMotorProfile
     public float GlobalStrength;
     public float SpringFrequency;
     public float DampingRatio;
+    /// <summary>For an average adult. The rig scales it with the mass and height of its <see cref="RagdollShape"/>.</summary>
     public float MaxTorque;
     public float MaximumSpeed;
     public RagdollBoneMultipliers BoneMultipliers;
