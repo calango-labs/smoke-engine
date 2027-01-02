@@ -23,6 +23,8 @@ sealed class Flight : Game
 }
 ```
 
+To pass launch options to the constructor, give a function that creates the game: `await Game.RunAsync(() => new Flight(args));`. Load resources in `Load`, which runs on a worker thread.
+
 ## Publish only what the game uses
 
 Set `PublishAot` to `true` and run `dotnet publish -c Release -r win-x64`. Native AOT removes engine code the game cannot reach.

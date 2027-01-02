@@ -49,21 +49,32 @@ public abstract class Game : GameSubsystem
     /// <param name="cancellationToken">Ends the game and cancels the returned task.</param>
     /// <exception cref="PlatformNotSupportedException">The platform is neither Windows nor macOS.</exception>
     public static Task RunAsync<T>(Action<GameOptions>? configure = null, CancellationToken cancellationToken = default)
-        where T : Game, new()
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        var configuration = GameOptions.ConfigureAndFreeze(configure);
-        return RunAsyncCore<T>(configuration, cancellationToken);
-    }
+        where T : Game, new() =>
+        RunAsync(static () => new T(), configure, cancellationToken);
 
     /// <summary>Runs the game with default options until the window closes or <paramref name="cancellationToken"/> is canceled.</summary>
     public static Task RunAsync<T>(CancellationToken cancellationToken) where T : Game, new() =>
         RunAsync<T>(null, cancellationToken);
 
-    private static async Task RunAsyncCore<T>(GameConfiguration configuration, CancellationToken cancellationToken)
-        where T : Game, new()
+    /// <summary>Creates the game with <paramref name="createGame"/>, opens its window and runs until the window closes.</summary>
+    /// <remarks>Use it to pass launch options to the game's constructor. The threading rules of
+    /// <see cref="RunAsync{T}(Action{GameOptions}, CancellationToken)"/> apply.</remarks>
+    /// <param name="createGame">Returns a new game. Runs once on the calling thread, before the window opens. Load resources in <see cref="Load"/>, not here.</param>
+    /// <param name="configure">Sets options before the game is created. Later changes to the options have no effect.</param>
+    /// <param name="cancellationToken">Ends the game and cancels the returned task.</param>
+    public static Task RunAsync(Func<Game> createGame, Action<GameOptions>? configure = null,
+        CancellationToken cancellationToken = default)
     {
-        await using var window = GameWindow.CreateUnloaded(new T(), configuration);
+        ArgumentNullException.ThrowIfNull(createGame);
+        cancellationToken.ThrowIfCancellationRequested();
+        var configuration = GameOptions.ConfigureAndFreeze(configure);
+        return RunAsyncCore(createGame, configuration, cancellationToken);
+    }
+
+    private static async Task RunAsyncCore(Func<Game> createGame, GameConfiguration configuration, CancellationToken cancellationToken)
+    {
+        var game = createGame() ?? throw new InvalidOperationException("The function that creates the game returned null.");
+        await using var window = GameWindow.CreateUnloaded(game, configuration);
         await SmokeRuntime.RunAsync(
             configuration.Window.Title,
             configuration.Window.Width,

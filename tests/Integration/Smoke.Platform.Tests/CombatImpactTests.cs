@@ -21,6 +21,26 @@ public sealed class CombatImpactTests
     }
 
     [Fact]
+    public void AttackTimingReportsRemainingAndTotalTimeOfEachPhase()
+    {
+        var timing = new AttackTiming();
+        timing.Begin(0.5f);
+        Assert.False(timing.AdvanceWindup(0.125f));
+        Assert.Equal((0.375f, 0.5f), (timing.WindupRemainingSeconds, timing.WindupTotalSeconds));
+        Assert.True(timing.AdvanceWindup(1f));
+        Assert.Equal((0f, 0.5f), (timing.WindupRemainingSeconds, timing.WindupTotalSeconds));
+
+        timing.Recover(0.75f);
+        timing.AdvanceRecovery(0.25f);
+        Assert.Equal((0.5f, 0.75f), (timing.RecoveryRemainingSeconds, timing.RecoveryTotalSeconds));
+
+        timing.Begin(1f);
+        Assert.True(timing.Interrupt(0.1f, 0.25f));
+        Assert.False(timing.IsPreparing);
+        Assert.Equal((0.25f, 0.25f), (timing.RecoveryRemainingSeconds, timing.RecoveryTotalSeconds));
+    }
+
+    [Fact]
     public void ImpactResolverHandlesOcclusionSelfExclusionMultiVolumeTieOrderSaturationAndZeroAllocations()
     {
         ImpactTargetVolume[] targetsA =
