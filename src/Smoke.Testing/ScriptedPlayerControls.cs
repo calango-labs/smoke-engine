@@ -194,11 +194,16 @@ public static class KeyboardControls
     public static Action<GameTestSession<TGame>, DriveIntent> Drive<TGame>(Func<TGame, float> speed) where TGame : Game
     {
         ArgumentNullException.ThrowIfNull(speed);
+        var owed = 0f;
         return (session, intent) =>
         {
+            // A key turns fully or not at all, so taps make up a gentle turn. What a step gives too much, the next ones take back.
+            owed = MathF.Abs(intent.Steer) < 0.02f ? 0f : Math.Clamp(owed + intent.Steer, -1f, 1f);
+            var steer = owed > 0.5f ? 1f : owed < -0.5f ? -1f : 0f;
+            owed -= steer;
             var ahead = intent.Throttle > 0.05f;
             var back = !ahead && (intent.Throttle < -0.3f || (intent.TargetSpeed < 0f && speed(session.Game) > intent.TargetSpeed));
-            Hold(session, ahead, intent.Steer < -0.12f, back, intent.Steer > 0.12f);
+            Hold(session, ahead, steer < 0f, back, steer > 0f);
         };
     }
 
