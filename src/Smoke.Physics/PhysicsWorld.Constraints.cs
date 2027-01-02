@@ -107,16 +107,25 @@ public sealed partial class PhysicsWorld
         if (!float.IsFinite(minTwistRadians) || !float.IsFinite(maxTwistRadians) || minTwistRadians > maxTwistRadians)
             throw new ArgumentOutOfRangeException(nameof(minTwistRadians), "Twist angle bounds must be finite with min <= max.");
 
-        var description = new TwistLimit
-        {
-            LocalBasisA = unitBasisA,
-            LocalBasisB = unitBasisB,
-            MinimumAngle = minTwistRadians,
-            MaximumAngle = maxTwistRadians,
-            SpringSettings = ToBepuSpring(spring ?? JointSpringSettings.RigidJoint)
-        };
+        var description = CreateTwistLimit(unitBasisA, unitBasisB, minTwistRadians, maxTwistRadians, spring);
         return RegisterConstraint(_simulation.Solver.Add(handleA, handleB, in description));
     }
+
+    internal void UpdateTwistLimit(PhysicsConstraintId id, Quaternion basis, float minimum, float maximum)
+    {
+        var description = CreateTwistLimit(basis, basis, minimum, maximum, null);
+        _simulation.Solver.ApplyDescriptionWithoutWaking(RequireConstraint(id), in description);
+    }
+
+    private static TwistLimit CreateTwistLimit(Quaternion basisA, Quaternion basisB, float minimum, float maximum, JointSpringSettings? spring) =>
+        new()
+        {
+            LocalBasisA = basisA,
+            LocalBasisB = basisB,
+            MinimumAngle = minimum,
+            MaximumAngle = maximum,
+            SpringSettings = ToBepuSpring(spring ?? JointSpringSettings.RigidJoint)
+        };
 
     /// <summary>Adds an angular motor servo driving <paramref name="bodyB"/> to <paramref name="targetRelativeRotationLocalA"/> relative to <paramref name="bodyA"/>.</summary>
     public PhysicsConstraintId AddAngularServoConstraint(

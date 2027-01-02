@@ -479,6 +479,23 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
         return RegisterDynamicBody(_simulation.Bodies.Add(description), filter ?? CollisionFilter.DefaultDynamic);
     }
 
+    /// <summary>Adds a capsule with a box that moves along. The body keeps the center and inertia of the capsule.</summary>
+    internal PhysicsBodyId AddDynamicCapsuleWithBox(float radius, float cylinderLength, Vector3 boxSize, Vector3 boxOffset,
+        Vector3 position, Quaternion orientation, float mass, CollisionFilter filter)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ValidateFinite(position, nameof(position));
+        var unitOrientation = ValidateUnitQuaternion(orientation, nameof(orientation));
+        var capsule = new Capsule(radius, cylinderLength);
+        _pool.Take<CompoundChild>(2, out var children);
+        children[0] = new CompoundChild(RigidPose.Identity, _simulation.Shapes.Add(capsule));
+        children[1] = new CompoundChild(new RigidPose(boxOffset), _simulation.Shapes.Add(new Box(boxSize.X, boxSize.Y, boxSize.Z)));
+        var shape = _simulation.Shapes.Add(new Compound(children));
+        var description = BodyDescription.CreateDynamic(new RigidPose(position, unitOrientation), capsule.ComputeInertia(mass),
+            CreateDynamicCollidable(shape, false), new BodyActivityDescription(0.01f));
+        return RegisterDynamicBody(_simulation.Bodies.Add(description), filter);
+    }
+
     /// <summary>Returns the current pose and velocity of a body. Throws if the body was removed.</summary>
     public PhysicsBodyState GetBodyState(PhysicsBodyId body)
     {
@@ -785,8 +802,9 @@ public sealed unsafe partial class PhysicsWorld : IPhysicsReadView, IFilteredRay
         var shape = _simulation.Bodies.GetBodyReference(handle).Collidable.Shape;
         RemoveBodyFilter(handle);
         _simulation.Bodies.Remove(handle);
+        // The children of a compound belong to its body.
         if (shape.Type == Compound.Id || shape.Type == BigCompound.Id)
-            _simulation.Shapes.RemoveAndDispose(shape, _pool);
+            _simulation.Shapes.RecursivelyRemoveAndDispose(shape, _pool);
         else
             _simulation.Shapes.Remove(shape);
         _bodyIds.Remove(handle);

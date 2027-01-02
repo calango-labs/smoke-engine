@@ -27,6 +27,7 @@ public sealed class RagdollRig : IDisposable
 {
     public const int BoneCount = RagdollMotorProfile.BoneCount;
     private const int JointCount = 10;
+    private const float LimitReliefSeconds = 0.5f;
     private const float NeckBaseDamping = 16f;
     private const float NeckBaseMaxTorque = 12f;
     private const float NeckLimpDamping = 48f;
@@ -36,63 +37,37 @@ public sealed class RagdollRig : IDisposable
     public static void Reserve(PhysicsWorld world, int rigCount) =>
         world.ReserveArticulatedBodies(rigCount * BoneCount, rigCount * (JointCount * 4 + 1));
 
-    private static readonly BoneSpec[] s_boneSpecs =
-    [
-        // Pelvis (0)
-        new(IsBox: true, HalfWidth: 0.15f, HalfHeight: 0.09f, HalfDepth: 0.11f, Radius: 0f, CylinderLength: 0f, Mass: 14.0f, LocalPos: new(0f, 0.96f, 0f)),
-        // Chest (1)
-        new(IsBox: true, HalfWidth: 0.17f, HalfHeight: 0.18f, HalfDepth: 0.11f, Radius: 0f, CylinderLength: 0f, Mass: 22.0f, LocalPos: new(0f, 1.28f, 0f)),
-        // Head (2)
-        new(IsBox: false, HalfWidth: 0f, HalfHeight: 0f, HalfDepth: 0f, Radius: 0.105f, CylinderLength: 0.08f, Mass: 5.0f, LocalPos: new(0f, 1.625f, 0f)),
-        // LeftUpperArm (3)
-        new(IsBox: false, HalfWidth: 0f, HalfHeight: 0f, HalfDepth: 0f, Radius: 0.055f, CylinderLength: 0.20f, Mass: 2.8f, LocalPos: new(0.24f, 1.29f, 0f)),
-        // LeftForearm (4)
-        new(IsBox: false, HalfWidth: 0f, HalfHeight: 0f, HalfDepth: 0f, Radius: 0.048f, CylinderLength: 0.20f, Mass: 2.0f, LocalPos: new(0.24f, 0.99f, 0f)),
-        // RightUpperArm (5)
-        new(IsBox: false, HalfWidth: 0f, HalfHeight: 0f, HalfDepth: 0f, Radius: 0.055f, CylinderLength: 0.20f, Mass: 2.8f, LocalPos: new(-0.24f, 1.29f, 0f)),
-        // RightForearm (6)
-        new(IsBox: false, HalfWidth: 0f, HalfHeight: 0f, HalfDepth: 0f, Radius: 0.048f, CylinderLength: 0.20f, Mass: 2.0f, LocalPos: new(-0.24f, 0.99f, 0f)),
-        // LeftThigh (7)
-        new(IsBox: false, HalfWidth: 0f, HalfHeight: 0f, HalfDepth: 0f, Radius: 0.075f, CylinderLength: 0.26f, Mass: 8.5f, LocalPos: new(0.105f, 0.67f, 0f)),
-        // LeftShin (8)
-        new(IsBox: false, HalfWidth: 0f, HalfHeight: 0f, HalfDepth: 0f, Radius: 0.060f, CylinderLength: 0.30f, Mass: 5.2f, LocalPos: new(0.105f, 0.23f, 0f)),
-        // RightThigh (9)
-        new(IsBox: false, HalfWidth: 0f, HalfHeight: 0f, HalfDepth: 0f, Radius: 0.075f, CylinderLength: 0.26f, Mass: 8.5f, LocalPos: new(-0.105f, 0.67f, 0f)),
-        // RightShin (10)
-        new(IsBox: false, HalfWidth: 0f, HalfHeight: 0f, HalfDepth: 0f, Radius: 0.060f, CylinderLength: 0.30f, Mass: 5.2f, LocalPos: new(-0.105f, 0.23f, 0f))
-    ];
-
     private static readonly JointSpec[] s_jointSpecs =
     [
         // Pelvis -> Chest (spine)
-        new(RagdollBone.Pelvis, RagdollBone.Chest, new(0f, 0.115f, 0f), new(0f, -0.205f, 0f),
+        new(RagdollBone.Pelvis, RagdollBone.Chest,
             Vector3.UnitY, Vector3.UnitY, 0.65f, Vector3.UnitY, Vector3.UnitZ, -0.55f, 0.55f),
         // Chest -> Head (neck)
-        new(RagdollBone.Chest, RagdollBone.Head, new(0f, 0.19f, 0f), new(0f, -0.155f, 0f),
+        new(RagdollBone.Chest, RagdollBone.Head,
             Vector3.UnitY, Vector3.UnitY, 0.75f, Vector3.UnitY, Vector3.UnitZ, -1.10f, 1.10f),
         // Chest -> LeftUpperArm (shoulder)
-        new(RagdollBone.Chest, RagdollBone.LeftUpperArm, new(0.22f, 0.15f, 0f), new(-0.02f, 0.14f, 0f),
+        new(RagdollBone.Chest, RagdollBone.LeftUpperArm,
             Vector3.Normalize(new(0.4f, -0.8f, 0.4f)), -Vector3.UnitY, 1.65f, -Vector3.UnitY, Vector3.UnitZ, -1.20f, 1.20f, 1.15f),
         // LeftUpperArm -> LeftForearm (elbow)
-        new(RagdollBone.LeftUpperArm, RagdollBone.LeftForearm, new(0f, -0.15f, 0f), new(0f, 0.15f, 0f),
+        new(RagdollBone.LeftUpperArm, RagdollBone.LeftForearm,
             Vector3.Normalize(new(0f, -0.5f, 0.8660254f)), -Vector3.UnitY, 1.15f, -Vector3.UnitY, Vector3.UnitZ, -0.35f, 0.35f),
         // Chest -> RightUpperArm (shoulder)
-        new(RagdollBone.Chest, RagdollBone.RightUpperArm, new(-0.22f, 0.15f, 0f), new(0.02f, 0.14f, 0f),
+        new(RagdollBone.Chest, RagdollBone.RightUpperArm,
             Vector3.Normalize(new(-0.4f, -0.8f, 0.4f)), -Vector3.UnitY, 1.65f, -Vector3.UnitY, Vector3.UnitZ, -1.20f, 1.20f, 1.15f),
         // RightUpperArm -> RightForearm (elbow)
-        new(RagdollBone.RightUpperArm, RagdollBone.RightForearm, new(0f, -0.15f, 0f), new(0f, 0.15f, 0f),
+        new(RagdollBone.RightUpperArm, RagdollBone.RightForearm,
             Vector3.Normalize(new(0f, -0.5f, 0.8660254f)), -Vector3.UnitY, 1.15f, -Vector3.UnitY, Vector3.UnitZ, -0.35f, 0.35f),
         // Pelvis -> LeftThigh (hip)
-        new(RagdollBone.Pelvis, RagdollBone.LeftThigh, new(0.105f, -0.08f, 0f), new(0f, 0.21f, 0f),
+        new(RagdollBone.Pelvis, RagdollBone.LeftThigh,
             Vector3.Normalize(new(0.15f, -0.92f, 0.36f)), -Vector3.UnitY, 1.25f, -Vector3.UnitY, Vector3.UnitZ, -0.55f, 0.55f),
         // LeftThigh -> LeftShin (knee)
-        new(RagdollBone.LeftThigh, RagdollBone.LeftShin, new(0f, -0.22f, 0f), new(0f, 0.22f, 0f),
+        new(RagdollBone.LeftThigh, RagdollBone.LeftShin,
             Vector3.Normalize(new(0f, -0.5f, -0.8660254f)), -Vector3.UnitY, 1.10f, -Vector3.UnitY, Vector3.UnitZ, -0.25f, 0.25f),
         // Pelvis -> RightThigh (hip)
-        new(RagdollBone.Pelvis, RagdollBone.RightThigh, new(-0.105f, -0.08f, 0f), new(0f, 0.21f, 0f),
+        new(RagdollBone.Pelvis, RagdollBone.RightThigh,
             Vector3.Normalize(new(-0.15f, -0.92f, 0.36f)), -Vector3.UnitY, 1.25f, -Vector3.UnitY, Vector3.UnitZ, -0.55f, 0.55f),
         // RightThigh -> RightShin (knee)
-        new(RagdollBone.RightThigh, RagdollBone.RightShin, new(0f, -0.22f, 0f), new(0f, 0.22f, 0f),
+        new(RagdollBone.RightThigh, RagdollBone.RightShin,
             Vector3.Normalize(new(0f, -0.5f, -0.8660254f)), -Vector3.UnitY, 1.10f, -Vector3.UnitY, Vector3.UnitZ, -0.25f, 0.25f)
     ];
 
@@ -105,6 +80,7 @@ public sealed class RagdollRig : IDisposable
     private readonly float[] _hitWeakening = new float[BoneCount];
     private readonly float[] _hitRecoveryRates = new float[BoneCount];
 
+    private RagdollShape _shape = RagdollShape.Average;
     private RagdollMotorProfile _lastProfile = RagdollMotorProfile.ActiveLocomotion;
     private bool _hasTargetPose;
     private bool _isDying;
@@ -112,6 +88,7 @@ public sealed class RagdollRig : IDisposable
     private float _deathFadeDuration;
     private float _deathStrengthMultiplier = 1f;
     private float _settledTimer;
+    private float _limitRelief;
     private bool _instantFallCut;
     private bool _neckDampingHigh;
     private Vector3 _comVelocity;
@@ -119,9 +96,9 @@ public sealed class RagdollRig : IDisposable
     private bool _disposed;
 
     public RagdollRig(PhysicsWorld world, Vector3 rootPosition, Quaternion rootOrientation, uint collisionGroupId,
-        ReadOnlySpan<RagdollBonePose> initialPose = default, uint absentBones = 0) : this(world, collisionGroupId)
+        ReadOnlySpan<RagdollBonePose> initialPose = default, uint absentBones = 0, RagdollShape? shape = null) : this(world, collisionGroupId)
     {
-        Activate(rootPosition, rootOrientation, initialPose, absentBones);
+        Activate(rootPosition, rootOrientation, initialPose, absentBones, shape);
     }
 
     /// <summary>Preallocates a parked rig that owns no bodies or constraints until activated.</summary>
@@ -133,8 +110,14 @@ public sealed class RagdollRig : IDisposable
         CollisionGroupId = collisionGroupId;
     }
 
+    /// <summary>Adds the body to the world, in place of the one of an earlier activation.</summary>
+    /// <param name="rootPosition">The point on the ground below the character.</param>
+    /// <param name="rootOrientation">The direction the character faces.</param>
+    /// <param name="initialPose">The pose of each part, from the animation. The body stands up when empty.</param>
+    /// <param name="absentBones">A bit per <see cref="RagdollBone"/> that the character lost.</param>
+    /// <param name="shape">The proportions of the character. <see cref="RagdollShape.Average"/> when null.</param>
     public void Activate(Vector3 rootPosition, Quaternion rootOrientation,
-        ReadOnlySpan<RagdollBonePose> initialPose = default, uint absentBones = 0)
+        ReadOnlySpan<RagdollBonePose> initialPose = default, uint absentBones = 0, RagdollShape? shape = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ValidateFinite(rootPosition, nameof(rootPosition));
@@ -147,6 +130,7 @@ public sealed class RagdollRig : IDisposable
 
         Deactivate();
         ResetReflexes();
+        _shape = shape ?? RagdollShape.Average;
         try
         {
             for (var i = 0; i < BoneCount; i++)
@@ -154,26 +138,27 @@ public sealed class RagdollRig : IDisposable
                 if ((absentBones & (1u << i)) != 0)
                     continue;
 
-                ref readonly var spec = ref s_boneSpecs[i];
+                ref readonly var bone = ref _shape[i];
                 var state = !initialPose.IsEmpty && initialPose[i].Body.Orientation != default
                     ? initialPose[i].Body
-                    : new PhysicsBodyState(rootPosition + Vector3.Transform(spec.LocalPos, unitOrientation),
+                    : new PhysicsBodyState(rootPosition + Vector3.Transform(bone.StandingPosition, unitOrientation),
                         unitOrientation, Vector3.Zero, Vector3.Zero);
                 var filter = CollisionFilter.ForRagdoll(CollisionGroupId);
                 // Restrict expensive CCD to core trunk/head bones; peripheral limbs rely on joint limits.
                 var useCcd = !initialPose.IsEmpty && i <= (int)RagdollBone.Head;
-                _bodies[i] = spec.IsBox
-                    ? world.AddDynamicBox(new Vector3(spec.HalfWidth * 2f, spec.HalfHeight * 2f, spec.HalfDepth * 2f),
-                        state.Position, state.Orientation, spec.Mass, filter, continuousCollision: useCcd)
-                    : world.AddDynamicCapsule(spec.Radius, spec.CylinderLength, state.Position, state.Orientation,
-                        spec.Mass, filter, continuousCollision: useCcd);
+                _bodies[i] = bone.Radius == 0f
+                    ? world.AddDynamicBox(bone.HalfExtents * 2f, state.Position, state.Orientation, bone.Mass, filter, continuousCollision: useCcd)
+                    : bone.FootLength > bone.Radius
+                    ? world.AddDynamicCapsuleWithBox(bone.Radius, bone.CylinderLength, bone.Foot.Size, bone.Foot.Offset, state.Position, state.Orientation, bone.Mass, filter)
+                    : world.AddDynamicCapsule(bone.Radius, bone.CylinderLength, state.Position, state.Orientation,
+                        bone.Mass, filter, continuousCollision: useCcd);
                 world.SetBodyVelocity(_bodies[i], state.LinearVelocity, state.AngularVelocity);
                 _lastTargetRotations[i] = state.Orientation;
                 _cachedStates[i] = state;
             }
 
             var spring = new JointSpringSettings(_lastProfile.SpringFrequency, _lastProfile.DampingRatio);
-            var servo = new JointServoSettings(_lastProfile.MaximumSpeed, 0f, _lastProfile.MaxTorque);
+            var servo = new JointServoSettings(_lastProfile.MaximumSpeed, 0f, _lastProfile.MaxTorque * _shape.Strength);
             for (var j = 0; j < JointCount; j++)
             {
                 ref readonly var joint = ref s_jointSpecs[j];
@@ -186,8 +171,8 @@ public sealed class RagdollRig : IDisposable
 
                 var a = _cachedStates[parent];
                 var b = _cachedStates[child];
-                var offsetA = joint.LocalOffsetA;
-                var offsetB = joint.LocalOffsetB;
+                var offsetA = _shape[child].JointInParent;
+                var offsetB = _shape[child].JointInBone;
                 if (!initialPose.IsEmpty && initialPose[child].Body.Orientation != default)
                 {
                     var pivot = initialPose[child].JointPosition;
@@ -199,11 +184,13 @@ public sealed class RagdollRig : IDisposable
                 _joints[j].BallSocket = world.AddBallSocketConstraint(bodyA, bodyB, offsetA, offsetB);
                 _joints[j].SwingLimit = world.AddSwingLimitConstraint(bodyA, bodyB, joint.SwingAxisA, joint.SwingAxisB, joint.MaxSwingAngle);
                 _joints[j].TwistLimit = world.AddTwistLimitConstraint(bodyA, bodyB, twistBasis, twistBasis, joint.MinTwistAngle, joint.MaxTwistAngle);
+                if (!initialPose.IsEmpty)
+                    RelieveLimits(j, relative);
                 _joints[j].AngularServo = world.AddAngularServoConstraint(bodyA, bodyB, relative, spring, servo);
                 // The neck still needs passive resistance after the pose servo fades to zero.
                 if (joint.Child == RagdollBone.Head)
-                    _joints[j].AngularDamping = world.AddAngularDampingConstraint(bodyA, bodyB, damping: NeckBaseDamping, maximumTorque: NeckBaseMaxTorque);
-                UpdateDirectionalSwing(j);
+                    _joints[j].AngularDamping = world.AddAngularDampingConstraint(bodyA, bodyB, damping: NeckBaseDamping * _shape.Strength, maximumTorque: NeckBaseMaxTorque * _shape.Strength);
+                UpdateLimits(j);
             }
 
             _hasTargetPose = !initialPose.IsEmpty;
@@ -216,6 +203,8 @@ public sealed class RagdollRig : IDisposable
         }
     }
 
+    /// <summary>The proportions given to the last <see cref="Activate"/>.</summary>
+    public RagdollShape Shape => _shape;
     public uint CollisionGroupId { get; }
     public Vector3 CenterOfMass { get; private set; }
     public float HorizontalComOffsetFromFeet { get; private set; }
@@ -389,8 +378,9 @@ public sealed class RagdollRig : IDisposable
         }
 
         UpdateDerivedKinematics();
+        _limitRelief = MathF.Max(0f, _limitRelief - deltaSeconds / LimitReliefSeconds);
         for (var j = 0; j < JointCount; j++)
-            UpdateDirectionalSwing(j);
+            UpdateLimits(j);
 
         ref readonly var pelvis = ref _cachedStates[(int)RagdollBone.Pelvis];
         ref readonly var chest = ref _cachedStates[(int)RagdollBone.Chest];
@@ -401,7 +391,7 @@ public sealed class RagdollRig : IDisposable
             _world.Raycast(
                 pelvis.Position,
                 -Vector3.UnitY,
-                1.6f,
+                0.9f * _shape.Height,
                 CollisionLayer.WorldStatic | CollisionLayer.WorldDynamic,
                 out _))
         {
@@ -417,14 +407,14 @@ public sealed class RagdollRig : IDisposable
             ApplyServoTargets(_lastTargetRotations, in _lastProfile);
         }
 
-        const float linearThresholdSq = 0.15f * 0.15f;
-        const float angularThresholdSq = 0.35f * 0.35f;
-
+        // A limb can rock on its round side for minutes, so its turning counts by how fast its ends move.
+        const float slow = 0.15f;
         var allBonesSlow = true;
-        foreach (var state in _cachedStates)
+        for (var i = 0; i < BoneCount; i++)
         {
-            if (state.LinearVelocity.LengthSquared() >= linearThresholdSq ||
-                state.AngularVelocity.LengthSquared() >= angularThresholdSq)
+            ref readonly var state = ref _cachedStates[i];
+            if (state.LinearVelocity.LengthSquared() >= slow * slow ||
+                state.AngularVelocity.LengthSquared() * _shape[i].HalfHeight * _shape[i].HalfHeight >= slow * slow)
             {
                 allBonesSlow = false;
                 break;
@@ -461,14 +451,16 @@ public sealed class RagdollRig : IDisposable
 
         for (var i = 0; i < BoneCount; i++)
         {
-            ref readonly var spec = ref s_boneSpecs[i];
-            var worldPos = rootPosition + Vector3.Transform(spec.LocalPos, unitOrientation);
+            ref readonly var bone = ref _shape[i];
+            var worldPos = rootPosition + Vector3.Transform(bone.StandingPosition, unitOrientation);
             if (_bodies[i] != default)
                 _world.SetBodyPose(_bodies[i], worldPos, unitOrientation, resetVelocity: true);
             _lastTargetRotations[i] = unitOrientation;
         }
 
         ResetReflexes();
+        for (var j = 0; j < JointCount; j++)
+            UpdateLimits(j);
         ApplyServoTargets(_lastTargetRotations, in _lastProfile);
         UpdateDerivedKinematics();
     }
@@ -484,6 +476,7 @@ public sealed class RagdollRig : IDisposable
         _deathFadeDuration = 0f;
         _deathStrengthMultiplier = 1f;
         _settledTimer = 0f;
+        _limitRelief = 0f;
         _instantFallCut = false;
         _comVelocity = Vector3.Zero;
         _supportCenter = Vector3.Zero;
@@ -550,7 +543,7 @@ public sealed class RagdollRig : IDisposable
 
         UpdateDerivedKinematics();
 
-        var comHeight = MathF.Max(0.35f, CenterOfMass.Y - _supportCenter.Y);
+        var comHeight = MathF.Max(0.2f * _shape.Height, CenterOfMass.Y - _supportCenter.Y);
         var omega0 = MathF.Sqrt(9.81f / comHeight);
         var xcom = CenterOfMass + _comVelocity / omega0;
         var effectiveReach = maxStepReachMeters / (1f + payloadMassKg * 0.012f);
@@ -652,7 +645,7 @@ public sealed class RagdollRig : IDisposable
                 effectiveStrength *= 0.35f;
 
             var springFreq = MathF.Max(0.5f, profile.SpringFrequency * (0.2f + 0.8f * effectiveStrength));
-            var maxTorque = effectiveStrength <= 1e-4f ? 0f : profile.MaxTorque * effectiveStrength;
+            var maxTorque = effectiveStrength <= 1e-4f ? 0f : profile.MaxTorque * effectiveStrength * _shape.Strength;
 
             _world.UpdateAngularServo(
                 _joints[j].AngularServo,
@@ -667,26 +660,66 @@ public sealed class RagdollRig : IDisposable
                     _neckDampingHigh = shouldBoost;
                     _world.UpdateAngularDampingConstraint(
                         _joints[j].AngularDamping,
-                        shouldBoost ? NeckLimpDamping : NeckBaseDamping,
-                        shouldBoost ? NeckLimpMaxTorque : NeckBaseMaxTorque);
+                        (shouldBoost ? NeckLimpDamping : NeckBaseDamping) * _shape.Strength,
+                        (shouldBoost ? NeckLimpMaxTorque : NeckBaseMaxTorque) * _shape.Strength);
                 }
             }
         }
     }
 
-    private void UpdateDirectionalSwing(int index)
+    /// <summary>
+    /// Animations bend some joints farther than the limits allow. Without relief the solver would snap those limbs back in one step.
+    /// </summary>
+    private void RelieveLimits(int index, Quaternion relativeRotation)
     {
         ref readonly var joint = ref s_jointSpecs[index];
-        if (joint.SideSwingAngle == 0f || !_joints[index].SwingLimit.IsValid)
-            return;
-
-        var parentRotation = _cachedStates[(int)joint.Parent].Orientation;
-        var childRotation = _cachedStates[(int)joint.Child].Orientation;
-        var relativeRotation = Quaternion.Conjugate(parentRotation) * childRotation;
         var childAxis = Vector3.Transform(joint.SwingAxisB, relativeRotation);
-        // Bepu solves a circular cone. Select the ellipse's radius along the pose's azimuth once per fixed step.
-        var limit = EllipticalSwingAngle(joint.SwingAxisA, childAxis, joint.MaxSwingAngle, joint.SideSwingAngle);
-        _world.UpdateSwingLimit(_joints[index].SwingLimit, joint.SwingAxisA, joint.SwingAxisB, limit);
+        var swing = MathF.Acos(Math.Clamp(Vector3.Dot(joint.SwingAxisA, childAxis), -1f, 1f));
+        _joints[index].SwingExcess = MathF.Max(0f, swing - SwingLimitAt(in joint, childAxis));
+
+        // The twist left after the shortest swing that aligns both axes.
+        var basis = CreateTwistBasis(joint.TwistAxis, joint.TwistZeroAxis);
+        var childBasis = relativeRotation * basis;
+        var axis = Vector3.Transform(Vector3.UnitZ, basis);
+        var untwisted = Vector3.Transform(Vector3.Transform(Vector3.UnitX, childBasis), ShortestRotation(Vector3.Transform(Vector3.UnitZ, childBasis), axis));
+        var twist = MathF.Atan2(Vector3.Dot(untwisted, Vector3.Transform(Vector3.UnitY, basis)), Vector3.Dot(untwisted, Vector3.Transform(Vector3.UnitX, basis)));
+        _joints[index].TwistExcess = twist - Math.Clamp(twist, joint.MinTwistAngle, joint.MaxTwistAngle);
+        _limitRelief = 1f;
+    }
+
+    private static Quaternion ShortestRotation(Vector3 from, Vector3 to)
+    {
+        var dot = Vector3.Dot(from, to);
+        if (dot < -0.9999f)
+            return Quaternion.CreateFromAxisAngle(Vector3.Normalize(Vector3.Cross(from, MathF.Abs(from.X) < 0.9f ? Vector3.UnitX : Vector3.UnitY)), MathF.PI);
+        return Quaternion.Normalize(new(Vector3.Cross(from, to), 1f + dot));
+    }
+
+    // Bepu solves a circular cone. Select the ellipse's radius along the pose's azimuth once per fixed step.
+    private static float SwingLimitAt(in JointSpec joint, Vector3 childAxis) => joint.SideSwingAngle == 0f
+        ? joint.MaxSwingAngle
+        : EllipticalSwingAngle(joint.SwingAxisA, childAxis, joint.MaxSwingAngle, joint.SideSwingAngle);
+
+    private void UpdateLimits(int index)
+    {
+        ref readonly var joint = ref s_jointSpecs[index];
+        ref var constraints = ref _joints[index];
+        if (!constraints.SwingLimit.IsValid)
+            return;
+        if (joint.SideSwingAngle != 0f || constraints.SwingExcess != 0f)
+        {
+            var relativeRotation = Quaternion.Conjugate(_cachedStates[(int)joint.Parent].Orientation) * _cachedStates[(int)joint.Child].Orientation;
+            var limit = SwingLimitAt(in joint, Vector3.Transform(joint.SwingAxisB, relativeRotation)) + constraints.SwingExcess * _limitRelief;
+            _world.UpdateSwingLimit(constraints.SwingLimit, joint.SwingAxisA, joint.SwingAxisB, MathF.Min(limit, MathF.PI));
+        }
+        if (constraints.TwistExcess != 0f)
+        {
+            var excess = constraints.TwistExcess * _limitRelief;
+            _world.UpdateTwistLimit(constraints.TwistLimit, CreateTwistBasis(joint.TwistAxis, joint.TwistZeroAxis),
+                MathF.Max(-MathF.PI, joint.MinTwistAngle + MathF.Min(0f, excess)), MathF.Min(MathF.PI, joint.MaxTwistAngle + MathF.Max(0f, excess)));
+        }
+        if (_limitRelief == 0f)
+            constraints.SwingExcess = constraints.TwistExcess = 0f;
     }
 
     internal static float EllipticalSwingAngle(Vector3 coneAxis, Vector3 childAxis, float forwardAngle, float sideAngle)
@@ -713,7 +746,7 @@ public sealed class RagdollRig : IDisposable
                 continue;
             var state = _world.GetBodyState(_bodies[i]);
             _cachedStates[i] = state;
-            var mass = s_boneSpecs[i].Mass;
+            var mass = _shape[i].Mass;
             weightedSum += state.Position * mass;
             weightedVel += state.LinearVelocity * mass;
             totalMass += mass;
@@ -724,12 +757,12 @@ public sealed class RagdollRig : IDisposable
 
         ref readonly var leftShin = ref _cachedStates[(int)RagdollBone.LeftShin];
         ref readonly var rightShin = ref _cachedStates[(int)RagdollBone.RightShin];
-        var leftFootPos = leftShin.Position + Vector3.Transform(new Vector3(0f, -0.21f, 0f), leftShin.Orientation);
-        var rightFootPos = rightShin.Position + Vector3.Transform(new Vector3(0f, -0.21f, 0f), rightShin.Orientation);
+        var leftFootPos = leftShin.Position + Vector3.Transform(new Vector3(0f, -_shape[(int)RagdollBone.LeftShin].HalfHeight, 0f), leftShin.Orientation);
+        var rightFootPos = rightShin.Position + Vector3.Transform(new Vector3(0f, -_shape[(int)RagdollBone.RightShin].HalfHeight, 0f), rightShin.Orientation);
         var feetMidpoint = leftShin.Orientation == default ? rightFootPos
             : rightShin.Orientation == default ? leftFootPos : 0.5f * (leftFootPos + rightFootPos);
         if (leftShin.Orientation == default && rightShin.Orientation == default)
-            feetMidpoint = _cachedStates[(int)RagdollBone.Pelvis].Position - new Vector3(0f, 0.9f, 0f);
+            feetMidpoint = _cachedStates[(int)RagdollBone.Pelvis].Position - new Vector3(0f, _shape[(int)RagdollBone.Pelvis].StandingPosition.Y, 0f);
 
         _supportCenter = feetMidpoint;
         var dx = CenterOfMass.X - feetMidpoint.X;
@@ -773,21 +806,9 @@ public sealed class RagdollRig : IDisposable
         return Quaternion.Normalize(q);
     }
 
-    private readonly record struct BoneSpec(
-        bool IsBox,
-        float HalfWidth,
-        float HalfHeight,
-        float HalfDepth,
-        float Radius,
-        float CylinderLength,
-        float Mass,
-        Vector3 LocalPos);
-
     private readonly record struct JointSpec(
         RagdollBone Parent,
         RagdollBone Child,
-        Vector3 LocalOffsetA,
-        Vector3 LocalOffsetB,
         Vector3 SwingAxisA,
         Vector3 SwingAxisB,
         float MaxSwingAngle,
@@ -804,5 +825,8 @@ public sealed class RagdollRig : IDisposable
         public PhysicsConstraintId TwistLimit;
         public PhysicsConstraintId AngularServo;
         public PhysicsConstraintId AngularDamping;
+        /// <summary>How far the initial pose was beyond the limits, in radians. The twist is negative below its minimum.</summary>
+        public float SwingExcess;
+        public float TwistExcess;
     }
 }

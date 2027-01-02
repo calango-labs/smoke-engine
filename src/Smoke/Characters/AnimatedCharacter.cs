@@ -255,6 +255,18 @@ public sealed class AnimatedCharacter
             attachment.Entity.ResetMotion();
     }
 
+    /// <summary>Moves the place without changing where the pose is drawn.</summary>
+    internal void MoveUnderPose(Vector3 position)
+    {
+        var before = World;
+        _position = position;
+        if (!Matrix4x4.Invert(World, out var toModel))
+            throw new InvalidOperationException("The character needs a scale that is not zero.");
+        var change = before * toModel;
+        foreach (ref var joint in _modelTransforms.AsSpan())
+            joint *= change;
+    }
+
     // Position, orientation and scale cannot express the shear that another scale gives to a turned entity.
     private void RequireUniformScale()
     {
