@@ -1,5 +1,6 @@
 using Smoke.Assets;
 using Smoke.Graphics.Abstractions;
+using Smoke.Graphics.Vulkan;
 using Smoke.Hosting;
 using System.Numerics;
 using Xunit;
@@ -236,6 +237,88 @@ public sealed class StaticMeshLodTests
         Assert.Throws<ArgumentOutOfRangeException>(() => visual with { MaxDrawDistance = float.PositiveInfinity });
 
         void Reject(params MeshLod[] lods) => Assert.Throws<ArgumentException>(() => visual with { Lods = lods });
+    }
+
+    [Fact]
+    public void LevelLimitsFollowTheZoomButTheDrawDistanceDoesNot()
+    {
+        var level = MeshDistanceRange.ForLevel(10f, 20f, offset: 3f, drawDistance: 60f);
+        Assert.Equal(23f, level.Maximum);
+        AssertRange(level, 1f, 13f, 23f);
+        AssertRange(level, 2f, 23f, 43f);
+        AssertRange(level, 0.5f, 8f, 13f);
+        AssertRange(level, 4f, 43f, 60f);
+        // Beyond the draw distance nothing is left of the level.
+        for (float distance = 0f; distance < 200f; distance += 0.5f)
+        {
+            Assert.False(level.Contains(new(distance, 0f, 0f), Vector3.Zero, zoom: 8f));
+            Assert.Equal(0f, level.EvaluateFadeFactor(new(distance, 0f, 0f), Vector3.Zero, 12f, zoom: 8f));
+            Assert.False(level.CastsShadow(new(distance, 0f, 0f), Vector3.Zero, 12f, zoom: 8f));
+        }
+        AssertRange(new MeshDistanceRange(10f, 20f), 4f, 10f, 20f);
+        Assert.NotEqual(MeshDistanceRange.ForLevel(10f, 20f), new MeshDistanceRange(10f, 20f));
+        Assert.Throws<ArgumentOutOfRangeException>(() => MeshDistanceRange.ForLevel(10f, 20f, offset: -1f));
+        Assert.Throws<ArgumentOutOfRangeException>(() => MeshDistanceRange.ForLevel(10f, 20f, drawDistance: 0f));
+
+        static void AssertRange(MeshDistanceRange range, float zoom, float minimum, float maximum)
+        {
+            Assert.False(range.Contains(new(minimum - 0.01f, 0f, 0f), Vector3.Zero, zoom));
+            Assert.True(range.Contains(new(minimum, 0f, 0f), Vector3.Zero, zoom));
+            Assert.True(range.Contains(new(maximum - 0.01f, 0f, 0f), Vector3.Zero, zoom));
+            Assert.False(range.Contains(new(maximum, 0f, 0f), Vector3.Zero, zoom));
+        }
+    }
+
+    [Theory]
+    [InlineData(0f, 1f)]
+    [InlineData(12f, 1f)]
+    [InlineData(12f, 3f)]
+    [InlineData(0.5f, 0.5f)]
+    public void OneCompleteLevelCastsTheShadow(float fadeMeters, float zoom)
+    {
+        MeshDistanceRange[] levels =
+        [
+            MeshDistanceRange.ForLevel(0f, 12f, 1f, 50f),
+            MeshDistanceRange.ForLevel(12f, 37.5f, 1f, 50f),
+            MeshDistanceRange.ForLevel(37.5f, float.PositiveInfinity, 1f, 50f)
+        ];
+        for (float distance = 0f; distance < 60f; distance += 0.01f)
+        {
+            var eye = new Vector3(distance, 0f, 0f);
+            var casters = levels.Where(level => level.CastsShadow(eye, Vector3.Zero, fadeMeters, zoom)).ToArray();
+            if (distance >= 50f)
+            {
+                Assert.Empty(casters);
+                continue;
+            }
+            var opacity = Assert.Single(casters).EvaluateFadeFactor(eye, Vector3.Zero, fadeMeters, zoom);
+            // Only the end of the draw distance dissolves the caster.
+            if (distance < 50f - 6.25f)
+                Assert.Equal(1f, opacity, 3);
+        }
+    }
+
+    [Fact]
+    public void SwayAcrossALimitKeepsTheLevel()
+    {
+        var range = MeshDistanceRange.ForLevel(0f, 12f);
+        var eye = VulkanViewportRenderer.FollowLevelEye(new(500f, 0f, 0f), new(11.9f, 0f, 0f));
+        Assert.Equal(11.9f, eye.X);
+        bool? previous = null;
+        int switches = 0;
+        for (int frame = 0; frame < 600; frame++)
+        {
+            var camera = new Vector3(12f + MathF.Sin(frame * 0.1f) * 0.04f, 0f, 0f);
+            eye = VulkanViewportRenderer.FollowLevelEye(eye, camera);
+            Assert.InRange(Vector3.Distance(eye, camera), 0f, 0.0501f);
+            var contains = range.Contains(eye, Vector3.Zero);
+            switches += previous is { } last && last != contains ? 1 : 0;
+            previous = contains;
+        }
+        Assert.InRange(switches, 0, 1);
+        for (float x = 11.9f; x < 12.2f; x += 0.01f)
+            eye = VulkanViewportRenderer.FollowLevelEye(eye, new(x, 0f, 0f));
+        Assert.False(range.Contains(eye, Vector3.Zero));
     }
 
     [Theory]

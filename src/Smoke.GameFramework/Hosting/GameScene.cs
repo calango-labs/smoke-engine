@@ -148,10 +148,8 @@ public sealed partial class GameScene
     /// </summary>
     private sealed class LodBatchGroup : BatchGroup
     {
-        // 1 / tan(60 degrees / 2), the field of view that MeshLod.ScreenSize is defined for.
-        private const float FocalLength = 1.7320508f;
-
         private readonly ReadOnlyMemory<MeshLod> _lods;
+        private readonly float _centerOffset;
         private readonly float[] _startDistances;
         private readonly MeshBatchHandle[] _handles;
 
@@ -163,9 +161,9 @@ public sealed partial class GameScene
             _startDistances = new float[_lods.Length];
             // The renderer measures to the origin of the instance, which can be nearer than the center of the bounds.
             float radius = Vector3.Distance(boundsMin, boundsMax) * 0.5f;
-            float centerOffset = ((boundsMin + boundsMax) * 0.5f).Length();
+            _centerOffset = ((boundsMin + boundsMax) * 0.5f).Length();
             for (int i = 0; i < _startDistances.Length; i++)
-                _startDistances[i] = radius * FocalLength / _lods.Span[i].ScreenSize + centerOffset;
+                _startDistances[i] = radius * MeshDistanceRange.ReferenceFocalLength / _lods.Span[i].ScreenSize;
         }
 
         public override bool Matches(in MeshVisual visual) => SharesMaterials(in visual) && _lods.Equals(visual.Lods);
@@ -215,12 +213,12 @@ public sealed partial class GameScene
         private ViewportMeshInstance AtLevel(in ViewportMeshInstance instance, int level)
         {
             float scale = MathF.Max(instance.Scale.X, MathF.Max(instance.Scale.Y, instance.Scale.Z));
-            float maximum = instance.DrawDistance.Maximum;
             float start = level == 0 ? 0f : _startDistances[level - 1] * scale;
-            float end = level == _handles.Length ? maximum : MathF.Min(_startDistances[level] * scale, maximum);
-            return start < end
-                ? instance with { DrawDistance = new MeshDistanceRange(start, end) }
-                : instance with { Visible = false };
+            float end = level == _handles.Length ? float.PositiveInfinity : _startDistances[level] * scale;
+            return instance with
+            {
+                DrawDistance = MeshDistanceRange.ForLevel(start, end, _centerOffset * scale, instance.DrawDistance.Maximum)
+            };
         }
     }
 
