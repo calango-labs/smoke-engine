@@ -12,12 +12,6 @@ public sealed partial class GameScene
     // The first free part, linked through Part.Next.
     private int _freePart = -1;
     private bool _structureChanged;
-    // Parts added since the last draw, whose bounds the renderer does not know yet.
-    private List<int>? _boundsToInclude;
-    private Vector3 _boundsMin;
-    private Vector3 _boundsMax;
-    // False for an additive scene, which leaves the renderer's bounds alone.
-    private bool _ownsBounds;
 
     /// <summary>
     /// Takes an entity and its attached parts out of the scene, during loading or while the game runs. It is not drawn from the next draw on.
@@ -173,29 +167,6 @@ public sealed partial class GameScene
             }
             hidden.Clear();
         }
-        if (_boundsToInclude is { Count: > 0 } added)
-        {
-            IncludeBounds(renderer, added);
-            added.Clear();
-        }
         _structureChanged = false;
-    }
-
-    /// <summary>Tells the renderer when new parts reach beyond the scene, or they would cast no directional shadow. Removal never shrinks the bounds.</summary>
-    private void IncludeBounds(IViewportRenderer renderer, List<int> added)
-    {
-        var (min, max) = (_boundsMin, _boundsMax);
-        for (int i = 0; i < added.Count; i++)
-        {
-            var part = _parts[added[i]];
-            if (part.Root < 0)
-                continue;
-            var instance = ResolveCurrent(added[i]);
-            IncludeInstanceBounds(in instance, _batches[part.BatchIndex], ref min, ref max);
-        }
-        if (min == _boundsMin && max == _boundsMax)
-            return;
-        (_boundsMin, _boundsMax) = (min, max);
-        renderer.SetSceneBounds(min, max);
     }
 }

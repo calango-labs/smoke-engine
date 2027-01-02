@@ -20,7 +20,6 @@ internal sealed class VulkanPreviewOrbitCamera
     public float Distance { get; private set; } = 5.152f;
     public float ModelScale { get; private set; } = 1f;
     public Vector3 ModelCenter { get; private set; }
-    public BoundingBox3 Bounds { get; private set; } = new(-Vector3.One, Vector3.One);
 
     public void ProcessInput(in PointerInput input)
     {
@@ -57,7 +56,6 @@ internal sealed class VulkanPreviewOrbitCamera
 
     public void FitBounds(Vector3 minimum, Vector3 maximum)
     {
-        Bounds = new BoundingBox3(minimum, maximum);
         ModelCenter = minimum * 0.5f + maximum * 0.5f;
         var halfExtent = maximum * 0.5f - minimum * 0.5f;
         var largestHalfExtent = MathF.Max(halfExtent.X, MathF.Max(halfExtent.Y, halfExtent.Z));

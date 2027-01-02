@@ -327,6 +327,7 @@ public sealed unsafe partial class VulkanViewportRenderer
     private readonly GpuLocalLight[] _localLightsScratch = new GpuLocalLight[ClusteredLightGrid.MaxLights];
     private int _activeLocalShadowCount;
     private readonly ShadowCascadeCacheTracker _shadowCascadeCache = new();
+    private ShadowSceneBounds _shadowBounds = new(-Vector3.One, Vector3.One);
     private readonly Matrix4x4[] _cachedSceneToShadow = new Matrix4x4[MaxShadowCascades];
     private readonly ViewFrustum[] _cachedLightVolumes = new ViewFrustum[MaxShadowCascades];
     private readonly float[] _cachedTexelSizes = new float[MaxShadowCascades];
@@ -778,7 +779,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             lightDirection,
             center,
             scale,
-            _previewCamera.Bounds,
+            new BoundingBox3(_shadowBounds.Min, _shadowBounds.Max),
             eye,
             aspect,
             focalLength,

@@ -74,14 +74,6 @@ public sealed unsafe partial class VulkanViewportRenderer
         _uploadedMesh = new(name, 0, 0);
     }
 
-    /// <summary>Updates the world bounds that directional shadows cover, and that the preview camera frames.</summary>
-    public void SetSceneBounds(Vector3 boundsMin, Vector3 boundsMax)
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        FitBounds(boundsMin, boundsMax);
-        _shadowCascadeCache.InvalidateAll();
-    }
-
     /// <summary>Adds a resident mesh with explicit poses to the same camera and render pass as the primary mesh.</summary>
     /// <remarks>Call on the renderer thread. The batch keeps its own poses and survives primary mesh replacement and resize.
     /// Keep the supplied texture data unchanged until the first render if called before initialization.</remarks>
@@ -104,6 +96,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             batch.MorphState = new VulkanMorphBatchState(this, mesh, morphTargets, MaxFramesInFlight);
             _morphBatchCount++;
         }
+        IncludeShadowBounds(instances, batch.TransformedBounds);
         if (_externalLoading && DeferSceneUploads)
         {
             _deferredMeshBatches.Add(handle, batch);
@@ -153,6 +146,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             batch.MorphState = new VulkanMorphBatchState(this, mesh, morphTargets, MaxFramesInFlight);
             _morphBatchCount++;
         }
+        IncludeShadowBounds(instances, batch.TransformedBounds);
         if (_externalLoading && DeferSceneUploads)
         {
             _deferredMeshBatches.Add(handle, batch);
@@ -255,6 +249,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         for (var index = 0; index < instances.Length; index++)
             instances[index] = ValidateInstance(poses[index], nameof(poses));
         PrepareInstanceBounds(in batch.Bounds, instances, batch.TransformedBounds);
+        IncludeShadowBounds(instances, batch.TransformedBounds);
         batch.RefreshSimdBounds();
         batch.SelectionReuse.Invalidate();
         if (hadShadowCaster || HasShadowCaster(instances))
@@ -275,6 +270,8 @@ public sealed unsafe partial class VulkanViewportRenderer
             (previous.CastsShadow || instance.CastsShadow))
             _shadowCascadeCache.InvalidateAll();
         SetPreparedInstance(in batch.Bounds, ref batch.Instances[index], ref batch.TransformedBounds[index], instance);
+        if (instance.Visible)
+            _shadowBounds.Include(in batch.TransformedBounds[index]);
         _computePost.Motion.Track(batch.InstanceStorage, index, previous);
         batch.SimdBounds?.Set(index, in batch.TransformedBounds[index]);
         batch.SelectionReuse.Invalidate();

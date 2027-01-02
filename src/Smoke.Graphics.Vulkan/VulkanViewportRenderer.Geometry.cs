@@ -281,7 +281,11 @@ public sealed unsafe partial class VulkanViewportRenderer
         return new BoundingBox3(minimum - margin, maximum + margin);
     }
 
-    private void FitBounds(Vector3 minimum, Vector3 maximum) => _previewCamera.FitBounds(minimum, maximum);
+    private void FitBounds(Vector3 minimum, Vector3 maximum)
+    {
+        _previewCamera.FitBounds(minimum, maximum);
+        _shadowBounds = new(minimum, maximum);
+    }
 
     private void CreateBuffer(ulong size, BufferUsageFlags usage, MemoryPropertyFlags memoryProperties, ref GpuBuffer buffer,
         bool suballocate = false) =>

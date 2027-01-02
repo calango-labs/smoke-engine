@@ -60,21 +60,6 @@ public sealed class GameSceneStructureTests
     }
 
     [Fact]
-    public void TheRendererLearnsWhenTheSceneOutgrowsItsBounds()
-    {
-        _scene.Add(Primitives.Cube());
-        _scene.Initialize(_renderer);
-        _scene.Add(Primitives.Cube(0.5f));
-        _scene.Draw(_renderer);
-        Assert.Empty(_renderer.SceneBounds);
-
-        _scene.Add(Primitives.Cube(), new(10, 0, 0)).Scale = new(2f);
-        _scene.Draw(_renderer);
-
-        Assert.Equal((new Vector3(-0.5f, -1f, -1f), new Vector3(11f, 1f, 1f)), Assert.Single(_renderer.SceneBounds));
-    }
-
-    [Fact]
     public void RemovedEntitiesDisappearWithTheirPartsAndKeepTheOthers()
     {
         var first = _scene.Add(Primitives.Cube(), new(1, 0, 0));

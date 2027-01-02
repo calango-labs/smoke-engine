@@ -789,8 +789,6 @@ public sealed partial class GameScene
         }
         _firstPart[root] = index;
         _structureChanged = true;
-        if (_ownsBounds)
-            (_boundsToInclude ??= []).Add(index);
         MarkDirty(root);
     }
 
@@ -1090,9 +1088,6 @@ public sealed partial class GameScene
                 IncludeInstanceBounds(in instance, batch, ref min, ref max);
         }
 
-        _ownsBounds = configurePreview;
-        _boundsToInclude?.Clear();
-        (_boundsMin, _boundsMax) = (min, max);
         // An empty scene can receive entities later, so it also takes over from the renderer's own mesh.
         if (configurePreview)
             renderer.SetBatchPreview("Scene", min.X > max.X ? Vector3.Zero : min, min.X > max.X ? Vector3.Zero : max);
