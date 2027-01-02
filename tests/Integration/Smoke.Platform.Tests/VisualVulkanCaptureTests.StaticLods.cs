@@ -65,11 +65,34 @@ public sealed partial class VisualVulkanCaptureTests
             Assert.True(CountWallPixels(plain[i].Image, distances[i]) == 0, $"The test looks past the sphere at {distances[i]} m.");
             var holes = CountWallPixels(levels[i].Image, distances[i]);
             Assert.True(holes == 0, $"{holes} wall pixels show through the sphere at {distances[i]} m. evidence={root}");
+            // The sun lights the upper left. The far level is too coarse to compare its shading.
+            if (distances[i] < far * 0.7f)
+            {
+                var darkest = DarkestChange(plain[i].Image, levels[i].Image, distances[i]);
+                Assert.True(darkest < 24, $"A level darkens a lit pixel by {darkest} at {distances[i]} m. evidence={root}");
+            }
         }
         Assert.Equal(plain[0].Triangles, levels[0].Triangles);
         Assert.Equal(full - StaticLodGame.MiddleTriangles, plain[10].Triangles - levels[10].Triangles);
         Assert.Equal(full - StaticLodGame.FarTriangles, plain[^1].Triangles - levels[^1].Triangles);
         DeleteTemporaryOutput(root);
+
+        static int DarkestChange(VisualImageBuffer expected, VisualImageBuffer actual, float distance)
+        {
+            var radius = (int)(0.9f * expected.Height / (2f * MathF.Tan(MathF.PI / 6f) * distance));
+            var darkest = 0;
+            for (var y = -radius; y <= 0; y++)
+            {
+                for (var x = -radius; x <= 0; x++)
+                {
+                    if (x * x + y * y > radius * radius)
+                        continue;
+                    var offset = ((expected.Height / 2 + y) * expected.Width + expected.Width / 2 + x) * 4; // Green is saturated.
+                    darkest = Math.Max(darkest, expected.Pixels.Span[offset] - actual.Pixels.Span[offset]);
+                }
+            }
+            return darkest;
+        }
 
         static int CountWallPixels(VisualImageBuffer image, float distance)
         {
@@ -90,6 +113,25 @@ public sealed partial class VisualVulkanCaptureTests
         }
     }
 
+    [Theory]
+    [InlineData(0f)]
+    [InlineData(12f)]
+    [Trait("Category", "VisualVulkan")]
+    public async Task ScopeBringsTheDetailBack(float fadeMeters)
+    {
+        EnsureVulkanOrSkipOrFail();
+        var root = SkinnedOutputDirectory($"static-lods-scope-{fadeMeters}");
+        float[] distances = [60f];
+        var wide = await CaptureStaticLodsAsync(root, "wide", StaticLodGame.WithLevels, distances, fadeMeters);
+        var plain = await CaptureStaticLodsAsync(root, "plain", static visual => visual, distances, fadeMeters, fieldOfView: 8f);
+        var scope = await CaptureStaticLodsAsync(root, "scope", StaticLodGame.WithLevels, distances, fadeMeters, fieldOfView: 8f);
+
+        Assert.Equal(StaticLodGame.Full.Indices.Length / 3 - StaticLodGame.FarTriangles, scope[0].Triangles - wide[0].Triangles);
+        Assert.Equal(plain[0].Triangles, scope[0].Triangles);
+        Assert.Equal(plain[0].ShadowCasters, scope[0].ShadowCasters);
+        DeleteTemporaryOutput(root);
+    }
+
     [Fact]
     [Trait("Category", "VisualVulkan")]
     public async Task DrawDistanceHidesTheMeshAndItsShadow()
@@ -108,7 +150,7 @@ public sealed partial class VisualVulkanCaptureTests
     }
 
     private static async Task<List<(VisualImageBuffer Image, long Triangles, int ShadowCasters)>> CaptureStaticLodsAsync(string root, string name,
-        Func<MeshVisual, MeshVisual> prepare, float[] distances, float fadeMeters)
+        Func<MeshVisual, MeshVisual> prepare, float[] distances, float fadeMeters, float fieldOfView = 60f)
     {
         var messages = new List<string>();
         var stats = new Dictionary<string, (long, int)>();
@@ -118,7 +160,7 @@ public sealed partial class VisualVulkanCaptureTests
         var current = string.Empty;
         var result = await VisualVulkanCaptureSession.CaptureExistingSessionAsync(session, static g => g.World,
             [.. distances.Select((distance, i) => new VisualCaptureStage<StaticLodGame>($"{name}-{i:00}", "front",
-                Look(new(0f, 0f, distance), Vector3.Zero, 60f), Path.Combine(root, FormattableString.Invariant($"{name}-{i:00}-{distance:0.00}m.png")),
+                Look(new(0f, 0f, distance), Vector3.Zero, fieldOfView), Path.Combine(root, FormattableString.Invariant($"{name}-{i:00}-{distance:0.00}m.png")),
                 BeforeStage: _ => current = $"{name}-{i:00}"))],
             width: 960, height: 540, warmupFrames: 4,
             configureRenderer: (renderer, preset) =>

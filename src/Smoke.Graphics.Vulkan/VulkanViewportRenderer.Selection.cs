@@ -112,6 +112,25 @@ public sealed unsafe partial class VulkanViewportRenderer
         };
     }
 
+    // Absorbs the sway of a camera at rest. An eye that jumps farther in one frame was cut or teleported.
+    private const float LevelEyeSlack = 0.05f;
+    private const float LevelEyeCut = 1f;
+
+    private Vector3 _levelEye;
+
+    /// <summary>
+    /// Moves the point that levels of detail measure from. It trails the camera by a few centimetres, so that a small movement
+    /// back and forth across a limit does not alternate the levels. One point for all instances replaces a state in each.
+    /// </summary>
+    internal static Vector3 FollowLevelEye(Vector3 levelEye, Vector3 eye)
+    {
+        var offset = levelEye - eye;
+        var distance = offset.Length();
+        if (distance <= LevelEyeSlack)
+            return levelEye;
+        return distance < LevelEyeCut ? eye + offset * (LevelEyeSlack / distance) : eye;
+    }
+
     /// <summary>Selects and sorts the visible instances of every batch.</summary>
     private FrameSelection SelectFrameInstances(ReadOnlySpan<ViewportMeshInstance> instances, in FrameView view)
     {
@@ -120,7 +139,8 @@ public sealed unsafe partial class VulkanViewportRenderer
         var occlusionBuffer = view.HasGeometry ? BuildOcclusionBuffer(in view.WorldToClip) : null;
         var collectShadowCandidates = ShadowsEnabled;
         var opacityContext = new InstanceOpacityContext(
-            view.WorldEye, view.FocalLength, _renderExtent.Height, _screenSizeCulling, _universalDitherFadeMeters);
+            view.WorldEye, view.FocalLength, _renderExtent.Height, _screenSizeCulling, _universalDitherFadeMeters,
+            _levelEye = FollowLevelEye(_levelEye, view.WorldEye));
         var visibleCount = SelectVisibleInstances(instances, in _meshBounds,
             _meshInstances is null || view.UseGpuCull ? null : frustum,
             view.WorldEye, _visibleInstances, collectShadowCandidates ? _primaryShadowCandidates : default,

@@ -7,8 +7,8 @@ namespace Smoke.Hosting;
 /// <summary>A simpler mesh that replaces the one of a <see cref="MeshVisual"/> while it is small on screen.</summary>
 /// <param name="Mesh">The geometry. It uses the same material slots and textures as the full mesh.</param>
 /// <param name="ScreenSize">
-/// The level is used below this size, in (0, 1]: the diameter of the sphere around the mesh bounds as a fraction of the view height,
-/// seen with a vertical field of view of 60 degrees.
+/// The level is used below this size, in (0, 1]: the diameter of the sphere around the mesh bounds as a fraction of the view height.
+/// It follows the field of view of the camera, so a scope brings the detail back.
 /// </param>
 public readonly record struct MeshLod(MeshData Mesh, float ScreenSize);
 

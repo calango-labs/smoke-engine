@@ -269,8 +269,13 @@ public sealed unsafe partial class VulkanViewportRenderer
         float FocalLength,
         float ViewportHeightPixels,
         ScreenSizeCullingPolicy ScreenSizeCulling,
-        float UniversalDitherFadeMeters)
+        float UniversalDitherFadeMeters,
+        Vector3 LevelEye)
     {
+        public float Zoom => FocalLength / MeshDistanceRange.ReferenceFocalLength;
+
+        public Vector3 GetEye(in MeshDistanceRange range) => range.IsLevel ? LevelEye : WorldEye;
+
         public bool IsActive => ScreenSizeCulling.IsEnabled || UniversalDitherFadeMeters > 0f;
     }
 
@@ -312,7 +317,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         if (opacityContext.UniversalDitherFadeMeters > 0f)
         {
             var drawDistance = grassCardCullRange is { } range && !instance.CastsShadow ? range : instance.DrawDistance;
-            opacity *= drawDistance.EvaluateFadeFactor(opacityContext.WorldEye, instance.Position, opacityContext.UniversalDitherFadeMeters);
+            opacity *= drawDistance.EvaluateFadeFactor(opacityContext.GetEye(in drawDistance), instance.Position, opacityContext.UniversalDitherFadeMeters, opacityContext.Zoom);
         }
 
         return opacity;
@@ -346,6 +351,7 @@ public sealed unsafe partial class VulkanViewportRenderer
 
         var hasTransformedBounds = !transformedBounds.IsEmpty;
         var opacityActive = opacityContext.IsActive;
+        var zoom = opacityContext.Zoom;
         var visible = 0;
         candidates = 0;
         shadowCandidateCount = 0;
@@ -360,15 +366,18 @@ public sealed unsafe partial class VulkanViewportRenderer
             if (!drawsInColor && !castsShadow)
                 continue;
             var drawDistance = grassCardCullRange is { } range && !instance.CastsShadow ? range : instance.DrawDistance;
-            var inRange = drawDistance.Contains(eye, instance.Position);
-            // A level that fades in is drawn before its range begins. Only the level in range casts the shadow.
-            if (!inRange && !(drawsInColor && opacityContext.UniversalDitherFadeMeters > 0f &&
-                    drawDistance.EvaluateFadeFactor(eye, instance.Position, opacityContext.UniversalDitherFadeMeters) > 0f) ||
-                instance.DistanceGroup is { } group && !group.Contains(eye))
+            var rangeEye = drawDistance.IsLevel ? opacityContext.LevelEye : eye;
+            var fadeMeters = opacityContext.UniversalDitherFadeMeters;
+            // Of the levels that overlap in a fade only one casts the shadow.
+            castsShadow = castsShadow && drawDistance.CastsShadow(rangeEye, instance.Position, fadeMeters, zoom);
+            // A level that fades in is drawn before its range begins.
+            var drawnInRange = drawsInColor && (drawDistance.Contains(rangeEye, instance.Position, zoom) ||
+                fadeMeters > 0f && drawDistance.EvaluateFadeFactor(rangeEye, instance.Position, fadeMeters, zoom) > 0f);
+            if (!castsShadow && !drawnInRange || instance.DistanceGroup is { } group && !group.Contains(eye))
                 continue;
-            if (castsShadow && inRange)
+            if (castsShadow)
                 shadowCandidates[shadowCandidateCount++] = index;
-            if (!drawsInColor)
+            if (!drawnInRange)
                 continue;
             if (!simdMask.IsEmpty && simdMask[index] == 0)
                 continue;
