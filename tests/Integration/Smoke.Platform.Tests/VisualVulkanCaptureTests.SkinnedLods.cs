@@ -94,12 +94,16 @@ public sealed partial class VisualVulkanCaptureTests
         }
     }
 
-    [Fact]
+    /// <param name="alpha">Below the cutoff of a masked material nothing may be drawn, also without the depth pre-pass that already drops it.</param>
+    [Theory]
+    [InlineData(MaterialAlphaMode.Opaque, 1f)]
+    [InlineData(MaterialAlphaMode.Mask, 1f)]
+    [InlineData(MaterialAlphaMode.Mask, 0.3f)]
     [Trait("Category", "VisualVulkan")]
-    public async Task CharactersWithPlainMaterialsLookTheSameWithTheLeanShader()
+    public async Task CharactersLookTheSameWithTheLeanShader(MaterialAlphaMode alphaMode, float alpha)
     {
         EnsureVulkanOrSkipOrFail();
-        var root = SkinnedOutputDirectory("lean");
+        var root = SkinnedOutputDirectory($"lean-{alphaMode}-{alpha}");
         // The classification leaves the lean shader for this index of refraction, but the full shader treats it as the default one.
         var full = await CaptureAsync("full", TransmissionProfile.DefaultIor + 5e-4f, VulkanViewportRenderer.OpaqueShader.Full);
         var lean = await CaptureAsync("lean", TransmissionProfile.DefaultIor, VulkanViewportRenderer.OpaqueShader.Lean);
@@ -111,7 +115,7 @@ public sealed partial class VisualVulkanCaptureTests
         async Task<VisualImageBuffer> CaptureAsync(string name, float ior, VulkanViewportRenderer.OpaqueShader expected)
         {
             var messages = new List<string>();
-            await using var session = await GameTestSession<LodGame>.CreateAsync(() => new LodGame(mesh => WithPlainMaterial(mesh, ior)),
+            await using var session = await GameTestSession<LodGame>.CreateAsync(() => new LodGame(mesh => WithPlainMaterial(mesh, ior, alphaMode, alpha)),
                 cancellationToken: TestContext.Current.CancellationToken);
             session.StepFrames(20, 1d / 60d);
             var drawn = session.Game.Mesh.Mesh;
@@ -119,7 +123,11 @@ public sealed partial class VisualVulkanCaptureTests
             var captured = await GameCapture.CaptureAsync(session, static g => g.World,
                 [new GameCaptureStage<LodGame>(name, "front", Look(new(0f, 2.5f, 7f), new(0f, 0.8f, -4f), 50f), Path.Combine(root, name + ".png"))],
                 width: 1280, height: 720, warmupFrames: 6,
-                configureRenderer: static (renderer, preset) => VisualDeterministicRenderer.Configure(renderer, preset),
+                configureRenderer: (renderer, preset) =>
+                {
+                    ((VulkanViewportRenderer)renderer).DepthPrePassEnabled = alpha >= 1f;
+                    return VisualDeterministicRenderer.Configure(renderer, preset);
+                },
                 vulkanValidation: true,
                 validationMessageHandler: message => { lock (messages) messages.Add(message); },
                 cancellationToken: TestContext.Current.CancellationToken);
@@ -129,10 +137,10 @@ public sealed partial class VisualVulkanCaptureTests
             return capture.Image!;
         }
 
-        static SkinnedMeshData WithPlainMaterial(SkinnedMeshData source, float ior)
+        static SkinnedMeshData WithPlainMaterial(SkinnedMeshData source, float ior, MaterialAlphaMode alphaMode, float alpha)
         {
             var mesh = source.Mesh;
-            MeshMaterial[] materials = [.. mesh.Materials.ToArray().Select(_ => MeshMaterial.PreviewDefault with { Ior = ior })];
+            MeshMaterial[] materials = [.. mesh.Materials.ToArray().Select(_ => MeshMaterial.PreviewDefault with { Ior = ior, AlphaMode = alphaMode, Alpha = alpha })];
             return new SkinnedMeshData(new MeshData(mesh.Name, mesh.Vertices.ToArray(), mesh.Indices.ToArray(), mesh.Primitives.ToArray(), materials),
                 source.Weights.ToArray(), source.JointCount);
         }
