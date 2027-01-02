@@ -351,4 +351,34 @@ public sealed class AssetReloaderTests : IDisposable
             return new(model, AnimatedCharacterTests.CreateLocomotion(model));
         }
     }
+
+    [Fact]
+    public async Task CharactersFollowTheNextReloadAfterOneOfThemRefusedASet()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var path = Path.Combine(_root, "zombie" + SkinnedModelAsset.CookedExtension);
+        var model = SkinnedModelAssetTests.LoadColumn();
+        await model.WriteCookedAsync(path, token);
+        var set = Load();
+        var scene = new GameScene();
+        AnimatedCharacter[] characters = [new(scene, set), new(scene, set)];
+        characters[1].Attach(scene.Add(Primitives.Cube()), set.Model.GetSocket("Hand_R"), Mathematics.Transform3.Identity);
+        using var reloader = Create();
+        reloader.WatchAnimationSet([path], set, Load, characters, replaced => set = replaced);
+
+        await new SkinnedModelAsset(model.Mesh, model.Skeleton, model.Images.Span, model.Textures.Span, model.Clips, []).WriteCookedAsync(path, token);
+        PollUntil(reloader, () => _reports.Exists(static report => report.Error is not null));
+        Assert.Contains("Hand_R", _reports[0].Error!.Message, StringComparison.Ordinal);
+        Assert.Same(set, characters[1].AnimationSet);
+
+        await model.WriteCookedAsync(path, token);
+        PollUntil(reloader, () => _reports[^1].Succeeded);
+        Assert.All(characters, character => Assert.Same(set, character.AnimationSet));
+
+        CharacterAnimationSet Load()
+        {
+            var loaded = SkinnedModelAsset.LoadCooked(path);
+            return new(loaded, AnimatedCharacterTests.CreateLocomotion(loaded));
+        }
+    }
 }

@@ -64,16 +64,18 @@ public static class AssetReloading
         ArgumentNullException.ThrowIfNull(reloader);
         ArgumentNullException.ThrowIfNull(set);
         ArgumentNullException.ThrowIfNull(characters);
-        // Kept here, so that the next reload finds the characters even if the callback fails.
-        var inUse = set;
+        // Also holds sets that only some characters accepted, so that the next reload finds all of them.
+        List<CharacterAnimationSet> inUse = [set];
         reloader.Watch(paths, set, load, reload =>
         {
+            inUse.Add(reload.Current);
             foreach (var character in characters)
             {
-                if (ReferenceEquals(character.AnimationSet, inUse))
+                if (inUse.Contains(character.AnimationSet))
                     character.ReplaceAnimationSet(reload.Current);
             }
-            inUse = reload.Current;
+            inUse.Clear();
+            inUse.Add(reload.Current);
             if (!reload.Previous.Model.Sockets.SequenceEqual(reload.Current.Model.Sockets))
                 reload.Warning = "Its sockets or joints moved. Restart to use them in ragdolls and in bindings kept by the game.";
             replaced?.Invoke(reload.Current);
