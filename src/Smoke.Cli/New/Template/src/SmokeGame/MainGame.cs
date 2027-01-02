@@ -2,7 +2,7 @@ using System.Numerics;
 using Smoke;
 using Smoke.Hosting;
 
-/// <summary>A cube that moves over the ground with WASD, the arrow keys or a gamepad.</summary>
+/// <summary>A cube that moves over the ground with WASD, and down and up with Q and E.</summary>
 internal sealed class MainGame : Game
 {
     private const float Speed = 8f;
