@@ -3,6 +3,7 @@ using Smoke.Assets.Authoring.World;
 using Smoke.Assets.Gltf;
 using Smoke.Assets.World;
 using Smoke.Graphics.Abstractions;
+using Smoke.Hosting;
 using System.Buffers.Binary;
 using System.Numerics;
 using System.Security.Cryptography;
@@ -122,6 +123,37 @@ public sealed class GlbWorldCookCacheTests : IDisposable
         Assert.Equal([0f, 1f], cook.Result.WorldIndex.SharedAssets
             .Select(a => Load(cook, a).Mesh.Materials.Span[0].EmissiveRed)
             .Order());
+    }
+
+    [Fact]
+    public async Task LevelsOfDetail_AreCookedOnceAndFollowTheOption()
+    {
+        var sphere = PrimitiveMeshBuilder.CreateSphere(16, 12);
+        var world = World() with
+        {
+            Meshes = [new GlbSceneMeshSpec("m", sphere.Vertices.ToArray(), sphere.Indices.ToArray(), sphere.Primitives.ToArray())]
+        };
+        var options = new WorldCookOptions { LodTriangleRatios = [0.5f, 0.2f] };
+
+        var plain = await Cook("out", world);
+        Assert.Null(Load(plain, plain.Result.WorldIndex!.SharedAssets[0]).Lod1Mesh);
+        var first = await Cook("out", world, options: options);
+        AssertAssetCounts(first, prepared: 1, reused: 0, "adding levels");
+        AssertAssetCounts(await Cook("out", world, options: options), prepared: 0, reused: 1, "the same levels");
+        var clean = await Cook("clean", world, options: options);
+        AssertSameBytes(File.ReadAllBytes(AssetPath(clean)), File.ReadAllBytes(AssetPath(first)), "incremental versus clean");
+        var model = Load(first, first.Result.WorldIndex!.SharedAssets[0]);
+        Assert.True(model.Lod2Mesh!.Indices.Length < model.Lod1Mesh!.Indices.Length && model.Lod1Mesh.Indices.Length < model.Mesh.Indices.Length);
+        AssertAssetCounts(await Cook("out", world, options: new WorldCookOptions { LodTriangleRatios = [0.5f] }), 1, 0, "other levels");
+
+        var scene = new GameScene();
+        (await AuthoredWorld.LoadAsync(clean.Result.IndexPath!, Token)).Populate(scene);
+        var renderer = new RecordingViewportRenderer();
+        scene.Initialize(renderer);
+        Assert.Equal([model.Mesh.Indices.Length, model.Lod1Mesh.Indices.Length, model.Lod2Mesh.Indices.Length],
+            renderer.Batches.Select(static batch => batch.Mesh.Indices.Length));
+
+        await Assert.ThrowsAsync<ArgumentException>(() => Cook("out", world, options: new WorldCookOptions { LodTriangleRatios = [0.2f, 0.5f] }));
     }
 
     [Theory]

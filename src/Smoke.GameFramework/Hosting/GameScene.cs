@@ -105,7 +105,7 @@ public sealed partial class GameScene
         public bool Cut;
     }
 
-    private class BatchGroup(
+    internal class BatchGroup(
         MeshData mesh,
         ReadOnlyMemory<RgbaTextureImage> images,
         ReadOnlyMemory<MeshTexture> textures,
@@ -119,6 +119,13 @@ public sealed partial class GameScene
         public Vector3 BoundsMax { get; protected set; } = boundsMax;
         public List<ViewportMeshInstance> Instances { get; } = [];
         public MeshBatchHandle Handle { get; set; }
+
+        /// <summary>Whether an entity with this visual can join the batch.</summary>
+        public virtual bool Matches(in MeshVisual visual) =>
+            visual.LodBatchFactory is null && SharesMaterials(in visual);
+
+        protected bool SharesMaterials(in MeshVisual visual) =>
+            ReferenceEquals(Mesh, visual.Mesh) && Images.Equals(visual.Images) && Textures.Equals(visual.Textures);
 
         public virtual void Upload(IViewportRenderer renderer) =>
             Handle = renderer.AddMeshBatch(Mesh, CollectionsMarshal.AsSpan(Instances), Images, Textures);
@@ -135,6 +142,98 @@ public sealed partial class GameScene
         }
     }
 
+    /// <summary>
+    /// Draws each instance in one of several meshes. Every level is a renderer batch with all the instances, limited to the
+    /// distances where that level applies. The <see cref="BatchGroup.Instances"/> keep the draw distance of the whole entity.
+    /// </summary>
+    private sealed class LodBatchGroup : BatchGroup
+    {
+        // 1 / tan(60 degrees / 2), the field of view that MeshLod.ScreenSize is defined for.
+        private const float FocalLength = 1.7320508f;
+
+        private readonly ReadOnlyMemory<MeshLod> _lods;
+        private readonly float[] _startDistances;
+        private readonly MeshBatchHandle[] _handles;
+
+        public LodBatchGroup(in MeshVisual visual, Vector3 boundsMin, Vector3 boundsMax)
+            : base(visual.Mesh, visual.Images, visual.Textures, boundsMin, boundsMax)
+        {
+            _lods = visual.Lods;
+            _handles = new MeshBatchHandle[_lods.Length];
+            _startDistances = new float[_lods.Length];
+            // The renderer measures to the origin of the instance, which can be nearer than the center of the bounds.
+            float radius = Vector3.Distance(boundsMin, boundsMax) * 0.5f;
+            float centerOffset = ((boundsMin + boundsMax) * 0.5f).Length();
+            for (int i = 0; i < _startDistances.Length; i++)
+                _startDistances[i] = radius * FocalLength / _lods.Span[i].ScreenSize + centerOffset;
+        }
+
+        public override bool Matches(in MeshVisual visual) => SharesMaterials(in visual) && _lods.Equals(visual.Lods);
+
+        public override void Upload(IViewportRenderer renderer)
+        {
+            var poses = new ViewportMeshInstance[Instances.Count];
+            try
+            {
+                for (int level = 0; level <= _handles.Length; level++)
+                {
+                    for (int i = 0; i < poses.Length; i++)
+                        poses[i] = AtLevel(Instances[i], level);
+                    if (level == 0)
+                        Handle = renderer.AddMeshBatch(Mesh, poses, Images, Textures);
+                    else
+                        _handles[level - 1] = renderer.AddMeshBatchSharedMaterials(Handle, _lods.Span[level - 1].Mesh, poses);
+                }
+            }
+            catch
+            {
+                try { Remove(renderer); }
+                catch { /* Report the upload failure instead. */ }
+                throw;
+            }
+        }
+
+        public override void SetInstance(IViewportRenderer renderer, int index, in ViewportMeshInstance instance)
+        {
+            renderer.SetMeshBatchInstance(Handle, index, AtLevel(in instance, 0));
+            for (int i = 0; i < _handles.Length; i++)
+                renderer.SetMeshBatchInstance(_handles[i], index, AtLevel(in instance, i + 1));
+        }
+
+        public override bool Remove(IViewportRenderer renderer)
+        {
+            for (int i = _handles.Length - 1; i >= 0; i--)
+            {
+                var handle = _handles[i];
+                _handles[i] = default;
+                if (handle.IsValid)
+                    renderer.RemoveMeshBatch(handle);
+            }
+            return base.Remove(renderer);
+        }
+
+        private ViewportMeshInstance AtLevel(in ViewportMeshInstance instance, int level)
+        {
+            float scale = MathF.Max(instance.Scale.X, MathF.Max(instance.Scale.Y, instance.Scale.Z));
+            float maximum = instance.DrawDistance.Maximum;
+            float start = level == 0 ? 0f : _startDistances[level - 1] * scale;
+            float end = level == _handles.Length ? maximum : MathF.Min(_startDistances[level] * scale, maximum);
+            return start < end
+                ? instance with { DrawDistance = new MeshDistanceRange(start, end) }
+                : instance with { Visible = false };
+        }
+    }
+
+    internal delegate BatchGroup BatchFactory(GameScene scene, in MeshVisual visual, Vector3 boundsMin, Vector3 boundsMax);
+
+    /// <summary>Only <see cref="MeshVisual.Lods"/> refers to this method, so trimming drops it from games without levels of detail.</summary>
+    internal static BatchGroup CreateLodBatch(GameScene scene, in MeshVisual visual, Vector3 boundsMin, Vector3 boundsMax)
+    {
+        // Keeps the plain draw loop free of levels of detail.
+        scene.ReserveTransforms();
+        return new LodBatchGroup(in visual, boundsMin, boundsMax);
+    }
+
     /// <summary>Only <see cref="AddSkinned"/> constructs this type, so trimming drops it from games without characters.</summary>
     private sealed class SkinnedBatchGroup(in SkinnedVisual visual)
         : BatchGroup(visual.Mesh.Mesh, visual.Images, visual.Textures, visual.BoundsMin, visual.BoundsMax)
@@ -144,6 +243,8 @@ public sealed partial class GameScene
         private SkinnedBatchHandle _handle;
         private bool _palettesChanged;
         private PaletteHistory? _history;
+
+        public override bool Matches(in MeshVisual visual) => false;
 
         /// <summary>Whether both draw the same mesh and textures. Bounds may differ, for example between models with other clips.</summary>
         public bool Matches(in SkinnedVisual visual) =>
@@ -314,7 +415,7 @@ public sealed partial class GameScene
         var tint = ValidateColor(color);
 
         int index = AddRoot(position);
-        AddPart(index, GetOrCreateBatch(in visual), position, Vector3.Zero, visual.Scale, tint);
+        AddPart(index, GetOrCreateBatch(in visual), position, Vector3.Zero, visual.Scale, tint, DrawDistance(in visual));
         return new Entity(this, index);
     }
 
@@ -414,8 +515,11 @@ public sealed partial class GameScene
         ArgumentOutOfRangeException.ThrowIfNotFinite(offset);
         var tint = ValidateColor(color);
 
-        AddPart(root.Index, GetOrCreateBatch(in visual), GetPosition(root.Index) + offset, offset, visual.Scale, tint);
+        AddPart(root.Index, GetOrCreateBatch(in visual), GetPosition(root.Index) + offset, offset, visual.Scale, tint, DrawDistance(in visual));
     }
+
+    private static MeshDistanceRange DrawDistance(in MeshVisual visual) =>
+        visual.MaxDrawDistance > 0f ? new MeshDistanceRange(0f, visual.MaxDrawDistance) : default;
 
     /// <summary>
     /// Fills <paramref name="destination"/> with hidden entities that repeat every part of <paramref name="prototype"/>,
@@ -447,7 +551,11 @@ public sealed partial class GameScene
                 var instance = instances[part.InstanceIndex];
                 var scale = _partScales is { } partScales ? partScales[partIndex] : instance.Scale;
                 int instanceIndex = instances.Count;
-                instances.Add(new ViewportMeshInstance(position + part.Offset, Quaternion.Identity, scale) { Tint = instance.Tint });
+                instances.Add(new ViewportMeshInstance(position + part.Offset, Quaternion.Identity, scale)
+                {
+                    Tint = instance.Tint,
+                    DrawDistance = instance.DrawDistance
+                });
                 _parts.Add(new Part(index, part.Offset, part.BatchIndex, instanceIndex, _firstPart[index]));
                 _partScales?.Add(scale);
                 _firstPart[index] = _parts.Count - 1;
@@ -456,11 +564,12 @@ public sealed partial class GameScene
         }
     }
 
-    private void AddPart(int root, int batchIndex, Vector3 worldPosition, Vector3 offset, Vector3 scale, Vector3 tint)
+    private void AddPart(int root, int batchIndex, Vector3 worldPosition, Vector3 offset, Vector3 scale, Vector3 tint,
+        MeshDistanceRange drawDistance = default)
     {
         var batch = _batches[batchIndex];
         int instanceIndex = batch.Instances.Count;
-        batch.Instances.Add(new ViewportMeshInstance(worldPosition, Quaternion.Identity, scale) { Tint = tint });
+        batch.Instances.Add(new ViewportMeshInstance(worldPosition, Quaternion.Identity, scale) { Tint = tint, DrawDistance = drawDistance });
         _parts.Add(new Part(root, offset, batchIndex, instanceIndex, _firstPart[root]));
         _partScales?.Add(scale);
         _firstPart[root] = _parts.Count - 1;
@@ -468,24 +577,25 @@ public sealed partial class GameScene
 
     private int GetOrCreateBatch(in MeshVisual visual)
     {
-        bool hasTextures = !visual.Images.IsEmpty || !visual.Textures.IsEmpty;
-        if (!hasTextures && _defaultBatchByMesh.TryGetValue(visual.Mesh, out int existingDefault))
+        var lodBatchFactory = visual.LodBatchFactory;
+        bool isDefault = lodBatchFactory is null && visual.Images.IsEmpty && visual.Textures.IsEmpty;
+        if (isDefault && _defaultBatchByMesh.TryGetValue(visual.Mesh, out int existingDefault))
             return existingDefault;
-        if (hasTextures)
+        if (!isDefault)
         {
             // Load-time scan over distinct batches, so untextured scenes carry no second lookup.
             for (int i = 0; i < _batches.Count; i++)
             {
-                var batch = _batches[i];
-                if (batch is not SkinnedBatchGroup && ReferenceEquals(batch.Mesh, visual.Mesh) && batch.Images.Equals(visual.Images) && batch.Textures.Equals(visual.Textures))
+                if (_batches[i].Matches(in visual))
                     return i;
             }
         }
 
         var (boundsMin, boundsMax) = ComputeLocalBounds(visual.Mesh);
         int batchIndex = _batches.Count;
-        _batches.Add(new BatchGroup(visual.Mesh, visual.Images, visual.Textures, boundsMin, boundsMax));
-        if (!hasTextures)
+        _batches.Add(lodBatchFactory?.Invoke(this, in visual, boundsMin, boundsMax) ??
+            new BatchGroup(visual.Mesh, visual.Images, visual.Textures, boundsMin, boundsMax));
+        if (isDefault)
             _defaultBatchByMesh.Add(visual.Mesh, batchIndex);
         return batchIndex;
     }

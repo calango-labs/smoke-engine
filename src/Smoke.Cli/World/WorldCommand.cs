@@ -158,11 +158,17 @@ internal static class WorldCommand
         var output = OutputDirectory();
         var compress = CompressTextures();
         var requireIds = RequireIds();
+        var lods = StaticLods("One or two decreasing triangle ratios of the levels of detail to add to every mesh, such as 0.45,0.15");
         var report = Report("--report");
-        var command = new Command("cook", "Cook a world incrementally") { input, output, compress, requireIds, report };
+        var command = new Command("cook", "Cook a world incrementally") { input, output, lods, compress, requireIds, report };
         command.SetAction(async (result, _) =>
         {
-            var options = new WorldCookOptions { CompressTextures = result.GetValue(compress), RequireSemanticIds = result.GetValue(requireIds) };
+            var options = new WorldCookOptions
+            {
+                CompressTextures = result.GetValue(compress),
+                RequireSemanticIds = result.GetValue(requireIds),
+                LodTriangleRatios = result.GetValue(lods) ?? []
+            };
             var cooked = await GlbWorldPipeline.CookWorldAsync(result.GetRequiredValue(input), result.GetRequiredValue(output), options).ConfigureAwait(false);
             WriteOutput(cooked.ToSummaryJson(), result.GetValue(report));
             return cooked.Published ? ExitCodes.Success : ExitCodes.Failed;

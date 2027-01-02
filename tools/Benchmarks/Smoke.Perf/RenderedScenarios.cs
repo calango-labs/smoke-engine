@@ -18,6 +18,8 @@ internal static class RenderedScenarios
     public const string RenderShadowsScene = "render-shadows-scene";
     public const string RenderCharacters = "render-characters";
     public const string RenderCharactersLod = "render-characters-lod";
+    public const string RenderStatic = "render-static";
+    public const string RenderStaticLod = "render-static-lod";
     public const string RenderCloudsOff = "render-clouds-off";
     public const string RenderCloudsOn = "render-clouds-on";
 
@@ -25,6 +27,8 @@ internal static class RenderedScenarios
         string.Equals(id, RenderShadowsScene, StringComparison.OrdinalIgnoreCase) ||
         string.Equals(id, RenderCharacters, StringComparison.OrdinalIgnoreCase) ||
         string.Equals(id, RenderCharactersLod, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(id, RenderStatic, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(id, RenderStaticLod, StringComparison.OrdinalIgnoreCase) ||
         string.Equals(id, RenderCloudsOff, StringComparison.OrdinalIgnoreCase) ||
         string.Equals(id, RenderCloudsOn, StringComparison.OrdinalIgnoreCase);
 
@@ -125,7 +129,8 @@ internal static class RenderedScenarios
     }
 
     /// <summary>Whether the scenario draws --entities objects on a shadowed ground, instead of a single box.</summary>
-    private static bool HasCrowd(string scenarioId) => scenarioId == RenderShadowsScene || HasCharacters(scenarioId);
+    private static bool HasCrowd(string scenarioId) =>
+        scenarioId is RenderShadowsScene or RenderStatic or RenderStaticLod || HasCharacters(scenarioId);
 
     private static bool HasCharacters(string scenarioId) => scenarioId is RenderCharacters or RenderCharactersLod;
 
@@ -222,6 +227,27 @@ internal static class RenderedScenarios
                         0.25f + (float)(rng.NextDouble() * 0.65));
                     Scene.Add(boxMesh, new Vector3(gx, gy, gz), color);
                 }
+                _objectCount = entityCount + 1;
+            }
+            else if (scenarioId is RenderStatic or RenderStaticLod)
+            {
+                Scene.Add(Primitives.Box(new Vector3(400f, 0.4f, 400f)), new Vector3(0f, -0.2f, 0f), new Vector3(0.08f, 0.10f, 0.14f));
+                var visual = new MeshVisual(PrimitiveMeshBuilder.CreateSphere(64, 48), new Vector3(1.5f));
+                if (scenarioId == RenderStaticLod)
+                {
+                    visual = visual with
+                    {
+                        Lods = new MeshLod[]
+                        {
+                            new(PrimitiveMeshBuilder.CreateSphere(43, 32), 0.25f),
+                            new(PrimitiveMeshBuilder.CreateSphere(25, 18), 0.08f)
+                        }
+                    };
+                }
+                // A field that reaches from behind the camera into the distance.
+                var grid = Math.Max(1, (int)Math.Ceiling(Math.Sqrt(entityCount)));
+                for (var i = 0; i < entityCount; i++)
+                    Scene.Add(visual, new Vector3((i % grid - grid * 0.5f) * 4f, 0.75f, 40f - i / grid * 4f));
                 _objectCount = entityCount + 1;
             }
             else if (HasCharacters(scenarioId))

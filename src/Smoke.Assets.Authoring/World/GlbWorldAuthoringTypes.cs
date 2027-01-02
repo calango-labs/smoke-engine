@@ -129,6 +129,11 @@ public sealed record WorldCookOptions
 {
     public bool CompressTextures { get; init; }
     public bool GenerateMipmaps { get; init; } = true;
+    /// <summary>
+    /// One or two decreasing triangle ratios of the levels of detail added to every mesh, as <see cref="StaticModelAuthoring.AddLods"/>
+    /// takes them. Empty adds none. The memory estimates count the full meshes only.
+    /// </summary>
+    public float[] LodTriangleRatios { get; init; } = [];
     public bool RequireSemanticIds { get; init; }
     public bool AllowExternalReferences { get; init; }
     public int MaxFindings { get; init; } = 256;

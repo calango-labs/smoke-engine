@@ -560,6 +560,7 @@ public interface IRenderSettings
     bool SimplifyDistantTerrain { get => false; set { } }
     bool CullUnexpandedGrassCards { get => false; set { } }
     ScreenSizeCullingPolicy ScreenSizeCulling { get => default; set { } }
+    /// <summary>Width in metres of the dissolve at the limits of <see cref="ViewportMeshInstance.DrawDistance"/>. Zero switches at once.</summary>
     float UniversalDitherFadeMeters { get => 0f; set { } }
 
     /// <summary>

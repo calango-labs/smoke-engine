@@ -14,7 +14,7 @@ dotnet smoke capture compare work/run --references tests/approved --diff work/di
 
 | Group | Use |
 | --- | --- |
-| `world` | Inspect, validate, cook, compare, optimize and simulate GLB worlds |
+| `world` | Inspect, validate, cook, compare, optimize and simulate GLB worlds. `cook --lods 0.45,0.15` adds levels of detail to every mesh |
 | `model` | Cook a static GLB into a `.smasset`, with optional levels of detail and a box collider |
 | `character` | Cook a skinned GLB with its skeleton, clips and sockets into a `.smchar` |
 | `animation` | Cook the skeleton and clips of a GLB into a `.smanim` |

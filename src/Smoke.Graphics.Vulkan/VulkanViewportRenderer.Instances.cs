@@ -360,10 +360,13 @@ public sealed unsafe partial class VulkanViewportRenderer
             if (!drawsInColor && !castsShadow)
                 continue;
             var drawDistance = grassCardCullRange is { } range && !instance.CastsShadow ? range : instance.DrawDistance;
-            if (!drawDistance.Contains(eye, instance.Position) ||
+            var inRange = drawDistance.Contains(eye, instance.Position);
+            // A level that fades in is drawn before its range begins. Only the level in range casts the shadow.
+            if (!inRange && !(drawsInColor && opacityContext.UniversalDitherFadeMeters > 0f &&
+                    drawDistance.EvaluateFadeFactor(eye, instance.Position, opacityContext.UniversalDitherFadeMeters) > 0f) ||
                 instance.DistanceGroup is { } group && !group.Contains(eye))
                 continue;
-            if (castsShadow)
+            if (castsShadow && inRange)
                 shadowCandidates[shadowCandidateCount++] = index;
             if (!drawsInColor)
                 continue;
