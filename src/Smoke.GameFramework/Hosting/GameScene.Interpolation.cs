@@ -244,9 +244,9 @@ public sealed partial class GameScene
     /// </summary>
     private sealed class PaletteHistory(int jointCount, int instanceCount, ReadOnlySpan<Matrix4x4> palettes)
     {
-        private readonly Matrix4x4[] _start = palettes.ToArray();
-        private readonly Matrix4x4[] _blended = new Matrix4x4[palettes.Length];
-        private readonly bool[] _moved = new bool[instanceCount];
+        private Matrix4x4[] _start = palettes.ToArray();
+        private Matrix4x4[] _blended = new Matrix4x4[palettes.Length];
+        private bool[] _moved = new bool[instanceCount];
         private bool _inStep;
         private bool _edited;
 
@@ -281,9 +281,24 @@ public sealed partial class GameScene
 
         public void Snap(int instance) => _moved[instance] = false;
 
+        /// <summary>Forgets the earlier occupant of a slot, or makes room for a new one.</summary>
+        public void Reset(int instance)
+        {
+            if (instance >= _moved.Length)
+            {
+                int capacity = Math.Max(4, instance * 2);
+                Array.Resize(ref _start, capacity * jointCount);
+                Array.Resize(ref _blended, capacity * jointCount);
+                Array.Resize(ref _moved, capacity);
+            }
+            _moved[instance] = false;
+            // The next step copies the palettes again, including the one written here.
+            _edited = true;
+        }
+
         public ReadOnlySpan<Matrix4x4> Blend(ReadOnlySpan<Matrix4x4> current, float alpha)
         {
-            for (int instance = 0; instance < _moved.Length; instance++)
+            for (int instance = 0; instance * jointCount < current.Length; instance++)
             {
                 int first = instance * jointCount;
                 var end = current.Slice(first, jointCount);
@@ -297,7 +312,7 @@ public sealed partial class GameScene
                 for (int joint = 0; joint < result.Length; joint++)
                     result[joint] = Matrix4x4.Lerp(start[joint], end[joint], alpha);
             }
-            return _blended;
+            return _blended.AsSpan(0, current.Length);
         }
     }
 }

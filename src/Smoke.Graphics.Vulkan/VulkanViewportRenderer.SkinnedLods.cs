@@ -14,8 +14,8 @@ public sealed unsafe partial class VulkanViewportRenderer
 
         private readonly float[] _screenSizes;
         private readonly MeshPrimitive[][] _primitives;
-        private readonly byte[] _levels;
-        private readonly int[] _scratch;
+        private byte[] _levels;
+        private int[] _scratch;
         private readonly int[] _visibleCounts;
         private readonly int[] _cascadeCounts;
         private readonly int[] _localCounts;
@@ -39,6 +39,13 @@ public sealed unsafe partial class VulkanViewportRenderer
             _visibleCounts = new int[LevelCount];
             _cascadeCounts = new int[LevelCount * MaxShadowCascades];
             _localCounts = new int[LevelCount * LocalShadowAtlasLayout.MaxShadowLights];
+        }
+
+        /// <summary>Follows the instance count of the batch. Instances that stay keep their level.</summary>
+        public void Resize(int instanceCount)
+        {
+            Array.Resize(ref _levels, instanceCount);
+            _scratch = new int[instanceCount];
         }
 
         public int LevelCount => _screenSizes.Length + 1;

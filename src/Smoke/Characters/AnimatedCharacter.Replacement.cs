@@ -20,7 +20,7 @@ public sealed partial class AnimatedCharacter
 
     /// <summary>
     /// Changes the model and clips while the character lives, for example after its file was edited. Call it between steps, on the
-    /// renderer thread. It also works after the scene is sealed.
+    /// renderer thread.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -75,6 +75,7 @@ public sealed partial class AnimatedCharacter
     private Attachment[] PrepareReplacement(CharacterAnimationSet set)
     {
         RequireSameJoints(_set.Model, set.Model);
+        DropRemovedAttachments();
         var attachments = BindAttachments(_set.Model, set.Model);
         if (attachments.Length > 0)
             RequireUniformScale();

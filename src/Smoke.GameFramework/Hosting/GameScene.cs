@@ -113,7 +113,7 @@ public readonly record struct EntityPart(
 /// <remarks>
 /// <see cref="Add"/>, <see cref="Attach"/> and <see cref="Remove"/> also work while the game runs, and show on the next draw.
 /// Use the scene from its owning thread. The first entity with a new mesh or texture uploads it, which can take longer than a frame:
-/// add one during loading, or call <see cref="Preload"/>.
+/// add one during loading, or call <see cref="Preload(in MeshVisual, int)"/>.
 /// </remarks>
 public sealed partial class GameScene
 {
@@ -211,6 +211,9 @@ public sealed partial class GameScene
             Handle = renderer.AddMeshBatch(Mesh, CollectionsMarshal.AsSpan(Instances), Images, Textures);
             SubmittedCount = Instances.Count;
         }
+
+        /// <summary>Whether the renderer holds an older set of slots or bounds.</summary>
+        public virtual bool IsStale => SubmittedCount < Instances.Count;
 
         /// <summary>Gives the renderer the slots added since the upload, without uploading the mesh again where it can.</summary>
         public void Grow(IViewportRenderer renderer)
@@ -361,6 +364,9 @@ public sealed partial class GameScene
         private SkinnedBatchHandle _handle;
         private bool _palettesChanged;
         private PaletteHistory? _history;
+        private bool _boundsGrew;
+
+        public override bool IsStale => base.IsStale || _boundsGrew;
 
         public override bool Matches(in MeshVisual visual) => false;
 
@@ -370,8 +376,10 @@ public sealed partial class GameScene
 
         public void IncludeBounds(in SkinnedVisual visual)
         {
-            BoundsMin = Vector3.Min(BoundsMin, visual.BoundsMin);
-            BoundsMax = Vector3.Max(BoundsMax, visual.BoundsMax);
+            var min = Vector3.Min(BoundsMin, visual.BoundsMin);
+            var max = Vector3.Max(BoundsMax, visual.BoundsMax);
+            _boundsGrew |= min != BoundsMin || max != BoundsMax;
+            (BoundsMin, BoundsMax) = (min, max);
         }
 
         /// <summary>Creates a batch with the same instances and poses that draws another mesh with the same joints.</summary>
@@ -389,6 +397,7 @@ public sealed partial class GameScene
             if (first == _palettes.Count)
                 CollectionsMarshal.SetCount(_palettes, first + _mesh.JointCount);
             CollectionsMarshal.AsSpan(_palettes).Slice(first, _mesh.JointCount).Fill(Matrix4x4.Identity);
+            _history?.Reset(slot);
             _palettesChanged = true;
         }
 
@@ -429,6 +438,7 @@ public sealed partial class GameScene
         {
             _handle = renderer.AddSkinnedMeshBatch(_mesh, CollectionsMarshal.AsSpan(Instances), BoundsMin, BoundsMax, Images, Textures);
             SubmittedCount = Instances.Count;
+            _boundsGrew = false;
             _palettesChanged = true;
             try
             {
@@ -442,7 +452,14 @@ public sealed partial class GameScene
             }
         }
 
-        protected override bool TryReplaceInstances(IViewportRenderer renderer) => false;
+        protected override bool TryReplaceInstances(IViewportRenderer renderer)
+        {
+            if (!renderer.ReplaceSkinnedMeshBatchInstances(_handle, CollectionsMarshal.AsSpan(Instances), BoundsMin, BoundsMax))
+                return false;
+            _boundsGrew = false;
+            _palettesChanged = true;
+            return true;
+        }
 
         public void SubmitPalettes(IViewportRenderer renderer)
         {
@@ -614,7 +631,8 @@ public sealed partial class GameScene
     }
 
     /// <summary>
-    /// Adds a visible entity drawn with GPU skinning, in its bind pose until something animates it. Call it only while loading.
+    /// Adds a visible entity drawn with GPU skinning, in its bind pose until something animates it, during loading or while the game runs.
+    /// The first use of a mesh during play waits for its upload, unless <see cref="Preload(in SkinnedVisual, int)"/> received it.
     /// Entities added with the same mesh and textures share one batch, culled with the bounds of all of them, and each keep their own pose.
     /// </summary>
     /// <remarks>
@@ -625,10 +643,8 @@ public sealed partial class GameScene
     /// <param name="position">The world-space position.</param>
     /// <param name="color">A tint with components from 0 to 1. White when omitted.</param>
     /// <returns>A handle for moving, rotating, scaling and hiding the entity.</returns>
-    /// <exception cref="InvalidOperationException">The scene is sealed.</exception>
     public Entity AddSkinned(in SkinnedVisual visual, Vector3 position = default, Vector3? color = null)
     {
-        EnsureLoading();
         Validate(in visual);
         ArgumentOutOfRangeException.ThrowIfNotFinite(position);
         var tint = ValidateColor(color);
@@ -670,14 +686,21 @@ public sealed partial class GameScene
     internal bool IsSkinned(Entity entity) => _skinnedBatches is not null && FindSkin(entity.Index, out _) is not null;
 
     /// <summary>
-    /// The joint palette of a skinned entity, one matrix per joint, submitted on the next draw. Write it before the next
-    /// <see cref="AddSkinned"/> call, which may move the storage. Once the scene is sealed the storage no longer moves.
+    /// The joint palette of a skinned entity, one matrix per joint, submitted on the next draw. Write it at once and get it again
+    /// for the next change: <see cref="AddSkinned"/> may move the storage.
     /// </summary>
     /// <exception cref="ArgumentException">The entity was not created by <see cref="AddSkinned"/> in this scene.</exception>
-    public Span<Matrix4x4> EditPalette(Entity entity) =>
-        Contains(entity) && FindSkin(entity.Index, out int instanceIndex) is { } batch
-            ? batch.EditPalette(instanceIndex)
-            : throw new ArgumentException("Expected an entity that this scene created with AddSkinned.", nameof(entity));
+    /// <exception cref="InvalidOperationException">The entity was removed.</exception>
+    public Span<Matrix4x4> EditPalette(Entity entity)
+    {
+        if (ReferenceEquals(entity.Owner, this))
+        {
+            EnsureLive(entity.Index, entity.Generation);
+            if (FindSkin(entity.Index, out int instanceIndex) is { } batch)
+                return batch.EditPalette(instanceIndex);
+        }
+        throw new ArgumentException("Expected an entity that this scene created with AddSkinned.", nameof(entity));
+    }
 
     private SkinnedBatchGroup? FindSkin(int root, out int instanceIndex)
     {
@@ -830,11 +853,6 @@ public sealed partial class GameScene
         return tint;
     }
 
-    internal void EnsureLoading()
-    {
-        if (_queued is not null)
-            throw new InvalidOperationException("Modify the scene during Load.");
-    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal Vector3 GetPosition(int index)

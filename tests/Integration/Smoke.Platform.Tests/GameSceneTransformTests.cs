@@ -360,6 +360,18 @@ internal sealed class RecordingViewportRenderer : IViewportRenderer
         SkinnedBatches[batch.Value - 101].Instances[index] = instance;
         SkinnedUpdates.Add(new(batch, index, instance));
     }
+    public bool ReplaceSkinnedMeshBatchInstances(SkinnedBatchHandle batch, ReadOnlySpan<ViewportMeshInstance> poses,
+        Vector3 boundsMin, Vector3 boundsMax)
+    {
+        if (!CanResize)
+            return false;
+        Resizes++;
+        var record = SkinnedBatches[batch.Value - 101];
+        var palettes = record.Palettes;
+        Array.Resize(ref palettes, poses.Length * record.Mesh.JointCount);
+        SkinnedBatches[batch.Value - 101] = record with { Instances = poses.ToArray(), BoundsMin = boundsMin, BoundsMax = boundsMax, Palettes = palettes };
+        return true;
+    }
     public bool RemoveSkinnedMeshBatch(SkinnedBatchHandle batch)
     {
         Removed.Add(batch.Value);

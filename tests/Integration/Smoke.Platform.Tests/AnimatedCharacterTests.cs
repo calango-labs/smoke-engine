@@ -419,8 +419,6 @@ public sealed partial class AnimatedCharacterTests
         Assert.Throws<ArgumentOutOfRangeException>(() => character.AddLayer().Weight = 2f);
         Assert.Throws<ArgumentOutOfRangeException>(() => character.Advance(-1f, Grounded(), Vector3.UnitZ));
         Assert.Throws<ArgumentOutOfRangeException>(() => character.Advance(Step, Grounded(new(float.NaN)), Vector3.UnitZ));
-        scene.Seal();
-        Assert.Throws<InvalidOperationException>(() => new AnimatedCharacter(scene, CreateSet()));
 
         static void AssertForeign(string expected, Action action) =>
             Assert.Contains(expected, Assert.Throws<ArgumentException>(action).Message, StringComparison.Ordinal);
