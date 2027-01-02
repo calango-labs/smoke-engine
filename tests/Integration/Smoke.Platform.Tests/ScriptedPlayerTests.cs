@@ -385,7 +385,8 @@ public sealed class ScriptedPlayerTests(ITestOutputHelper output)
     public async Task FailedSeedReplaysFromItsRecording(int maxParallelism)
     {
         var ct = TestContext.Current.CancellationToken;
-        var folder = Directory.CreateTempSubdirectory("seeds-").FullName;
+        // Recordings refuse symbolic links, and the temporary folder of macOS is behind one.
+        var folder = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, $"seeds-{Guid.NewGuid():N}")).FullName;
         try
         {
             var scenario = SeededRoad();
