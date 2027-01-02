@@ -145,6 +145,25 @@ public sealed class FileChangeWatcherTests : IDisposable
         Assert.Equal(path, WaitForChange(watcher));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AFolderThatAppearsBetweenRegistrationsReportsTheEarlierFile(bool registerFolder)
+    {
+        var folder = Path.Combine(_root, "later");
+        var path = Path.Combine(folder, "a.bin");
+        using var watcher = new FileChangeWatcher(Settle);
+        watcher.WatchFile(path);
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(path, "first");
+        if (registerFolder)
+            watcher.WatchDirectory(folder, "*.json");
+        else
+            watcher.WatchFile(Path.Combine(folder, "b.bin"));
+
+        Assert.Equal(path, WaitForChange(watcher));
+    }
+
     [Fact]
     public void LostEventsAreRecoveredFromTheFiles()
     {

@@ -70,10 +70,12 @@ public sealed class FileChangeWatcher : IDisposable
         var fullPath = Path.GetFullPath(path);
         var folder = GetFolder(Path.GetDirectoryName(fullPath) ??
             throw new ArgumentException($"'{path}' is not a file path.", nameof(path)));
-        if (!folder.Files.Add(fullPath))
+        if (folder.Files.Contains(fullPath))
             return;
         // Listening starts before the stamp is read, so no change falls between them.
-        if (folder.Watcher is not null || Listen(folder))
+        bool isListening = EnsureListening(folder);
+        folder.Files.Add(fullPath);
+        if (isListening)
             _stamps[fullPath] = ReadStamp(fullPath);
     }
 
@@ -86,11 +88,11 @@ public sealed class FileChangeWatcher : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentException.ThrowIfNullOrWhiteSpace(filter);
         var folder = GetFolder(Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)));
+        bool isListening = EnsureListening(folder);
         folder.Patterns.Add((filter, includeSubdirectories));
-        if (folder.Watcher is { } watcher)
-            watcher.IncludeSubdirectories = folder.IsRecursive;
-        else if (!Listen(folder))
+        if (!isListening)
             return;
+        folder.Watcher!.IncludeSubdirectories = folder.IsRecursive;
         Scan(folder, folder.Path, report: false);
     }
 
@@ -159,6 +161,20 @@ public sealed class FileChangeWatcher : IDisposable
     {
         _events.Enqueue(change);
         Volatile.Write(ref _hasWork, true);
+    }
+
+    /// <summary>
+    /// Listens to a folder before something is registered in it. If the folder appeared since an earlier registration, the files
+    /// of that one are reported.
+    /// </summary>
+    private bool EnsureListening(Folder folder)
+    {
+        if (folder.Watcher is not null)
+            return true;
+        if (!Listen(folder))
+            return false;
+        Scan(folder, folder.Path, report: true);
+        return true;
     }
 
     private bool Listen(Folder folder)

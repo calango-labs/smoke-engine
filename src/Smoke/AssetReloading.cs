@@ -64,10 +64,16 @@ public static class AssetReloading
         ArgumentNullException.ThrowIfNull(reloader);
         ArgumentNullException.ThrowIfNull(set);
         ArgumentNullException.ThrowIfNull(characters);
-        // Also holds sets that only some characters accepted, so that the next reload finds all of them.
+        // Also holds a set that reached only some characters because a renderer refused it, so that the next reload finds all of them.
         List<CharacterAnimationSet> inUse = [set];
         reloader.Watch(paths, set, load, reload =>
         {
+            // Characters share the mesh, so none changes unless all can.
+            foreach (var character in characters)
+            {
+                if (inUse.Contains(character.AnimationSet))
+                    character.RequireReplaceable(reload.Current);
+            }
             inUse.Add(reload.Current);
             foreach (var character in characters)
             {

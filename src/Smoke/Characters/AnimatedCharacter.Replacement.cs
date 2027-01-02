@@ -50,10 +50,7 @@ public sealed partial class AnimatedCharacter
         if (ReferenceEquals(set, _set))
             return;
         var (model, previous) = (set.Model, _set.Model);
-        RequireSameJoints(previous, model);
-        var attachments = BindAttachments(previous, model);
-        if (attachments.Length > 0)
-            RequireUniformScale();
+        var attachments = PrepareReplacement(set);
         _scene.ReplaceSkinnedVisual(Visual(previous), Visual(model));
 
         // Nothing below can fail.
@@ -70,6 +67,18 @@ public sealed partial class AnimatedCharacter
         // New clips alone leave what is drawn as it is, including its blend across the step.
         if (!ReferenceEquals(model.Skeleton, previous.Skeleton))
             Commit();
+    }
+
+    /// <summary>Throws if <see cref="ReplaceAnimationSet"/> would refuse the set. Changes nothing.</summary>
+    internal void RequireReplaceable(CharacterAnimationSet set) => PrepareReplacement(set);
+
+    private Attachment[] PrepareReplacement(CharacterAnimationSet set)
+    {
+        RequireSameJoints(_set.Model, set.Model);
+        var attachments = BindAttachments(_set.Model, set.Model);
+        if (attachments.Length > 0)
+            RequireUniformScale();
+        return attachments;
     }
 
     private static SkinnedVisual Visual(SkinnedModelAsset model) =>
