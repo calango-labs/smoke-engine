@@ -40,7 +40,8 @@ public readonly struct SceneLayer : IEquatable<SceneLayer>
 /// <strong>Ownership and visibility contract:</strong> Create the controller during scene loading,
 /// define layers, assign each managed root to at most one layer, and call <see cref="Freeze"/>
 /// before <see cref="GameScene.Initialize"/> so initial effective visibility is applied prior to
-/// the first graphics submission. Entities not assigned to any layer remain independent.
+/// the first graphics submission. Entities not assigned to any layer remain independent, including those added later.
+/// Entities removed from the scene leave their layer without effect.
 /// </para>
 /// <para>
 /// After <see cref="Freeze"/>, the controller exclusively owns <see cref="Entity.Visible"/> for
@@ -62,16 +63,16 @@ public sealed class SceneLayerController
     private readonly int _layerCapacity;
     private readonly int _memberCapacity;
     private readonly bool[] _layerActive;
-    private readonly Dictionary<int, int> _entityToSlot;
+    private readonly Dictionary<Entity, int> _entityToSlot;
 
     // Staging storage used only during configuration before Freeze().
     private int[]? _layerCounts;
-    private int[]? _stagedEntityIndices;
+    private Entity[]? _stagedEntities;
     private int[]? _stagedLayerIndices;
 
     // Compact CSR storage built once in Freeze() for allocation-free O(|layer|) toggles.
     private int[]? _layerOffsets;
-    private int[]? _memberEntityIndices;
+    private Entity[]? _memberEntities;
     private int[]? _memberLayerIndices;
     private bool[]? _memberLocalVisible;
 
@@ -96,9 +97,9 @@ public sealed class SceneLayerController
         _memberCapacity = memberCapacity;
         _layerActive = layerCapacity == 0 ? [] : new bool[layerCapacity];
         _layerCounts = layerCapacity == 0 ? [] : new int[layerCapacity];
-        _stagedEntityIndices = memberCapacity == 0 ? [] : new int[memberCapacity];
+        _stagedEntities = memberCapacity == 0 ? [] : new Entity[memberCapacity];
         _stagedLayerIndices = memberCapacity == 0 ? [] : new int[memberCapacity];
-        _entityToSlot = new Dictionary<int, int>(memberCapacity);
+        _entityToSlot = new Dictionary<Entity, int>(memberCapacity);
     }
 
     /// <summary>
@@ -153,16 +154,16 @@ public sealed class SceneLayerController
         int layerIndex = ValidateLayer(layer, nameof(layer));
         if (!_scene.Contains(entity))
             throw new ArgumentException("Expected an entity belonging to this controller's scene.", nameof(entity));
-        if (_entityToSlot.ContainsKey(entity.Index))
+        if (_entityToSlot.ContainsKey(entity))
             throw new ArgumentException("Entity is already assigned to a layer in this controller.", nameof(entity));
         if (_memberCount >= _memberCapacity)
             throw new InvalidOperationException("SceneLayerController member capacity has been reached.");
 
         int slot = _memberCount++;
-        _stagedEntityIndices![slot] = entity.Index;
+        _stagedEntities![slot] = entity;
         _stagedLayerIndices![slot] = layerIndex;
         _layerCounts![layerIndex]++;
-        _entityToSlot.Add(entity.Index, slot);
+        _entityToSlot.Add(entity, slot);
     }
 
     /// <summary>
@@ -186,7 +187,7 @@ public sealed class SceneLayerController
         }
         layerOffsets[_layerCount] = running;
 
-        var memberEntities = _memberCount == 0 ? [] : new int[_memberCount];
+        var memberEntities = _memberCount == 0 ? [] : new Entity[_memberCount];
         var memberLayers = _memberCount == 0 ? [] : new int[_memberCount];
         var memberLocalVisible = _memberCount == 0 ? [] : new bool[_memberCount];
 
@@ -194,30 +195,32 @@ public sealed class SceneLayerController
         for (int i = 0; i < _layerCount; i++)
             layerCounts[i] = layerOffsets[i];
 
-        var stagedEntities = _stagedEntityIndices!;
+        var stagedEntities = _stagedEntities!;
         var stagedLayers = _stagedLayerIndices!;
         for (int i = 0; i < _memberCount; i++)
         {
-            int entityIndex = stagedEntities[i];
+            var entity = stagedEntities[i];
             int layerIndex = stagedLayers[i];
             int slot = layerCounts[layerIndex]++;
-            bool localVisible = _scene.IsVisible(entityIndex);
+            bool isPresent = entity.IsValid;
+            bool localVisible = isPresent && entity.Visible;
 
-            memberEntities[slot] = entityIndex;
+            memberEntities[slot] = entity;
             memberLayers[slot] = layerIndex;
             memberLocalVisible[slot] = localVisible;
-            _entityToSlot[entityIndex] = slot;
+            _entityToSlot[entity] = slot;
 
-            _scene.SetVisible(entityIndex, localVisible && _layerActive[layerIndex]);
+            if (isPresent)
+                entity.Visible = localVisible && _layerActive[layerIndex];
         }
 
         _layerOffsets = layerOffsets;
-        _memberEntityIndices = memberEntities;
+        _memberEntities = memberEntities;
         _memberLayerIndices = memberLayers;
         _memberLocalVisible = memberLocalVisible;
 
         _layerCounts = null;
-        _stagedEntityIndices = null;
+        _stagedEntities = null;
         _stagedLayerIndices = null;
         _frozen = true;
     }
@@ -240,12 +243,12 @@ public sealed class SceneLayerController
 
     /// <summary>Gets whether <paramref name="entity"/> is assigned to any layer in this controller.</summary>
     public bool IsManaged(Entity entity) =>
-        _scene.Contains(entity) && _entityToSlot.ContainsKey(entity.Index);
+        _scene.Contains(entity) && _entityToSlot.ContainsKey(entity);
 
     /// <summary>Attempts to retrieve the layer to which <paramref name="entity"/> is assigned.</summary>
     public bool TryGetLayer(Entity entity, out SceneLayer layer)
     {
-        if (_scene.Contains(entity) && _entityToSlot.TryGetValue(entity.Index, out int slot))
+        if (_scene.Contains(entity) && _entityToSlot.TryGetValue(entity, out int slot))
         {
             int layerIndex = _frozen ? _memberLayerIndices![slot] : _stagedLayerIndices![slot];
             layer = new SceneLayer(this, layerIndex);
@@ -335,12 +338,12 @@ public sealed class SceneLayerController
         _layerActive[layerIndex] = active;
         int start = _layerOffsets![layerIndex];
         int end = _layerOffsets[layerIndex + 1];
-        var entities = _memberEntityIndices!;
+        var entities = _memberEntities!;
         var localVisible = _memberLocalVisible!;
         for (int i = start; i < end; i++)
         {
-            if (localVisible[i])
-                _scene.SetVisible(entities[i], active);
+            if (localVisible[i] && _scene.Contains(entities[i]))
+                _scene.SetVisible(entities[i].Index, active);
         }
     }
 
@@ -355,7 +358,7 @@ public sealed class SceneLayerController
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int ValidateManagedEntity(Entity entity)
     {
-        if (!_scene.Contains(entity) || !_entityToSlot.TryGetValue(entity.Index, out int slot))
+        if (!_scene.Contains(entity) || !_entityToSlot.TryGetValue(entity, out int slot))
             throw new ArgumentException("Expected an entity assigned to this controller.", nameof(entity));
         return slot;
     }

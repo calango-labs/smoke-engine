@@ -12,7 +12,7 @@ public sealed class EntityPoolTests
     private static readonly Quaternion QuarterYaw = Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI / 2f);
 
     [Fact]
-    public void ConstructionValidatesArgumentsAndRequiresLoad()
+    public void ConstructionValidatesArguments()
     {
         var scene = new GameScene();
         var prototype = scene.Add(Primitives.Cube());
@@ -22,10 +22,6 @@ public sealed class EntityPoolTests
         Assert.Throws<ArgumentException>(() => new EntityPool(scene, foreign, 1));
         Assert.Throws<ArgumentException>(() => new EntityPool(scene, default, 1));
         Assert.Throws<ArgumentOutOfRangeException>(() => new EntityPool(scene, prototype, 0));
-        Assert.Equal(1, scene.EntityCount);
-
-        scene.Seal();
-        Assert.Throws<InvalidOperationException>(() => new EntityPool(scene, prototype, 1));
         Assert.Equal(1, scene.EntityCount);
     }
 

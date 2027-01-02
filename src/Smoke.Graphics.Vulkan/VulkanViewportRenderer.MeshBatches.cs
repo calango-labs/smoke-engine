@@ -74,6 +74,14 @@ public sealed unsafe partial class VulkanViewportRenderer
         _uploadedMesh = new(name, 0, 0);
     }
 
+    /// <summary>Updates the world bounds that directional shadows cover, and that the preview camera frames.</summary>
+    public void SetSceneBounds(Vector3 boundsMin, Vector3 boundsMax)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        FitBounds(boundsMin, boundsMax);
+        _shadowCascadeCache.InvalidateAll();
+    }
+
     /// <summary>Adds a resident mesh with explicit poses to the same camera and render pass as the primary mesh.</summary>
     /// <remarks>Call on the renderer thread. The batch keeps its own poses and survives primary mesh replacement and resize.
     /// Keep the supplied texture data unchanged until the first render if called before initialization.</remarks>

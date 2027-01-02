@@ -29,7 +29,7 @@ public sealed partial class GameScene
             if (!_batches[i].Draws(in current) || _batches[i].Draws(in replacement))
                 continue;
             var batch = CreateBatch(_batches[i].Adapt(in replacement));
-            batch.Instances.AddRange(_batches[i].Instances);
+            batch.TakeInstances(_batches[i]);
             changes.Add((i, batch));
         }
 
@@ -120,7 +120,7 @@ public sealed partial class GameScene
             _batches[index] = batch;
             if (batch is SkinnedBatchGroup skinned)
                 _skinnedBatches![_skinnedBatches.IndexOf((SkinnedBatchGroup)retired[i])] = skinned;
-            instances += batch.Instances.Count;
+            instances += batch.Instances.Count - batch.FreeCount;
         }
         if (_attachedRenderer is not null)
         {

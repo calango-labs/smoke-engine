@@ -137,7 +137,6 @@ public sealed class GameTestSessionTests
             {
                 Assert.True(session.IsSceneSealed);
                 Assert.Equal("Beacon Flight Fixture", session.Window.Title);
-                Assert.Throws<InvalidOperationException>(() => session.Game.World.Add(Primitives.Cube()));
 
                 GameTestObservation<VisualBeaconFlightScene>? observedAtCheckpoint = null;
                 session.SetMovement(new Vector3(0f, 0f, -1f));

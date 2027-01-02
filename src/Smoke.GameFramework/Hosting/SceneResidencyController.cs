@@ -108,6 +108,7 @@ public sealed class SceneResidencyController
     }
 
     public int MaxResidentScenes { get; }
+    /// <summary>The limit checked when a scene is committed or replaced. Batches that a resident scene creates later do not count.</summary>
     public int MaxTotalBatches { get; }
     public int ActiveCount { get { lock (_sync) return _activeCount; } }
     public int OccupiedCount { get { lock (_sync) return _occupiedCount; } }
