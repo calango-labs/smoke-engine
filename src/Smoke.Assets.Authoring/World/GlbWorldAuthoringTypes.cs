@@ -130,10 +130,10 @@ public sealed record WorldCookOptions
     public bool CompressTextures { get; init; }
     public bool GenerateMipmaps { get; init; } = true;
     /// <summary>
-    /// One or two decreasing triangle ratios of the levels of detail added to every mesh, as <see cref="StaticModelAuthoring.AddLods"/>
-    /// takes them. Empty adds none. The memory estimates count the full meshes only.
+    /// One or two levels of detail added to every mesh, as <see cref="StaticModelAuthoring.AddLods"/> takes them. Empty adds none.
+    /// The memory estimates count the full meshes only.
     /// </summary>
-    public float[] LodTriangleRatios { get; init; } = [];
+    public LodTarget[] Lods { get; init; } = [];
     /// <summary>
     /// Removes cooked files that neither the new index nor the one it replaces uses, after publishing a changed world.
     /// Files that the cook did not name stay. Turn it off when a game keeps running while its world is cooked more than once.

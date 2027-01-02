@@ -225,7 +225,7 @@ public sealed class GlbWorldCookCacheTests : IDisposable
         {
             Meshes = [new GlbSceneMeshSpec("m", sphere.Vertices.ToArray(), sphere.Indices.ToArray(), sphere.Primitives.ToArray())]
         };
-        var options = new WorldCookOptions { LodTriangleRatios = [0.5f, 0.2f] };
+        var options = new WorldCookOptions { Lods = [new(0.3f, 0.5f), new(0.1f, 0.2f)] };
 
         var plain = await Cook("out", world);
         Assert.Null(Load(plain, plain.Result.WorldIndex!.SharedAssets[0]).Lod1Mesh);
@@ -236,7 +236,7 @@ public sealed class GlbWorldCookCacheTests : IDisposable
         AssertSameBytes(File.ReadAllBytes(AssetPath(clean)), File.ReadAllBytes(AssetPath(first)), "incremental versus clean");
         var model = Load(first, first.Result.WorldIndex!.SharedAssets[0]);
         Assert.True(model.Lod2Mesh!.Indices.Length < model.Lod1Mesh!.Indices.Length && model.Lod1Mesh.Indices.Length < model.Mesh.Indices.Length);
-        AssertAssetCounts(await Cook("out", world, options: new WorldCookOptions { LodTriangleRatios = [0.5f] }), 1, 0, "other levels");
+        AssertAssetCounts(await Cook("out", world, options: new WorldCookOptions { Lods = [new(0.3f, 0.5f)] }), 1, 0, "other levels");
 
         var scene = new GameScene();
         (await AuthoredWorld.LoadAsync(clean.Result.IndexPath!, Token)).Populate(scene);
@@ -245,7 +245,7 @@ public sealed class GlbWorldCookCacheTests : IDisposable
         Assert.Equal([model.Mesh.Indices.Length, model.Lod1Mesh.Indices.Length, model.Lod2Mesh.Indices.Length],
             renderer.Batches.Select(static batch => batch.Mesh.Indices.Length));
 
-        await Assert.ThrowsAsync<ArgumentException>(() => Cook("out", world, options: new WorldCookOptions { LodTriangleRatios = [0.2f, 0.5f] }));
+        await Assert.ThrowsAsync<ArgumentException>(() => Cook("out", world, options: new WorldCookOptions { Lods = [new(0.3f, 0.2f), new(0.1f, 0.5f)] }));
     }
 
     [Theory]

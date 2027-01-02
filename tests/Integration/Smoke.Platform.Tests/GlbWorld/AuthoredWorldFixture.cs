@@ -86,7 +86,7 @@ internal sealed class AuthoredWorldFixture : IDisposable
                 [new("Sphere", sphere.Vertices.ToArray(), sphere.Indices.ToArray(), sphere.Primitives.ToArray())],
                 [new MeshMaterial("Stone", 0.6f, 0.6f, 0.6f, 1f, 0f, 0.9f)]));
             return path;
-        }, new() { LodTriangleRatios = [0.5f, 0.15f] });
+        }, new() { Lods = [new(0.3f, 0.5f), new(0.1f, 0.15f)] });
 
     /// <summary>Two regions that each hold one empty node with the same semantic ID.</summary>
     public static Task<AuthoredWorldFixture> CookDuplicateIdAsync(string semanticId) =>

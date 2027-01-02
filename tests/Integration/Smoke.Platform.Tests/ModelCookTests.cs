@@ -111,8 +111,8 @@ public sealed class ModelCookTests : IDisposable
         var model = SkinnedModelAsset.LoadCooked(At("out/column.smchar"));
         Assert.Equal(expected.AnimatedBounds, model.AnimatedBounds);
         using var report = JsonDocument.Parse(output);
-        Assert.Equal(3, report.RootElement.GetProperty("joints").GetInt32());
-        Assert.Equal("Idle", report.RootElement.GetProperty("clips")[0].GetString());
+        Assert.Equal(3, report.RootElement.GetProperty("files")[0].GetProperty("summary").GetProperty("joints").GetInt32());
+        Assert.Equal("Idle", report.RootElement.GetProperty("files")[0].GetProperty("summary").GetProperty("clips")[0].GetString());
     }
 
     [Fact]
@@ -128,7 +128,7 @@ public sealed class ModelCookTests : IDisposable
         Assert.Equal(character.Skeleton.Layout, pack.Skeleton.Layout);
         Assert.Equal(character.Clips.Length + pack.Clips.Length, character.WithClips(pack.Clips).Clips.Length);
         using var report = JsonDocument.Parse(output);
-        Assert.Equal(0.6f, report.RootElement.GetProperty("clips")[2].GetProperty("duration").GetSingle(), 1e-5f);
+        Assert.Equal(0.6f, report.RootElement.GetProperty("files")[0].GetProperty("summary").GetProperty("clips")[2].GetProperty("duration").GetSingle(), 1e-5f);
     }
 
     [Theory]
@@ -206,17 +206,19 @@ public sealed class ModelCookTests : IDisposable
     public async Task ModelCommandAddsLodsAndACollider()
     {
         WriteGrid(At("grid.glb"), Png);
-        var (exitCode, output, error) = SmokeCliTests.Run("model", "cook", At("grid.glb"), "--out", At("grid.smasset"), "--lods", "0.5,0.2", "--box-collider");
+        var (exitCode, output, error) = SmokeCliTests.Run("model", "cook", At("grid.glb"), "--out", At("grid.smasset"), "--lods", "0.3:0.5,0.1:0.2", "--box-collider");
         Assert.True(exitCode == ExitCodes.Success, error);
 
         var model = StaticModelAsset.LoadCooked(At("grid.smasset"));
         Assert.Equal(PngImageDecoder.Decode(Png).Pixels.ToArray(), model.Images[0].Pixels[..(8 * 8 * 4)].ToArray());
         var full = model.Mesh.Indices.Length;
         Assert.True(model.Lod2Mesh!.Indices.Length < model.Lod1Mesh!.Indices.Length && model.Lod1Mesh.Indices.Length < full);
+        Assert.Equal((0.3f, 0.1f), (model.Lod1ScreenSize, model.Lod2ScreenSize));
+        Assert.Equal([0.3f, 0.1f], model.ToVisual().Lods.ToArray().Select(static lod => lod.ScreenSize));
         var box = Assert.Single(model.Colliders.ToArray());
         Assert.Equal((new Vector3(8f, 0f, 8f), new Vector3(16f, 0f, 16f)), (box.Center, box.Size));
         using (var report = JsonDocument.Parse(output))
-            Assert.Equal(full / 3, report.RootElement.GetProperty("triangles").GetInt32());
+            Assert.Equal(full / 3, report.RootElement.GetProperty("files")[0].GetProperty("summary").GetProperty("triangles").GetInt32());
 
         // A game tool can adjust a cooked model with the engine package alone.
         MeshMaterial[] materials = [.. model.Mesh.Materials.ToArray().Select(static m => m with { AttenuationColor = new(0.2f, 0.4f, 0.6f), CustomParams0 = new(1, 2, 3, 4) })];
@@ -226,6 +228,101 @@ public sealed class ModelCookTests : IDisposable
         Assert.True(edited.Colliders.IsEmpty);
         Assert.Equal(materials, edited.Mesh.Materials.ToArray());
         Assert.Equal(model.Images[0].Pixels.ToArray(), edited.Images[0].Pixels.ToArray());
+    }
+
+    [Fact]
+    public void AFolderIsCookedInOneCallAndOnlyChangesAreCookedAgain()
+    {
+        var source = Directory.CreateDirectory(At("source")).FullName;
+        foreach (var name in new[] { "a", "b", "c" })
+            WriteGrid(Path.Combine(source, $"{name}.glb"), Png);
+        File.WriteAllBytes(Path.Combine(source, "broken.glb"), new byte[64]);
+
+        Assert.Equal(["cooked", "cooked", "failed", "cooked"], Cook(ExitCodes.InvalidArgumentsOrInput));
+        File.Delete(Path.Combine(source, "broken.glb"));
+        Assert.Equal(["unchanged", "unchanged", "unchanged"], Cook());
+
+        WriteGrid(Path.Combine(source, "a.glb"), GlbReferenceWorldFactory.CreateTinyPng(8, 8, (1, 2, 3, 255), (4, 5, 6, 255)));
+        File.WriteAllText(At("out/b.smasset"), "damaged");
+        Assert.Equal(["cooked", "cooked", "unchanged"], Cook());
+        Assert.NotEmpty(StaticModelAsset.LoadCooked(At("out/b.smasset")).Images);
+        Assert.Equal(["cooked", "cooked", "cooked"], Cook(extra: "--box-collider"));
+        Assert.Equal(["cooked", "cooked", "cooked"], Cook(extra: ["--box-collider", "--force"]));
+        File.WriteAllText(At("out/.smoke-cook.json"), "{");
+        Assert.Equal(["cooked", "cooked", "cooked"], Cook(extra: "--box-collider"));
+
+        string[] Cook(int expected = ExitCodes.Success, params string[] extra)
+        {
+            var (exitCode, output, error) = SmokeCliTests.Run(["model", "cook", source, "--out", At("out"), .. extra]);
+            Assert.True(exitCode == expected, error);
+            using var report = JsonDocument.Parse(output);
+            return [.. report.RootElement.GetProperty("files").EnumerateArray().Select(static file => file.GetProperty("status").GetString()!)];
+        }
+    }
+
+    [Fact]
+    public void TexturesCanLieBesideTheModel()
+    {
+        WriteGrid(At("embedded.glb"), Png);
+        Directory.CreateDirectory(At("models"));
+        Directory.CreateDirectory(At("my textures"));
+        var texture = At("my textures/photo.png");
+        File.WriteAllBytes(texture, Png);
+        WriteWithImage("../my%20textures/photo.png");
+
+        Assert.Equal("cooked", Cook());
+        Assert.Equal(PngImageDecoder.Decode(Png).Pixels.ToArray(), StaticModelAsset.LoadCooked(At("grid.smasset")).Images[0].Pixels[..(8 * 8 * 4)].ToArray());
+        Assert.Equal("unchanged", Cook());
+        File.WriteAllBytes(texture, GlbReferenceWorldFactory.CreateTinyPng(8, 8, (1, 2, 3, 255), (4, 5, 6, 255)));
+        Assert.Equal("cooked", Cook());
+
+        foreach (var uri in new[] { "missing.png", "https://example.com/photo.png", "/photo.png", "data:image/png;base64,AAAA" })
+        {
+            WriteWithImage(uri);
+            Assert.Throws(uri == "missing.png" ? typeof(FileNotFoundException) : typeof(NotSupportedException), () => StaticModelAuthoring.LoadGlb(At("models/grid.glb")));
+        }
+
+        string Cook()
+        {
+            var (exitCode, output, error) = SmokeCliTests.Run("model", "cook", At("models/grid.glb"), "--out", At("grid.smasset"));
+            Assert.True(exitCode == ExitCodes.Success, error);
+            using var report = JsonDocument.Parse(output);
+            return report.RootElement.GetProperty("files")[0].GetProperty("status").GetString()!;
+        }
+
+        void WriteWithImage(string uri) => File.WriteAllBytes(At("models/grid.glb"), EditJson(File.ReadAllBytes(At("embedded.glb")), gltf =>
+            gltf["images"] = new System.Text.Json.Nodes.JsonArray(new System.Text.Json.Nodes.JsonObject { ["uri"] = uri })));
+    }
+
+    private static byte[] EditJson(byte[] glb, Action<System.Text.Json.Nodes.JsonObject> edit)
+    {
+        var length = BitConverter.ToInt32(glb, 12);
+        var gltf = System.Text.Json.Nodes.JsonNode.Parse(glb.AsSpan(20, length))!.AsObject();
+        edit(gltf);
+        var json = JsonSerializer.SerializeToUtf8Bytes(gltf);
+        var padded = new byte[(json.Length + 3) & ~3];
+        Array.Fill(padded, (byte)' ');
+        json.CopyTo(padded, 0);
+        byte[] result = [.. glb[..12], .. BitConverter.GetBytes(padded.Length), .. glb[16..20], .. padded, .. glb[(20 + length)..]];
+        BitConverter.GetBytes(result.Length).CopyTo(result, 8);
+        return result;
+    }
+
+    [Fact]
+    public void InspectReportsAModelWithoutWritingFiles()
+    {
+        WriteGrid(At("grid.glb"), Png);
+        var (exitCode, output, error) = SmokeCliTests.Run("model", "inspect", At("grid.glb"));
+        Assert.True(exitCode == ExitCodes.Success, error);
+
+        using var report = JsonDocument.Parse(output);
+        var root = report.RootElement;
+        Assert.Equal(512, root.GetProperty("triangles").GetInt32());
+        Assert.Equal([16f, 0f, 16f], root.GetProperty("size").EnumerateArray().Select(static value => value.GetSingle()));
+        var material = Assert.Single(root.GetProperty("materials").EnumerateArray());
+        Assert.Equal([8, 8], material.GetProperty("baseColor").EnumerateArray().Select(static value => value.GetInt32()));
+        Assert.False(material.TryGetProperty("normal", out _));
+        Assert.Single(Directory.GetFiles(_root));
     }
 
     [Fact]
@@ -287,7 +384,9 @@ public sealed class ModelCookTests : IDisposable
             ["model", "cook", At("missing.glb"), "--out", At("x.smasset")],
             ["model", "cook", At("broken.glb"), "--out", At("x.smasset")],
             ["model", "cook", At("grid.glb"), "--out", At("x.bin")],
-            ["model", "cook", At("grid.glb"), "--out", At("x.smasset"), "--lods", "0.2,0.5"],
+            ["model", "cook", At("grid.glb"), "--out", At("x.smasset"), "--lods", "0.3:0.2,0.1:0.5"],
+            ["model", "cook", At("grid.glb"), "--out", At("x.smasset"), "--lods", "0.1:0.5,0.3:0.2"],
+            ["model", "cook", At("grid.glb"), At("column.glb"), "--out", At("x.smasset")],
             ["model", "cook", At("grid.glb"), "--out", At("x.smasset"), "--lods", "2"],
             ["animation", "cook", At("grid.glb"), "--out", At("x.smanim")],
             ["animation", "cook", At("still.glb"), "--out", At("x.smanim")],
