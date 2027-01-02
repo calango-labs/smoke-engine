@@ -165,8 +165,34 @@ public sealed partial class AnimatedCharacterTests
         body.Scale = Vector3.One;
         character.Commit();
         Assert.Throws<ArgumentException>(() => character.Attach(weapon, hand, Transform3.Identity));
-        var late = scene.Add(Primitives.Cube());
-        scene.Seal();
-        Assert.Throws<InvalidOperationException>(() => character.Attach(late, hand, Transform3.Identity));
+    }
+
+    [Fact]
+    public void ACharacterCreatedWhileDrawingCanPickUpAndLoseAWeapon()
+    {
+        var scene = new GameScene();
+        var renderer = new RecordingViewportRenderer();
+        scene.Initialize(renderer);
+        var model = SkinnedModelAssetTests.LoadColumn();
+        var character = new AnimatedCharacter(scene, new CharacterAnimationSet(model, CreateLocomotion(model)), new(2, 0, 0));
+        var weapon = scene.Add(Primitives.Cube());
+        character.Attach(weapon, model.GetSocket("Hand_R"), Transform3.Identity);
+        scene.Draw(renderer);
+        Assert.Equal(new Vector3(2, 0, 0), Assert.Single(renderer.SkinnedBatches).Instances[0].Position);
+        Assert.Equal(weapon.Position, Assert.Single(renderer.Visible).Position);
+
+        scene.Remove(weapon);
+        character.Commit();
+        character.Restart(new(3, 0, 0), Vector3.UnitZ);
+        var body = character.Entity;
+        // Without attachments any scale is fine again.
+        body.Scale = new(1f, 1.5f, 1f);
+        character.Commit();
+        scene.Draw(renderer);
+        Assert.Empty(renderer.Visible);
+        Assert.Equal(new Vector3(3, 0, 0), renderer.SkinnedBatches[0].Instances[0].Position);
+
+        scene.Remove(body);
+        Assert.Throws<InvalidOperationException>(character.Commit);
     }
 }

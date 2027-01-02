@@ -1,3 +1,4 @@
+using Smoke.Characters;
 using Smoke.Graphics.Abstractions;
 using Smoke.Hosting;
 using Smoke.Inspection.Visual;
@@ -12,15 +13,23 @@ namespace Smoke.Platform.Tests;
 public sealed partial class VisualVulkanCaptureTests
 {
     /// <summary>Reaches the same scene by loading it, or by adding and removing entities between frames.</summary>
-    private sealed class RuntimeEntitiesGame(bool duringPlay) : Game
+    private sealed class RuntimeEntitiesGame(bool duringPlay, bool characters) : Game
     {
+        private CharacterAnimationSet _set = null!;
         public GameScene World => Scene;
 
         protected override void Load()
         {
+            if (characters)
+            {
+                var model = SkinnedModelAssetTests.LoadColumn();
+                _set = new CharacterAnimationSet(model, AnimatedCharacterTests.CreateLocomotion(model));
+            }
             // The scene starts small, so the additions must also extend the area that receives shadows.
             if (duringPlay)
-                _extra = Scene.Add(Primitives.Box(new(1f)), default, new(1f, 0f, 1f));
+                _extra = characters
+                    ? new AnimatedCharacter(Scene, _set, new(0f, -0.9f, 0f), new(1f, 0f, 1f)).Entity
+                    : Scene.Add(Primitives.Box(new(1f)), default, new(1f, 0f, 1f));
             else
                 AddAll();
         }
@@ -42,6 +51,12 @@ public sealed partial class VisualVulkanCaptureTests
             Scene.Add(Primitives.Box(new(12f, 0.2f, 12f)), new(0f, -1f, 0f), new(0.5f, 0.5f, 0.5f));
             for (int i = 0; i < 12; i++)
             {
+                if (characters)
+                {
+                    var body = new AnimatedCharacter(Scene, _set, new(i % 6 - 2.5f, -0.9f, i / 6 * -2f), new(0.9f, i / 12f, 0.1f));
+                    body.Attach(Scene.Add(Primitives.Box(new(0.2f, 0.2f, 0.7f))), _set.Model.GetSocket("Hand_R"), Transform3.Identity);
+                    continue;
+                }
                 var box = Scene.Add(Primitives.Box(new(0.6f, 1f + i * 0.1f, 0.6f)), new(i % 6 - 2.5f, 0f, i / 6 * -2f), new(0.9f, i / 12f, 0.1f));
                 Scene.Attach(box, Primitives.Sphere(0.25f), new(0f, 1.2f, 0f), new(0.1f, 0.4f, 0.9f));
                 box.Orientation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, i * 0.3f);
@@ -49,9 +64,11 @@ public sealed partial class VisualVulkanCaptureTests
         }
     }
 
-    [Fact]
+    [Theory]
     [Trait("Category", "VisualVulkan")]
-    public async Task EntitiesAddedDuringPlayMatchLoadedOnes()
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EntitiesAddedDuringPlayMatchLoadedOnes(bool characters)
     {
         EnsureVulkanOrSkipOrFail();
         var root = Directory.CreateTempSubdirectory("smoke-visual-runtime-entities-").FullName;
@@ -68,7 +85,7 @@ public sealed partial class VisualVulkanCaptureTests
         {
             var camera = new Camera3D(new(3f, 4f, 8f), Vector3.Zero, Vector3.UnitY, MathF.PI / 3f, 0.1f, 100f);
             var result = await VisualCaptureHost.CaptureAsync(
-                ct => GameTestSession<RuntimeEntitiesGame>.CreateAsync(() => new RuntimeEntitiesGame(duringPlay), cancellationToken: ct),
+                ct => GameTestSession<RuntimeEntitiesGame>.CreateAsync(() => new RuntimeEntitiesGame(duringPlay, characters), cancellationToken: ct),
                 static g => g.World,
                 [
                     new("before", "front", camera, Path.Combine(root, $"{duringPlay}-before.png")),

@@ -8,8 +8,12 @@ using System.Numerics;
 
 namespace Smoke.Characters;
 
-/// <summary>One animated, skinned character in a <see cref="GameScene"/>. Create it during Load.</summary>
+/// <summary>One animated, skinned character in a <see cref="GameScene"/>. Create it during Load or while the game runs.</summary>
 /// <remarks>
+/// <para>
+/// To take it out, pass <see cref="Entity"/> and the attached entities to <see cref="GameScene.Remove"/>, and stop updating the character.
+/// Creating a character allocates. A game with many short-lived ones can hide and <see cref="Restart"/> them instead.
+/// </para>
 /// <para>
 /// Call <see cref="Advance"/> once per fixed step and then <see cref="Commit"/>. Advance moves the clocks and writes the animated pose to
 /// <see cref="LocalPose"/> and <see cref="ModelTransforms"/>. Between the two calls, IK, aiming or a ragdoll can change <see cref="LocalPose"/>
@@ -46,13 +50,12 @@ public sealed partial class AnimatedCharacter
     private DirectionalLocomotionState _directions;
     private CharacterLayer[] _layers = [];
 
-    /// <summary>Adds the character to a scene that is still loading, standing in the first locomotion clip.</summary>
+    /// <summary>Adds the character to a scene, standing in the first locomotion clip.</summary>
     /// <param name="scene">The scene that draws it. Characters that share a set are drawn as instances.</param>
     /// <param name="set">The model and clips.</param>
     /// <param name="position">The world-space position of the model origin, normally the feet.</param>
     /// <param name="color">A tint with components from 0 to 1. White when omitted.</param>
     /// <param name="animator">Plays the actions. Give each character its own. An animator without parameters is created when omitted.</param>
-    /// <exception cref="InvalidOperationException">The scene is sealed.</exception>
     public AnimatedCharacter(GameScene scene, CharacterAnimationSet set, Vector3 position = default, Vector3? color = null,
         CharacterAnimator? animator = null)
     {
@@ -111,8 +114,8 @@ public sealed partial class AnimatedCharacter
     private Transform3 WorldTransform => new(_position, _orientation, Entity.Scale);
 
     /// <summary>
-    /// Makes a rigid entity, such as a weapon, follow a socket. Call it only while loading. Every <see cref="Commit"/> then sets the entity's
-    /// position, orientation and scale, so it is drawn in the same frame as the body.
+    /// Makes a rigid entity, such as a weapon, follow a socket. Every <see cref="Commit"/> then sets the entity's
+    /// position, orientation and scale, so it is drawn in the same frame as the body. Removing the entity from the scene detaches it.
     /// </summary>
     /// <remarks>
     /// The entity keeps its own culling bounds and visibility: hide it together with the body. Animated joint scale does not reach it,
@@ -121,12 +124,11 @@ public sealed partial class AnimatedCharacter
     /// <param name="entity">Another entity of the same scene.</param>
     /// <param name="socket">A joint or node of the model, from <see cref="SkinnedModelAsset.GetSocket"/>.</param>
     /// <param name="grip">The entity's place relative to the socket, in model units. <see cref="Transform3.Identity"/> puts its origin on the socket.</param>
-    /// <exception cref="InvalidOperationException">The scene is sealed, or the character's scale is not uniform.</exception>
+    /// <exception cref="InvalidOperationException">The character's scale is not uniform.</exception>
     /// <exception cref="ArgumentException">The entity or socket cannot be used, or the entity is already attached to this character.</exception>
     public void Attach(Entity entity, in AssetSocketBinding socket, in Transform3 grip)
     {
-        if (_scene.IsSealed)
-            throw new InvalidOperationException("Attach entities while loading, before the scene is sealed.");
+        DropRemovedAttachments();
         if (!_scene.Contains(entity) || entity == Entity)
             throw new ArgumentException("Expected another entity in the character's scene.", nameof(entity));
         foreach (ref readonly var attached in _attachments.AsSpan())
@@ -224,6 +226,7 @@ public sealed partial class AnimatedCharacter
     /// <exception cref="InvalidOperationException">An entity is attached and the character's scale is not uniform.</exception>
     public void Commit()
     {
+        DropRemovedAttachments();
         if (_attachments.Length > 0)
             RequireUniformScale();
         var skeleton = _set.Model.Skeleton;
@@ -279,6 +282,17 @@ public sealed partial class AnimatedCharacter
         var scale = Entity.Scale;
         if (MathF.Max(MathF.Abs(scale.X - scale.Y), MathF.Abs(scale.X - scale.Z)) > 1e-4f * MathF.Abs(scale.X))
             throw new InvalidOperationException($"A character with attached entities needs a uniform scale, but it has {scale}.");
+    }
+
+    private void DropRemovedAttachments()
+    {
+        foreach (ref readonly var attachment in _attachments.AsSpan())
+        {
+            if (attachment.Entity.IsValid)
+                continue;
+            _attachments = Array.FindAll(_attachments, static attached => attached.Entity.IsValid);
+            return;
+        }
     }
 
     private void PlaceAttachments()

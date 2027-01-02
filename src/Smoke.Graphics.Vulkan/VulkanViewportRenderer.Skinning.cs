@@ -48,11 +48,7 @@ public sealed unsafe partial class VulkanViewportRenderer
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(mesh);
-        if (poses.IsEmpty)
-            throw new ArgumentException("A skinned mesh batch requires at least one pose.", nameof(poses));
-        if (!IsFinite(boundsMin) || !IsFinite(boundsMax) ||
-            boundsMax.X < boundsMin.X || boundsMax.Y < boundsMin.Y || boundsMax.Z < boundsMin.Z)
-            throw new ArgumentOutOfRangeException(nameof(boundsMax), "Skinned mesh bounds must be finite and ordered.");
+        ValidateSkinnedPoses(poses, boundsMin, boundsMax);
         ValidateTextureBindings(mesh.Mesh, images.Span, textures.Span);
 
         var instances = new ViewportMeshInstance[poses.Length];
@@ -93,11 +89,7 @@ public sealed unsafe partial class VulkanViewportRenderer
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(mesh);
-        if (poses.IsEmpty)
-            throw new ArgumentException("A skinned mesh batch requires at least one pose.", nameof(poses));
-        if (!IsFinite(boundsMin) || !IsFinite(boundsMax) ||
-            boundsMax.X < boundsMin.X || boundsMax.Y < boundsMin.Y || boundsMax.Z < boundsMin.Z)
-            throw new ArgumentOutOfRangeException(nameof(boundsMax), "Skinned mesh bounds must be finite and ordered.");
+        ValidateSkinnedPoses(poses, boundsMin, boundsMax);
         if (!_skinnedBatches.ContainsKey(sourceBatch))
             throw new ArgumentOutOfRangeException(nameof(sourceBatch), "The source skinned mesh batch does not exist.");
 
@@ -152,6 +144,34 @@ public sealed unsafe partial class VulkanViewportRenderer
             throw new InvalidOperationException("The skinned mesh batch does not have morph targets.");
         if (batch.MorphState.SetWeights(weights) && HasShadowCaster(batch.Instances))
             _shadowCascadeCache.InvalidateAll();
+    }
+
+    /// <summary>
+    /// Replaces every pose and the bounds of a resident skinned batch, keeping its mesh, textures and GPU buffers.
+    /// Poses that stay at their index keep their palette and motion history. New ones start at identity palettes.
+    /// </summary>
+    /// <remarks>Call on the renderer thread, between frames.</remarks>
+    public bool ReplaceSkinnedMeshBatchInstances(SkinnedBatchHandle batchHandle, ReadOnlySpan<ViewportMeshInstance> poses,
+        Vector3 boundsMin, Vector3 boundsMax)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var batch = GetSkinnedBatch(batchHandle);
+        ValidateSkinnedPoses(poses, boundsMin, boundsMax);
+        var instances = new ViewportMeshInstance[poses.Length];
+        for (var index = 0; index < instances.Length; index++)
+            instances[index] = ValidateInstance(poses[index], nameof(poses));
+        batch.Replace(instances, new BoundingBox3(boundsMin, boundsMax));
+        _shadowCascadeCache.InvalidateAll();
+        return true;
+    }
+
+    private static void ValidateSkinnedPoses(ReadOnlySpan<ViewportMeshInstance> poses, Vector3 boundsMin, Vector3 boundsMax)
+    {
+        if (poses.IsEmpty)
+            throw new ArgumentException("A skinned mesh batch requires at least one pose.", nameof(poses));
+        if (!IsFinite(boundsMin) || !IsFinite(boundsMax) ||
+            boundsMax.X < boundsMin.X || boundsMax.Y < boundsMin.Y || boundsMax.Z < boundsMin.Z)
+            throw new ArgumentOutOfRangeException(nameof(boundsMax), "Skinned mesh bounds must be finite and ordered.");
     }
 
     /// <summary>Updates one pose of a skinned batch.</summary>
@@ -837,32 +857,32 @@ public sealed unsafe partial class VulkanViewportRenderer
         public readonly string DiagnosticName = mesh.Mesh.Name;
 #endif
         public readonly SkinnedBatchHandle? SharedMaterialsSourceBatch = sharedMaterialsSourceBatch;
-        public readonly BoundingBox3 Bounds = bounds;
-        public readonly ViewFrustum.TransformedBox[] TransformedBounds = PrepareBatchBounds(in bounds, instances);
+        public BoundingBox3 Bounds = bounds;
+        public ViewFrustum.TransformedBox[] TransformedBounds = PrepareBatchBounds(in bounds, instances);
         public BatchSimdBounds? SimdBounds;
         public readonly int JointCount = mesh.JointCount;
         public readonly ReadOnlyMemory<MeshPrimitive> Primitives = mesh.Mesh.Primitives;
         public readonly SkinnedLods? Lods = mesh.Lods.IsEmpty ? null : new SkinnedLods(mesh, instances.Length);
         public readonly ReadOnlyMemory<MeshMaterial> Materials = mesh.Mesh.Materials;
-        public readonly ViewportMeshInstance[] Instances = instances;
-        public readonly Matrix4x4[] PreviousPalettes = new Matrix4x4[instances.Length * mesh.JointCount];
-        public readonly Matrix4x4[] PreviousRoots = new Matrix4x4[instances.Length];
-        public readonly ulong[] LastColorFrame = new ulong[instances.Length];
+        public ViewportMeshInstance[] Instances = instances;
+        public Matrix4x4[] PreviousPalettes = new Matrix4x4[instances.Length * mesh.JointCount];
+        public Matrix4x4[] PreviousRoots = new Matrix4x4[instances.Length];
+        public ulong[] LastColorFrame = new ulong[instances.Length];
 
         public bool HasHistory(int index, ulong submitted) =>
             submitted != 0 && LastColorFrame[index] == submitted &&
             Vector3.DistanceSquared(Instances[index].Position, PreviousRoots[index].Translation) <= 16f;
 
-        public readonly Matrix4x4[] Palettes = CreateIdentityPalettes(instances.Length * mesh.JointCount);
-        public readonly int[] Selection = new int[instances.Length];
-        public readonly float[] SortDistances = new float[instances.Length];
-        public readonly int[] ShadowCandidates = new int[instances.Length];
-        public readonly int[] CasterSelection = new int[instances.Length * MaxShadowCascades];
+        public Matrix4x4[] Palettes = CreateIdentityPalettes(instances.Length * mesh.JointCount);
+        public int[] Selection = new int[instances.Length];
+        public float[] SortDistances = new float[instances.Length];
+        public int[] ShadowCandidates = new int[instances.Length];
+        public int[] CasterSelection = new int[instances.Length * MaxShadowCascades];
         public readonly int[] CasterCounts = new int[MaxShadowCascades];
-        public readonly int[] LocalShadowCasterSelection = new int[instances.Length * LocalShadowAtlasLayout.MaxShadowLights];
+        public int[] LocalShadowCasterSelection = new int[instances.Length * LocalShadowAtlasLayout.MaxShadowLights];
         public readonly int[] LocalShadowCasterCounts = new int[LocalShadowAtlasLayout.MaxShadowLights];
-        public readonly int[] PaletteOffsets = new int[instances.Length];
-        public readonly int[] PaletteFrame = new int[instances.Length];
+        public int[] PaletteOffsets = new int[instances.Length];
+        public int[] PaletteFrame = new int[instances.Length];
         public int VisibleCount;
         public bool HasPartialOpacity;
         public int ShadowCandidateCount;
@@ -870,6 +890,43 @@ public sealed unsafe partial class VulkanViewportRenderer
         public int LocalCasterCount;
         public MeshResources? Geometry;
         public VulkanMorphBatchState? MorphState;
+
+        /// <summary>Takes a new set of poses. What belongs to an index, such as its palette and history, stays with it.</summary>
+        public void Replace(ViewportMeshInstance[] instances, BoundingBox3 bounds)
+        {
+            var count = instances.Length;
+            if (count != Instances.Length)
+            {
+                var previousPalettes = Palettes.Length;
+                Array.Resize(ref Palettes, count * JointCount);
+                if (Palettes.Length > previousPalettes)
+                    Palettes.AsSpan(previousPalettes).Fill(Matrix4x4.Identity);
+                Array.Resize(ref PreviousPalettes, count * JointCount);
+                Array.Resize(ref PreviousRoots, count);
+                Array.Resize(ref LastColorFrame, count);
+                Array.Resize(ref PaletteOffsets, count);
+                Array.Resize(ref PaletteFrame, count);
+                Selection = new int[count];
+                SortDistances = new float[count];
+                ShadowCandidates = new int[count];
+                CasterSelection = new int[count * MaxShadowCascades];
+                LocalShadowCasterSelection = new int[count * LocalShadowAtlasLayout.MaxShadowLights];
+                Lods?.Resize(count);
+                // The next selection fills these again.
+                VisibleCount = ShadowCandidateCount = CasterCount = LocalCasterCount = 0;
+                Array.Clear(CasterCounts);
+                Array.Clear(LocalShadowCasterCounts);
+            }
+            Instances = instances;
+            Bounds = bounds;
+            TransformedBounds = PrepareBatchBounds(in bounds, instances);
+            SimdBounds = count >= Vector<float>.Count ? new BatchSimdBounds(TransformedBounds) : null;
+            for (var index = 0; index < count; index++)
+            {
+                if (!instances[index].Visible || instances[index].Opacity == 0)
+                    LastColorFrame[index] = 0;
+            }
+        }
 
         // Without levels of detail, level 0 holds every instance.
         public int LevelCount => Lods?.LevelCount ?? 1;

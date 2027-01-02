@@ -190,7 +190,114 @@ public sealed class GameSceneSkinnedTests
         Assert.Throws<ArgumentException>(() => scene.EditPalette(default).Length);
         Assert.Throws<ArgumentException>(() => new EntityPool(scene, prototype, 2));
         Assert.Equal(2, scene.EntityCount);
-        scene.Seal();
-        Assert.Throws<InvalidOperationException>(() => scene.AddSkinned(Visual));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void EntitiesAddedWhileDrawingKeepTheirOwnPose(bool canResize)
+    {
+        var scene = new GameScene();
+        var renderer = new RecordingViewportRenderer { CanResize = canResize };
+        scene.EditPalette(scene.AddSkinned(Visual)).Fill(Matrix4x4.CreateTranslation(1, 0, 0));
+        scene.Initialize(renderer);
+
+        for (var i = 2; i <= 12; i++)
+        {
+            var entity = scene.AddSkinned(Visual, new(i, 0, 0));
+            scene.EditPalette(entity).Fill(Matrix4x4.CreateTranslation(i, 0, 0));
+            scene.Draw(renderer);
+        }
+
+        var batch = renderer.SkinnedBatches[^1];
+        Assert.Equal(12, batch.Instances.Count(static pose => pose.Visible));
+        for (var i = 0; i < batch.Instances.Length; i++)
+        {
+            // The first entity stands at the origin. The others have their palette equal to their position.
+            if (batch.Instances[i].Visible)
+                Assert.Equal(MathF.Max(1f, batch.Instances[i].Position.X), batch.Palette(i)[0].M41);
+        }
+        Assert.Equal(canResize ? 1 : renderer.Removed.Count + 1, renderer.SkinnedBatches.Count);
+    }
+
+    [Fact]
+    public void ARemovedPlaceReturnsToTheBindPoseAndItsHandleIsRefused()
+    {
+        var scene = new GameScene();
+        var renderer = new RecordingViewportRenderer();
+        var old = scene.AddSkinned(Visual);
+        scene.EditPalette(old).Fill(Matrix4x4.CreateTranslation(5, 0, 0));
+        scene.Initialize(renderer);
+        scene.Remove(old);
+        scene.Draw(renderer);
+        Assert.False(renderer.SkinnedBatches[0].Instances[0].Visible);
+
+        scene.AddSkinned(Visual);
+        scene.Draw(renderer);
+
+        Assert.Equal((1, true), (renderer.SkinnedBatches[0].Instances.Length, renderer.SkinnedBatches[0].Instances[0].Visible));
+        Assert.Equal(Matrix4x4.Identity, renderer.SkinnedBatches[0].Palette(0)[0]);
+        Assert.Throws<InvalidOperationException>(() => scene.EditPalette(old).Length);
+    }
+
+    [Fact]
+    public void LargerBoundsReachTheRendererWithoutANewInstance()
+    {
+        var scene = new GameScene();
+        var renderer = new RecordingViewportRenderer();
+        scene.Preload(Visual, 2);
+        scene.Initialize(renderer);
+        scene.AddSkinned(Visual with { BoundsMax = Visual.BoundsMax + Vector3.One });
+        scene.Draw(renderer);
+
+        Assert.Equal((1, 1), (renderer.Uploads, renderer.Resizes));
+        Assert.Equal(Visual.BoundsMax + Vector3.One, renderer.SkinnedBatches[0].BoundsMax);
+        Assert.Equal(2, renderer.SkinnedBatches[0].Instances.Length);
+    }
+
+    [Fact]
+    public void AddingDuringInterpolationBlendsOnlyTheEntitiesThatWereThere()
+    {
+        var scene = new GameScene();
+        var renderer = new RecordingViewportRenderer();
+        var first = scene.AddSkinned(Visual);
+        scene.Initialize(renderer);
+        scene.BeginStep();
+        scene.EditPalette(first).Fill(Matrix4x4.CreateTranslation(2, 0, 0));
+        var added = Enumerable.Range(0, 9).Select(_ => scene.AddSkinned(Visual)).ToArray();
+        foreach (var entity in added)
+            scene.EditPalette(entity).Fill(Matrix4x4.CreateTranslation(4, 0, 0));
+        scene.EndSteps();
+        scene.Draw(renderer, 0.5f);
+
+        Assert.Equal(1f, renderer.SkinnedBatches[0].Palette(0)[0].M41);
+        for (var i = 1; i < 10; i++)
+            Assert.Equal(4f, renderer.SkinnedBatches[0].Palette(i)[0].M41);
+
+        scene.BeginStep();
+        scene.EditPalette(added[8]).Fill(Matrix4x4.CreateTranslation(8, 0, 0));
+        scene.EndSteps();
+        scene.Draw(renderer, 0.5f);
+        Assert.Equal(6f, renderer.SkinnedBatches[0].Palette(9)[0].M41);
+    }
+
+    [Fact]
+    public void TheFirstSkinnedEntityCanArriveInASceneThatOnlyHadRigidOnes()
+    {
+        var scene = new GameScene();
+        var renderer = new RecordingViewportRenderer();
+        scene.Add(Primitives.Cube(2f));
+        scene.Initialize(renderer);
+        scene.BeginStep();
+        var entity = scene.AddSkinned(Visual, new(3, 0, 0));
+        scene.EndSteps();
+        scene.Draw(renderer, 0.5f);
+
+        Assert.Equal(new Vector3(3, 0, 0), renderer.SkinnedBatches[0].Instances[0].Position);
+        Assert.Equal(new Vector3(2f), renderer.Resident.Values.Single()[0].Scale);
+        scene.Remove(entity);
+        Assert.Equal(1, scene.RemoveUnusedVisuals());
+        scene.Draw(renderer, 0.5f);
+        Assert.Equal([101], renderer.Removed);
     }
 }

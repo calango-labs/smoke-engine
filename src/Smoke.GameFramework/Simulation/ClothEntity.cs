@@ -5,16 +5,17 @@ using System.Numerics;
 
 namespace Smoke.Simulation;
 
-/// <summary>Draws a <see cref="ClothSimulation"/> in a <see cref="GameScene"/>, with shadows and motion blur. Create it during Load.</summary>
+/// <summary>Draws a <see cref="ClothSimulation"/> in a <see cref="GameScene"/>, with shadows and motion blur.</summary>
 /// <remarks>
 /// In each fixed step, call <see cref="ClothSimulation.Step"/> and then <see cref="Commit"/>. Use it from the scene's owning thread.
 /// Updates do not allocate. Commit places <see cref="Entity"/>, so the game controls only its visibility.
+/// Each cloth has its own mesh. After removing <see cref="Entity"/>, <see cref="GameScene.RemoveUnusedVisuals"/> releases it.
 /// </remarks>
 public sealed class ClothEntity
 {
     private readonly GameScene _scene;
 
-    /// <summary>Adds the cloth to a scene that is still loading.</summary>
+    /// <summary>Adds the cloth to a scene, during loading or while the game runs.</summary>
     /// <param name="scene">The scene that draws it.</param>
     /// <param name="simulation">The cloth, with at most <see cref="SkinnedMeshData.MaximumJoints"/> particles.</param>
     /// <param name="material">
@@ -23,7 +24,7 @@ public sealed class ClothEntity
     /// <param name="subdivisions">The drawn cells along each side of a simulated cell. More of them make the folds rounder.</param>
     /// <param name="images">The images referenced by <paramref name="textures"/>.</param>
     /// <param name="textures">The textures referenced by the material.</param>
-    /// <exception cref="InvalidOperationException">The scene is sealed.</exception>
+
     public ClothEntity(GameScene scene, ClothSimulation simulation, in MeshMaterial material, int subdivisions = 2,
         ReadOnlyMemory<RgbaTextureImage> images = default, ReadOnlyMemory<MeshTexture> textures = default)
     {

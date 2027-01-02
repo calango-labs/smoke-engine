@@ -710,6 +710,12 @@ public interface ISceneRenderQueue
     /// <summary>Updates bind-space morph target weights for a skinned mesh batch created from a mesh with morph targets.</summary>
     void SetSkinnedMeshMorphWeights(SkinnedBatchHandle batch, ReadOnlySpan<float> weights) { }
     void SetSkinnedMeshInstance(SkinnedBatchHandle batch, int index, ViewportMeshInstance instance);
+    /// <summary>
+    /// Replaces every pose and the bounds of a skinned batch, keeping its mesh and textures. Palettes of existing poses stay, and new ones
+    /// start at identity. Returns false when the renderer cannot do it in place; the caller then removes and adds the batch again.
+    /// </summary>
+    bool ReplaceSkinnedMeshBatchInstances(SkinnedBatchHandle batch, ReadOnlySpan<ViewportMeshInstance> poses,
+        Vector3 boundsMin, Vector3 boundsMax) => false;
     bool RemoveSkinnedMeshBatch(SkinnedBatchHandle batch);
     void SetDebugDrawList(DebugDrawList? debugDrawList) { }
 }

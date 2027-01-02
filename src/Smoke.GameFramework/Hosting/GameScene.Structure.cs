@@ -74,8 +74,19 @@ public sealed partial class GameScene
         _structureChanged = true;
     }
 
+    /// <inheritdoc cref="Preload(in MeshVisual, int)"/>
+    /// <param name="visual">The visual that <see cref="AddSkinned"/> will receive.</param>
+    /// <param name="count">How many entities to reserve room for. More can be added later.</param>
+    public void Preload(in SkinnedVisual visual, int count = 1)
+    {
+        Validate(in visual);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(count);
+        _batches[GetOrCreateSkinnedBatch(in visual)].Reserve(count);
+        _structureChanged = true;
+    }
+
     /// <summary>
-    /// Releases the meshes and textures that no entity uses, including those only passed to <see cref="Preload"/>.
+    /// Releases the meshes and textures that no entity uses, including those only passed to <see cref="Preload(in MeshVisual, int)"/>.
     /// Call it at a quiet moment, such as after leaving an area. Use the renderer thread, which runs <c>Game.Update</c>.
     /// </summary>
     /// <returns>The number of batches released.</returns>
@@ -145,10 +156,11 @@ public sealed partial class GameScene
             {
                 batch.Upload(renderer);
             }
-            else if (batch.SubmittedCount < batch.Instances.Count)
+            else if (batch.IsStale)
             {
                 // Growing in proportion keeps the cost per added entity constant.
-                batch.Reserve(batch.FreeCount + batch.Instances.Count / 4);
+                if (batch.SubmittedCount < batch.Instances.Count)
+                    batch.Reserve(batch.FreeCount + batch.Instances.Count / 4);
                 batch.Grow(renderer);
             }
         }
