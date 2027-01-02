@@ -134,6 +134,11 @@ public sealed record WorldCookOptions
     /// takes them. Empty adds none. The memory estimates count the full meshes only.
     /// </summary>
     public float[] LodTriangleRatios { get; init; } = [];
+    /// <summary>
+    /// Removes cooked files that neither the new index nor the one it replaces uses, after publishing a changed world.
+    /// Files that the cook did not name stay. Turn it off when a game keeps running while its world is cooked more than once.
+    /// </summary>
+    public bool RemoveUnusedFiles { get; init; } = true;
     public bool RequireSemanticIds { get; init; }
     public bool AllowExternalReferences { get; init; }
     public int MaxFindings { get; init; } = 256;
@@ -170,12 +175,13 @@ public sealed record WorldCookResult(
     int PreparedRegions,
     int ReusedRegions,
     int PreparedAssets,
-    int ReusedAssets)
+    int ReusedAssets,
+    int RemovedFiles)
 {
     public string ToSummaryJson() => JsonSerializer.Serialize(
         new WorldCookSummaryJson(
             Published, IndexPath, WorldIndex?.WorldHash, WorldIndex?.OptionsHash,
-            PreparedRegions, ReusedRegions, PreparedAssets, ReusedAssets,
+            PreparedRegions, ReusedRegions, PreparedAssets, ReusedAssets, RemovedFiles,
             ValidationReport.Status, ValidationReport.ErrorCount, ValidationReport.WarningCount,
             Decisions),
         WorldAuthoringJsonContext.Default.WorldCookSummaryJson);
@@ -190,6 +196,7 @@ public sealed record WorldCookSummaryJson(
     int ReusedRegions,
     int PreparedAssets,
     int ReusedAssets,
+    int RemovedFiles,
     string ValidationStatus,
     int ErrorCount,
     int WarningCount,

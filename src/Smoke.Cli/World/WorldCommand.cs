@@ -160,14 +160,16 @@ internal static class WorldCommand
         var requireIds = RequireIds();
         var lods = StaticLods("One or two decreasing triangle ratios of the levels of detail to add to every mesh, such as 0.45,0.15");
         var report = Report("--report");
-        var command = new Command("cook", "Cook a world incrementally") { input, output, lods, compress, requireIds, report };
+        var keepUnused = new Option<bool>("--keep-unused") { Description = "Keep the files that only older cooks used" };
+        var command = new Command("cook", "Cook a world incrementally") { input, output, lods, compress, requireIds, keepUnused, report };
         command.SetAction(async (result, _) =>
         {
             var options = new WorldCookOptions
             {
                 CompressTextures = result.GetValue(compress),
                 RequireSemanticIds = result.GetValue(requireIds),
-                LodTriangleRatios = result.GetValue(lods) ?? []
+                LodTriangleRatios = result.GetValue(lods) ?? [],
+                RemoveUnusedFiles = !result.GetValue(keepUnused)
             };
             var cooked = await GlbWorldPipeline.CookWorldAsync(result.GetRequiredValue(input), result.GetRequiredValue(output), options).ConfigureAwait(false);
             WriteOutput(cooked.ToSummaryJson(), result.GetValue(report));

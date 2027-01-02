@@ -46,3 +46,5 @@ Brushed metal and hair take their stretched highlights from `KHR_materials_aniso
 `animation check` reports the worst value of each check with its clip, joint, time and limit. Give it the speed at which the game plays an in-place walk. Without it the planted feet slide, and `groundVelocity` in the report holds the speed that fits. Add `--no-loop` for actions.
 
 Run `dotnet smoke <group> --help` for its commands. Every command exits with 0 on success, 1 when the input does not pass, 2 for invalid arguments or input and 3 for operational failures.
+
+After publishing a changed world, `world cook` removes the cooked files that neither this cook nor the previous one uses. Pass `--keep-unused` when a game stays open across several cooks.

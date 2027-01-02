@@ -394,6 +394,138 @@ public sealed class GlbWorldCookCacheTests : IDisposable
     }
 
     [Fact]
+    public async Task ChangedWorld_RemovesWhatOnlyOlderCooksUsed()
+    {
+        var first = await CookColor("out", 1);
+        var firstFiles = WorldFiles(first);
+        Assert.Equal(3, firstFiles.Length);
+
+        // A running game may still load the world it opened.
+        var second = await CookColor("out", 2);
+        Assert.Equal(0, second.Result.RemovedFiles);
+        Assert.All(firstFiles, file => Assert.True(File.Exists(file), file));
+        // Cooking the same world again changes nothing for that game.
+        Assert.Equal(0, (await CookColor("out", 2)).Result.RemovedFiles);
+        Assert.All(firstFiles, file => Assert.True(File.Exists(file), file));
+
+        var third = await CookColor("out", 3);
+        Assert.Equal(3, third.Result.RemovedFiles);
+        Assert.Contains("\"removedFiles\": 3", third.Result.ToSummaryJson(), StringComparison.Ordinal);
+        AssertFiles(third, [.. WorldFiles(second), .. WorldFiles(third)]);
+
+        // Going back to a removed world builds it again.
+        var back = await CookColor("out", 1);
+        AssertFiles(back, [.. WorldFiles(third), .. WorldFiles(back)]);
+        Load(back, Assert.Single(back.Result.WorldIndex!.SharedAssets));
+    }
+
+    [Fact]
+    public async Task ChangedWorld_KeepsSharedTexturesAndFilesItDidNotCook()
+    {
+        var first = await CookColor("out", 1);
+        string[] foreign =
+        [
+            "notes.txt", "assets/door.smasset", "assets/0123456789abcdef.smasset.bak", "assets/0123456789ABCDEF0.smasset",
+            "assets/mine/0123456789abcdef.smasset", "textures/wall.smkt", "textures/0123456789abcdef.smkt", "regions/town.smregion.json"
+        ];
+        foreach (var file in foreign.Select(file => Path.Combine(first.Directory, file)))
+        {
+            System.IO.Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            File.WriteAllText(file, "mine");
+        }
+
+        // Same picture, other material: the texture is shared by every version of the world.
+        var second = await CookColor("out", 1, roughness: 0.5f);
+        var third = await CookColor("out", 1, roughness: 0.6f);
+
+        Assert.Equal(2, third.Result.RemovedFiles);
+        AssertFiles(third, [.. WorldFiles(second), .. WorldFiles(third), .. foreign.Select(file => Path.Combine(first.Directory, file))]);
+    }
+
+    [Theory]
+    [InlineData("option")]
+    [InlineData("copied index")]
+    [InlineData("unreadable index")]
+    [InlineData("other cook")]
+    [InlineData("damaged previous index")]
+    public async Task ChangedWorld_KeepsOldFilesThatMayStillBeNeeded(string reason)
+    {
+        var first = await CookColor("out", 1);
+        var copy = Path.Combine(first.Directory, "before.smworld.json");
+        var staging = Path.Combine(first.Directory, ".staging-other");
+        if (reason == "copied index")
+            File.Copy(first.Result.IndexPath!, copy);
+        else if (reason == "unreadable index")
+            File.WriteAllText(copy, "{");
+        else if (reason == "other cook")
+            System.IO.Directory.CreateDirectory(staging);
+        await CookColor("out", 2);
+        if (reason == "damaged previous index")
+            File.WriteAllText(first.Result.IndexPath!, "{");
+
+        var third = await CookColor("out", 3, keepUnused: reason == "option");
+        Assert.Equal(0, third.Result.RemovedFiles);
+        Assert.All(WorldFiles(first), file => Assert.True(File.Exists(file), file));
+
+        // Nothing stays for good once the reason is gone.
+        File.Delete(copy);
+        if (System.IO.Directory.Exists(staging))
+            System.IO.Directory.SetLastWriteTimeUtc(staging, DateTime.UtcNow.AddDays(-1));
+        var fourth = await CookColor("out", 4);
+        AssertFiles(fourth, [.. WorldFiles(third), .. WorldFiles(fourth)]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InterruptedCook_RemovesNothing(bool cancels)
+    {
+        await CookColor("out", 1);
+        var published = await CookColor("out", 2);
+        var index = File.ReadAllBytes(published.Result.IndexPath!);
+        var before = System.IO.Directory.GetFiles(published.Directory, "*", SearchOption.AllDirectories);
+
+        using var cancellation = new CancellationTokenSource();
+        var options = new WorldCookOptions
+        {
+            BeforeCommitAsync = (_, _) =>
+            {
+                if (!cancels)
+                    throw new IOException("Interrupted.");
+                cancellation.Cancel();
+                return Task.CompletedTask;
+            }
+        };
+        var source = WriteColorSource(3);
+        var error = await Record.ExceptionAsync(() =>
+            GlbWorldPipeline.CookWorldAsync(source, published.Directory, options, cancellation.Token));
+
+        Assert.True(cancels ? error is OperationCanceledException : error is IOException, $"Unexpected outcome: {error}");
+        AssertSameBytes(index, File.ReadAllBytes(published.Result.IndexPath!), "published index");
+        Assert.All(before, file => Assert.True(File.Exists(file), file));
+
+        // What the interrupted cook left behind goes away with the next change.
+        var next = await CookColor("out", 4);
+        AssertFiles(next, [.. WorldFiles(published), .. WorldFiles(next)]);
+    }
+
+    [Fact]
+    public async Task ChangedWorld_IsPublishedWhenAnOldFileCannotBeRemoved()
+    {
+        var first = await CookColor("out", 1);
+        await CookColor("out", 2);
+        CookRun third;
+        using (File.Open(AssetPath(first), FileMode.Open, FileAccess.Read, FileShare.Read))
+            third = await CookColor("out", 3);
+
+        // Only Windows refuses to delete an open file.
+        Assert.Equal(OperatingSystem.IsWindows() ? 2 : 3, third.Result.RemovedFiles);
+        Load(third, Assert.Single(third.Result.WorldIndex!.SharedAssets));
+        var fourth = await CookColor("out", 4);
+        AssertFiles(fourth, [.. WorldFiles(third), .. WorldFiles(fourth)]);
+    }
+
+    [Fact]
     public async Task OptimizedWorld_RecordsHashesOfItsOwnFiles()
     {
         var source = GlbReferenceWorldFactory.WriteReferenceWorld(Path.Combine(_root, "reference"));
@@ -410,6 +542,36 @@ public sealed class GlbWorldCookCacheTests : IDisposable
     }
 
     private sealed record CookRun(WorldCookResult Result, string Directory);
+
+    private static GlbSceneSpec ColorWorld(byte color, float roughness) => new("w", [Node("a", 0)], [Mesh("m", Whole(0))],
+        [Material("x") with { Roughness = roughness, BaseColorTextureIndex = 0 }],
+        [new ImportedImage("picture", ImportedImageFormat.Png, GlbReferenceWorldFactory.CreateTinyPng(4, 4, (color, 0, 0, 255), (0, color, 0, 255)))],
+        [new MeshTexture(0, default)]);
+
+    private Task<CookRun> CookColor(string output, byte color, float roughness = 0.9f, bool keepUnused = false) =>
+        Cook(output, ColorWorld(color, roughness), options: new WorldCookOptions { RemoveUnusedFiles = !keepUnused });
+
+    private string WriteColorSource(byte color)
+    {
+        var source = Path.Combine(_root, "src", "w.glb");
+        File.WriteAllBytes(source, GlbSceneWriter.Encode(ColorWorld(color, 0.9f)));
+        return source;
+    }
+
+    /// <summary>The region, model and texture files that the index of a cook names.</summary>
+    private static string[] WorldFiles(CookRun cook) =>
+    [
+        RegionPath(cook), AssetPath(cook),
+        .. Assert.Single(cook.Result.WorldIndex!.SharedAssets).TextureHashes!
+            .Select(hash => Path.Combine(cook.Directory, CookedSharedAssetEntry.GetTextureRelativePath(hash)))
+    ];
+
+    private static void AssertFiles(CookRun cook, string[] expected)
+    {
+        string[] Sort(IEnumerable<string> files) => [.. files.Select(Path.GetFullPath).Distinct().Order(StringComparer.Ordinal)];
+        Assert.Equal(Sort([.. expected, cook.Result.IndexPath!]),
+            Sort(System.IO.Directory.GetFiles(cook.Directory, "*", SearchOption.AllDirectories)));
+    }
 
     private static MeshMaterial Material(string name, float red = 0.3f) => new(name, red, 0.3f, 0.3f, 1f, 0f, 0.9f);
 
