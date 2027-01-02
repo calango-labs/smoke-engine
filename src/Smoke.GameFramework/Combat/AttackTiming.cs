@@ -1,26 +1,39 @@
 namespace Smoke.Combat;
 
-/// <summary>Tracks the anticipation and recovery phases of an attack.</summary>
+/// <summary>Tracks the anticipation and recovery phases of an attack. Drive animation from each phase's remaining and total time.</summary>
 public struct AttackTiming
 {
-    private float _windup;
-    private float _recovery;
+    /// <summary>Whether the attack is still being anticipated.</summary>
+    public readonly bool IsPreparing => WindupRemainingSeconds > 0f;
+    /// <summary>Whether the attacker is still recovering.</summary>
+    public readonly bool IsRecovering => RecoveryRemainingSeconds > 0f;
 
-    public readonly bool IsPreparing => _windup > 0f;
-    public readonly bool IsRecovering => _recovery > 0f;
+    /// <summary>Time left before the attack lands, or 0 when it is not being prepared.</summary>
+    public float WindupRemainingSeconds { get; private set; }
+    /// <summary>Length given to the last <see cref="Begin"/>. It is kept after the phase ends.</summary>
+    public float WindupTotalSeconds { get; private set; }
+    /// <summary>Time left in the recovery, or 0 when there is none.</summary>
+    public float RecoveryRemainingSeconds { get; private set; }
+    /// <summary>Length of the last recovery, including one started by <see cref="Interrupt"/>. It is kept after the phase ends.</summary>
+    public float RecoveryTotalSeconds { get; private set; }
 
-    public void Begin(float seconds) => _windup = seconds;
+    /// <summary>Starts the anticipation phase.</summary>
+    public void Begin(float seconds) => WindupRemainingSeconds = WindupTotalSeconds = seconds;
 
+    /// <summary>Advances the anticipation. Returns true once it has ended.</summary>
     public bool AdvanceWindup(float seconds)
     {
-        _windup = MathF.Max(0f, _windup - seconds);
+        WindupRemainingSeconds = MathF.Max(0f, WindupRemainingSeconds - seconds);
         return !IsPreparing;
     }
 
-    public void Recover(float seconds) => _recovery = seconds;
+    /// <summary>Starts the recovery phase.</summary>
+    public void Recover(float seconds) => RecoveryRemainingSeconds = RecoveryTotalSeconds = seconds;
 
-    public void AdvanceRecovery(float seconds) => _recovery = MathF.Max(0f, _recovery - seconds);
+    /// <summary>Advances the recovery.</summary>
+    public void AdvanceRecovery(float seconds) => RecoveryRemainingSeconds = MathF.Max(0f, RecoveryRemainingSeconds - seconds);
 
+    /// <summary>Cancels an anticipation and starts the given recovery. Without one, advances the current recovery and returns false.</summary>
     public bool Interrupt(float deltaSeconds, float interruptedRecoverySeconds)
     {
         if (!IsPreparing)
@@ -29,7 +42,7 @@ public struct AttackTiming
             return false;
         }
 
-        _windup = 0f;
+        WindupRemainingSeconds = 0f;
         Recover(interruptedRecoverySeconds);
         return true;
     }

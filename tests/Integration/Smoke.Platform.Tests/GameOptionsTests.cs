@@ -138,6 +138,28 @@ public sealed class GameOptionsTests
         }
     }
 
+    [Fact]
+    public async Task RunAsyncCreatesTheGameOnceOnTheCallingThread()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var thread = Environment.CurrentManagedThreadId;
+        var created = new List<int>();
+        Game Create()
+        {
+            created.Add(Environment.CurrentManagedThreadId);
+            throw new NotSupportedException("no window in this test");
+        }
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => Game.RunAsync(Create, static options => options.Window.Width = 0, ct));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Game.RunAsync(Create, cancellationToken: new CancellationToken(true)));
+        Assert.Empty(created);
+
+        await Assert.ThrowsAsync<NotSupportedException>(() => Game.RunAsync(Create, cancellationToken: ct));
+        Assert.Equal([thread], created);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Game.RunAsync(static () => null!, cancellationToken: ct));
+        await Assert.ThrowsAsync<ArgumentNullException>(() => Game.RunAsync((Func<Game>)null!, cancellationToken: ct));
+    }
+
     private sealed class TrackingGame : Game
     {
         public static Action? OnConstructed;
