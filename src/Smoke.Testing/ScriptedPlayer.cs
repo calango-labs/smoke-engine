@@ -14,6 +14,7 @@ namespace Smoke.Testing;
 /// </remarks>
 public sealed class ScriptedPlayer<TGame>(GameTestSession<TGame> session) where TGame : Game
 {
+    private const float SteerSeconds = 0.2f;
     private const float LookSeconds = 0.2f;
     private const float StallSeconds = 1.5f;
     private const int MaxStalls = 3;
@@ -129,7 +130,7 @@ public sealed class ScriptedPlayer<TGame>(GameTestSession<TGame> session) where 
             if (!hasArrived && (mustPlan || step % lookSteps == 0))
             {
                 var ahead = Math.Clamp(pose.Speed * pose.Speed / (2f * controls.Deceleration) + 20f, 30f, 60f);
-                Look(controls, in pose, line, ahead, step == 0 ? 0f : LookSeconds);
+                Look(controls, in pose, line, ahead, step == 0 ? 0f : LookSeconds, shape, heading, trip.Waited);
                 if (_path.Count > 0)
                     at = NearestIndex(position, at);
                 if (mustPlan || _path.Count == 0 || IsBlocked(at, position, heading, in shape, controls.Clearance) ||
@@ -150,8 +151,9 @@ public sealed class ScriptedPlayer<TGame>(GameTestSession<TGame> session) where 
 
             var intent = hasArrived || _path.Count == 0
                 ? new DriveIntent(0f, Throttle(0f, pose.Speed), 0f)
-                : Track(controls, in shape, position, heading, pose.Speed, ref at);
-            trip.Waited = mustPlan ? trip.Waited + trip.StepSeconds : 0f;
+                : Track(controls, in shape, position, heading, pose.Speed, trip.Waited, ref at);
+            var yields = !hasArrived && _map.HasMoving && _path.Count > 0 && intent.TargetSpeed == 0f && MathF.Abs(pose.Speed) < 0.5f;
+            trip.Waited = mustPlan || yields ? trip.Waited + trip.StepSeconds : 0f;
             controls.Apply(session, intent);
             session.StepFrame(trip.StepSeconds);
 
@@ -315,7 +317,7 @@ public sealed class ScriptedPlayer<TGame>(GameTestSession<TGame> session) where 
         return null;
     }
 
-    private void Look(DriveControls<TGame> controls, in PlayerPose pose, RouteLine line, float ahead, float elapsed)
+    private void Look(DriveControls<TGame> controls, in PlayerPose pose, RouteLine line, float ahead, float elapsed, DriveShape shape, float heading, float waited)
     {
         var margin = new Vector2(MathF.Max(10f, 2.5f * controls.MinTurningRadius) + controls.Length);
         var (min, max) = line.Bounds(ahead + 10f);
@@ -323,7 +325,8 @@ public sealed class ScriptedPlayer<TGame>(GameTestSession<TGame> session) where 
         max = Vector2.Max(max, Flat(pose.Position)) + margin;
         _map.Collect(session.Game, controls, in pose, MathF.Min(ahead + 10f + margin.X, (max - min).Length()), elapsed);
         _map.Obstacles.AddRange(_unseen);
-        _map.Measure(min, max, DrivePlanner.CellSize);
+        var position = Flat(pose.Position);
+        _map.Measure(min, max, DrivePlanner.CellSize, waited < controls.MaxWaitSeconds ? obstacle => YieldsTo(controls, in obstacle, in shape, position, heading) : null);
     }
 
     private bool TryPlan(Vector2 position, float heading, RouteLine line, float ahead, float arriveDistance, in DriveShape shape,
@@ -367,11 +370,10 @@ public sealed class ScriptedPlayer<TGame>(GameTestSession<TGame> session) where 
         return nearest;
     }
 
-    private DriveIntent Track(DriveControls<TGame> controls, in DriveShape shape, Vector2 position, float heading, float speed, ref int at)
+    private DriveIntent Track(DriveControls<TGame> controls, in DriveShape shape, Vector2 position, float heading, float speed, float waited, ref int at)
     {
         at = NearestIndex(position, at);
         var gear = _path[at].Gear;
-        var forward = DrivePlanner.Direction(heading);
         var end = at;
         while (end + 1 < _path.Count && _path[end + 1].Gear == gear)
             end++;
@@ -394,20 +396,84 @@ public sealed class ScriptedPlayer<TGame>(GameTestSession<TGame> session) where 
             target = MathF.Min(target, MathF.Sqrt(limit * limit + 2f * controls.Deceleration * (i - at)));
         }
 
-        // Aim at a point on the path ahead and take the circle that leads there.
-        var reach = Math.Clamp(2.5f + 0.5f * MathF.Abs(speed), 2.5f, 9f);
-        var aim = _path[end].Position + endDirection * MathF.Max(0f, reach - MathF.Max(0f, left));
-        for (var i = at; i <= end; i++)
-            if (Vector2.Distance(_path[i].Position, position) >= reach && Vector2.Dot(_path[i].Position - position, forward) * gear > 0f)
-            {
-                aim = _path[i].Position;
-                break;
-            }
-        var offset = aim - position;
-        var side = Vector2.Dot(offset, new(-forward.Y, forward.X));
-        var steer = Math.Clamp(2f * side / MathF.Max(1f, offset.LengthSquared()) * shape.TurningRadius, -1f, 1f);
+        if (gear > 0 && _map.HasMoving && waited < controls.MaxWaitSeconds)
+            target = MathF.Min(target, YieldSpeed(controls, in shape, position, heading, MathF.Max(0f, speed), at, end));
+
+        // Take the curve of the path, a little early because the wheels need time to turn, and correct what is off.
+        var tangent = DrivePlanner.Direction(_path[at].Heading);
+        var rear = position - DrivePlanner.Direction(heading) * shape.RearAxle;
+        var pathRear = _path[at].Position - tangent * shape.RearAxle;
+        var along = Vector2.Dot(rear - pathRear, tangent);
+        var bend = _path[along * gear > 0f ? Math.Min(at + 1, end) : at].Curvature;
+        var pathHeading = _path[at].Heading + bend * along;
+        var onPath = pathRear + DrivePlanner.Direction(_path[at].Heading + bend * along * 0.5f) * along;
+        var aside = Vector2.Dot(rear - onPath, new(-tangent.Y, tangent.X));
+        var turned = MathF.IEEERemainder(heading - pathHeading, MathF.Tau);
+        var early = at + (int)MathF.Round(MathF.Abs(along) * (along * gear > 0f ? 1f : -1f) + 0.5f + SteerSeconds * MathF.Abs(speed));
+        var curvature = early > end ? 0f : _path[Math.Max(at, early)].Curvature;
+        var settle = 1.2f + 0.35f * MathF.Abs(speed);
+        curvature -= aside / (settle * settle) + 2f * gear * turned / settle;
+        var steer = Math.Clamp(curvature * shape.TurningRadius, -1f, 1f);
         target *= gear;
         return new(steer, Throttle(target, speed), target);
+    }
+
+    /// <summary>The speed that stops before what crosses the path, or no limit when the vehicle gets through before or after it.</summary>
+    private float YieldSpeed(DriveControls<TGame> controls, in DriveShape shape, Vector2 position, float heading, float speed, int at, int end)
+    {
+        var horizon = YieldHorizon(controls);
+        var needed = shape.Width * 0.5f + controls.Clearance;
+        var limit = float.PositiveInfinity;
+        foreach (var obstacle in _map.Obstacles)
+        {
+            if (!YieldsTo(controls, in obstacle, in shape, position, heading))
+                continue;
+            var stop = -1;
+            var meets = false;
+            for (var i = at; i <= end && !meets; i++)
+            {
+                var distance = (float)(i - at);
+                if (distance > horizon * controls.MaxSpeed)
+                    break;
+                if (stop < 0 && Crosses(in obstacle, _path[i].Position, _path[i].Heading, in shape, needed, 0f, horizon))
+                    stop = i;
+                meets = stop >= 0 && Crosses(in obstacle, _path[i].Position, _path[i].Heading, in shape, needed,
+                    TravelTime(distance, speed, 3f, controls.MaxSpeed) - 0.5f, TravelTime(distance, speed, 1f, MathF.Max(speed, 4f)) + 0.7f);
+            }
+            if (meets)
+                limit = MathF.Min(limit, MathF.Sqrt(2f * controls.Deceleration * MathF.Max(0f, stop - at - 1.5f)));
+        }
+        return limit;
+
+        static float TravelTime(float distance, float speed, float acceleration, float top)
+        {
+            var toTop = MathF.Max(0f, top - speed) / acceleration;
+            var covered = (speed + top) * 0.5f * toTop;
+            return distance > covered ? toTop + (distance - covered) / top
+                : (MathF.Sqrt(speed * speed + 2f * acceleration * distance) - speed) / acceleration;
+        }
+    }
+
+    private static float YieldHorizon(DriveControls<TGame> controls) => controls.MaxSpeed / controls.Deceleration + 1.5f;
+
+    /// <summary>Waiting helps against what crosses the way, and not against what comes to where the vehicle is.</summary>
+    private static bool YieldsTo(DriveControls<TGame> controls, in Footprint obstacle, in DriveShape shape, Vector2 position, float heading) =>
+        obstacle.Velocity != Vector2.Zero &&
+        !Crosses(in obstacle, position, heading, in shape, shape.Width * 0.5f + controls.Clearance / 3f, 0f, YieldHorizon(controls));
+
+    private static bool Crosses(in Footprint obstacle, Vector2 position, float heading, in DriveShape shape, float needed, float from, float to)
+    {
+        from = MathF.Max(0f, from);
+        var axis = DrivePlanner.Direction(heading) * MathF.Max(0f, shape.Length - shape.Width) * 0.5f;
+        var steps = 1 + (int)MathF.Ceiling(obstacle.Velocity.Length() * MathF.Max(0f, to - from) / 0.5f);
+        for (var step = 0; step <= steps; step++)
+        {
+            var travel = obstacle.Velocity * (from + (to - from) * step / steps);
+            for (var part = -2; part <= 2; part++)
+                if (obstacle.Distance(position + axis * (part * 0.5f) - travel) < needed)
+                    return true;
+        }
+        return false;
     }
 
     private static float Throttle(float target, float speed) =>

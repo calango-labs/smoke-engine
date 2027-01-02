@@ -2,6 +2,7 @@ using Smoke.Navigation;
 using Smoke.Physics;
 using Smoke.Platform;
 using Smoke.Testing;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Numerics;
 using Xunit;
@@ -98,9 +99,7 @@ public sealed class ScriptedPlayerTests(ITestOutputHelper output)
     private static DriveControls<Road> Keys(GameTestSession<Road> session) =>
         DriveControls<Road>.FromVehicle(session, static game => game.Truck) with
         {
-            Physics = static game => game.World,
-            // The driver still brushes cars at some places with any radius, so these places are checked with a fixed one.
-            MinTurningRadius = 5.5f
+            Physics = static game => game.World
         };
 
     private static void Hold<T>(GameTestSession<T> session, KeyCode key, bool down) where T : Game
@@ -153,18 +152,35 @@ public sealed class ScriptedPlayerTests(ITestOutputHelper output)
         Assert.False(session.Keyboard.IsDown(KeyCode.W) || session.Keyboard.IsDown(KeyCode.S));
     }
 
-    [Theory]
-    [InlineData(-10f, -1.9f, 0f)]
-    [InlineData(-10f, 1.5f, 0.6f)]
-    [InlineData(5f, 0.9f, 1.4f)]
-    public async Task SameScriptAvoidsAWreckPlacedLater(float x, float z, float yaw)
+    [Fact]
+    public async Task SameScriptPassesOrStopsAtAWreckPlacedAnywhereWithoutTouchingIt()
     {
-        await using var session = await StartRoad();
-        session.Game.Car(x, z, yaw);
-        Assert.True(new ScriptedPlayer<Road>(session) { Drive = Keys(session) }.DriveTo(Home, WayHome));
-        output.WriteLine($"{session.TotalSimulatedSeconds:F1} s, hardest {session.Game.HardestHit:F2} at {session.Game.HitAt}");
-        Assert.InRange(session.Game.HardestHit, 0f, 0.6f);
-        Assert.Equal(0, session.Game.Touches);
+        var places = from x in new[] { -10f, 5f }
+                     from z in new[] { -2.2f, -1.4f, -0.6f, 0.2f, 1f, 1.8f }
+                     from yaw in new[] { 0f, 0.5f, 1f, 1.5f }
+                     select (X: x, Z: z, Yaw: yaw);
+        var problems = new ConcurrentBag<string>();
+        var closed = new ConcurrentBag<(float X, float Z, float Yaw)>();
+        var options = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount / 2), CancellationToken = TestContext.Current.CancellationToken };
+        await Parallel.ForEachAsync(places, options, async (place, _) =>
+        {
+            await using var session = await StartRoad();
+            session.Game.Car(place.X, place.Z, place.Yaw);
+            try
+            {
+                Assert.True(new ScriptedPlayer<Road>(session) { Drive = Keys(session) }.DriveTo(Home, WayHome));
+            }
+            catch (SimulationExpectationException error) when (error.FailureKind == SimulationWaitFailureKind.NoPath)
+            {
+                closed.Add(place);
+            }
+            if (session.Game.Touches > 0 || session.Game.HardestHit > 0.6f)
+                problems.Add($"{place}: {session.Game.Touches} touches, hardest {session.Game.HardestHit:F2} at {session.Game.HitAt}");
+        });
+        output.WriteLine($"Too narrow: {string.Join(", ", closed.Order())}");
+        Assert.Empty(problems);
+        // A wreck across the middle of the road leaves no side wide enough.
+        Assert.All(closed, static place => Assert.True(place.Z == 0.2f && place.Yaw >= 1f, $"{place} is wide enough"));
     }
 
     [Fact]
@@ -180,16 +196,22 @@ public sealed class ScriptedPlayerTests(ITestOutputHelper output)
     [Fact]
     public async Task TruckWaitsForOrPassesBehindWhatCrossesTheRoad()
     {
-        await using var session = await StartRoad();
-        var game = session.Game;
-        game.Crossing = game.World.AddKinematicBox(new(2f, 1.8f, 3f), new(0f, 0.9f, 12f), Quaternion.Identity);
-        var player = new ScriptedPlayer<Road>(session) { Drive = Keys(session) };
-        Assert.False(player.DriveTo(Home, WayHome, until: static g => g.Truck.State.Position.X < 28f));
-        game.CrossingSpeed = 3f;
-        Assert.True(player.DriveTo(Home, [new(-70f, 0f, 0f)]));
-        output.WriteLine($"{session.TotalSimulatedSeconds:F1} s, hardest {game.HardestHit:F2} at {game.HitAt}");
-        Assert.InRange(game.HardestHit, 0f, 0.6f);
-        Assert.Equal(0, game.Touches);
+        var crossings = from speed in new[] { 1.5f, 2f, 2.5f, 3f, 3.5f, 4f } from truckAt in new[] { 20f, 24f, 28f, 32f } select (Speed: speed, TruckAt: truckAt);
+        var problems = new ConcurrentBag<string>();
+        var options = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount / 2), CancellationToken = TestContext.Current.CancellationToken };
+        await Parallel.ForEachAsync(crossings, options, async (crossing, _) =>
+        {
+            await using var session = await StartRoad();
+            var game = session.Game;
+            game.Crossing = game.World.AddKinematicBox(new(2f, 1.8f, 3f), new(0f, 0.9f, 12f), Quaternion.Identity);
+            var player = new ScriptedPlayer<Road>(session) { Drive = Keys(session) };
+            Assert.False(player.DriveTo(Home, WayHome, until: g => g.Truck.State.Position.X < crossing.TruckAt));
+            game.CrossingSpeed = crossing.Speed;
+            Assert.True(player.DriveTo(Home, [new(-70f, 0f, 0f)]));
+            if (game.Touches > 0 || game.HardestHit > 0.6f)
+                problems.Add($"{crossing}: {game.Touches} touches, hardest {game.HardestHit:F2} at {game.HitAt}");
+        });
+        Assert.Empty(problems);
     }
 
     [Fact]

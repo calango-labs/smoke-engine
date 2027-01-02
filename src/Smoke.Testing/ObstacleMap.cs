@@ -76,7 +76,8 @@ internal sealed class ObstacleMap : IColliderGeometryVisitor
         }
     }
 
-    public void Measure(Vector2 min, Vector2 max, float cell)
+    /// <param name="skip">Leaves out what the player waits for instead of going around it.</param>
+    public void Measure(Vector2 min, Vector2 max, float cell, Predicate<Footprint>? skip = null)
     {
         _origin = min;
         _cell = cell;
@@ -87,6 +88,8 @@ internal sealed class ObstacleMap : IColliderGeometryVisitor
         _clearance.AsSpan(0, Width * Height).Fill(MaxDistance);
         foreach (var obstacle in Obstacles)
         {
+            if (skip?.Invoke(obstacle) == true)
+                continue;
             // What moves occupies the places it reaches soon.
             var travel = obstacle.Velocity * LookAheadSeconds;
             var stops = 1 + (int)MathF.Ceiling(travel.Length() / 0.75f);

@@ -71,8 +71,11 @@ internal sealed class DrivePlanner
             for (var half = 0; half < 2; half++)
             {
                 var travel = gear * StepLength * 0.5f;
+                // The rear axle follows the curve, and the front swings out.
+                position -= Direction(direction) * shape.RearAxle;
                 position += Direction(direction + curvature * travel * 0.5f) * travel;
                 direction += curvature * travel;
+                position += Direction(direction) * shape.RearAxle;
                 tightest = MathF.Min(tightest, Clearance(map, position, direction, in shape));
             }
             if (tightest < needed && !(tightest >= startClearance && Vector2.Distance(position, start) < 4f))
@@ -97,7 +100,7 @@ internal sealed class DrivePlanner
         static float PlannedRadius(in DriveShape shape) => shape.TurningRadius * 1.15f;
     }
 
-    /// <summary>Space between the centre line of the vehicle and the nearest obstacle.</summary>
+    /// <summary>Half of the width plus the space between the body and the nearest obstacle.</summary>
     public static float Clearance(ObstacleMap map, Vector2 position, float heading, in DriveShape shape)
     {
         var reach = MathF.Max(0f, shape.Length * 0.5f - shape.Width * 0.35f);
@@ -106,7 +109,13 @@ internal sealed class DrivePlanner
         var clearance = float.PositiveInfinity;
         for (var i = 0; i < count; i++)
             clearance = MathF.Min(clearance, map.ClearanceAt(position + direction * (count == 1 ? 0f : reach * (2f * i / (count - 1f) - 1f))));
-        return clearance;
+        // The circles along the centre line leave out the corners.
+        var front = direction * (shape.Length * 0.5f);
+        var side = new Vector2(-direction.Y, direction.X) * (shape.Width * 0.5f);
+        var corners = MathF.Min(
+            MathF.Min(map.ClearanceAt(position + front + side), map.ClearanceAt(position + front - side)),
+            MathF.Min(map.ClearanceAt(position - front + side), map.ClearanceAt(position - front - side)));
+        return MathF.Min(clearance, corners + shape.Width * 0.5f);
     }
 
     public static Vector2 Direction(float heading)
@@ -123,4 +132,8 @@ internal sealed class DrivePlanner
     }
 }
 
-internal readonly record struct DriveShape(float Length, float Width, float TurningRadius, bool CanReverse);
+internal readonly record struct DriveShape(float Length, float Width, float TurningRadius, bool CanReverse)
+{
+    /// <summary>Distance from the centre back to the rear axle, where most cars have it.</summary>
+    public float RearAxle => Length * 0.29f;
+}
