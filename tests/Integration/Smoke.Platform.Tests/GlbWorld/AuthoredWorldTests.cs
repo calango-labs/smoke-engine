@@ -238,6 +238,55 @@ public sealed class AuthoredWorldTests
     }
 
     [Fact]
+    public async Task Remove_TakesTheVisualAndTheCollider()
+    {
+        using var fixture = await CookYardAsync();
+        var world = await AuthoredWorld.LoadAsync(fixture.IndexPath, Token);
+        var scene = new GameScene();
+        using var physics = CreatePhysics();
+        Assert.False(world.Remove(IdLedge));
+        world.Populate(scene, physics);
+
+        Assert.True(world.Remove(IdLedge));
+
+        Assert.Equal(0f, SurfaceHeight(physics, 5f, 2.5f)!.Value, 3);
+        Assert.Equal(4, scene.EntityCount);
+        Assert.False(world.TryGetEntity(IdLedge, out _));
+        Assert.False(world.Remove(IdLedge));
+        // An object without anything in the scene, and one that the cook never saw.
+        Assert.False(world.Remove(IdSpawn));
+        Assert.False(world.Remove("nope"));
+        Assert.Equal(1f, SurfaceHeight(physics, GhostCenter.X, GhostCenter.Z)!.Value, 3);
+    }
+
+    [Fact]
+    public async Task Unpopulate_EmptiesSceneAndPhysicsSoTheWorldCanReturn()
+    {
+        using var fixture = await CookYardAsync();
+        var world = await AuthoredWorld.LoadAsync(fixture.IndexPath, Token);
+        var scene = new GameScene();
+        using var physics = CreatePhysics();
+        world.Unpopulate();
+
+        for (var visit = 0; visit < 2; visit++)
+        {
+            world.Populate(scene, physics);
+            Assert.Equal(5, scene.EntityCount);
+            Assert.Equal(1f, SurfaceHeight(physics, 5f, 2.5f)!.Value, 3);
+            // The game can also take an entity out by itself.
+            Assert.True(world.TryGetEntity(IdCrateA, out var crate));
+            scene.Remove(crate);
+            Assert.False(world.TryGetEntity(IdCrateA, out _));
+
+            world.Unpopulate();
+
+            Assert.Equal(0, scene.EntityCount);
+            Assert.Null(SurfaceHeight(physics, 5f, 2.5f));
+            Assert.Null(SurfaceHeight(physics, 0f, 0f));
+        }
+    }
+
+    [Fact]
     public async Task Populate_SecondCallThrows()
     {
         using var fixture = await CookYardAsync();
