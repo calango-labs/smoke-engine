@@ -264,8 +264,6 @@ internal sealed class RecordingViewportRenderer : IViewportRenderer
     public bool CanResize { get; set; } = true;
     public int Resizes { get; private set; }
     public int Uploads => _uploads;
-    public List<(Vector3 Min, Vector3 Max)> SceneBounds { get; } = [];
-    public void SetSceneBounds(Vector3 boundsMin, Vector3 boundsMax) => SceneBounds.Add((boundsMin, boundsMax));
     /// <summary>The instances that each static batch holds now, without the removed batches.</summary>
     public Dictionary<int, List<ViewportMeshInstance>> Resident { get; } = [];
     public IEnumerable<ViewportMeshInstance> Visible => Resident.Values.SelectMany(static batch => batch).Where(static pose => pose.Visible);
@@ -293,7 +291,8 @@ internal sealed class RecordingViewportRenderer : IViewportRenderer
     public ViewportAtmosphere? Atmosphere { get; set; }
     public DirectionalLight Light { get; set; }
     public void SetBatchPreview(string name, Vector3 boundsMin, Vector3 boundsMax) => Preview = (boundsMin, boundsMax);
-    public void SetLocalLights(ReadOnlySpan<LocalLight> lights) { }
+    public LocalLight[] LocalLights { get; private set; } = [];
+    public void SetLocalLights(ReadOnlySpan<LocalLight> lights) => LocalLights = lights.ToArray();
     public void SetMesh(MeshData mesh, ReadOnlyMemory<RgbaTextureImage> images = default, ReadOnlyMemory<MeshTexture> textures = default) { }
     public void SetMeshInstances(ReadOnlySpan<ViewportMeshInstance> instances, Vector3 boundsMin, Vector3 boundsMax) { }
     public void SetMeshInstance(int index, ViewportMeshInstance instance) { }

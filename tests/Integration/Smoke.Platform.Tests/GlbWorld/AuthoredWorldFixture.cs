@@ -88,7 +88,7 @@ internal sealed class AuthoredWorldFixture : IDisposable
             return path;
         }, new() { Lods = [new(0.3f, 0.5f), new(0.1f, 0.15f)] });
 
-    /// <summary>Two regions that each hold one empty node with the same semantic ID.</summary>
+    /// <summary>Two regions that each hold one empty node with the same semantic ID, and a solid block of one shared mesh. The east region is at X = 30.</summary>
     public static Task<AuthoredWorldFixture> CookDuplicateIdAsync(string semanticId) =>
         CookAsync(source =>
         {
@@ -97,7 +97,11 @@ internal sealed class AuthoredWorldFixture : IDisposable
                 GlbSceneWriter.Write(Path.Combine(source, $"{region}.glb"),
                     new GlbSceneSpec(
                     region,
-                    [Node(semanticId), Node($"{region}.block", mesh: 0)],
+                    [
+                        Node(semanticId, translation: new(region == "east" ? 30f : 0f, 0.5f, 0f)),
+                        Node($"{region}.block", mesh: 0, translation: new(region == "east" ? 30f : 0f, 0.5f, 0f),
+                            extras: [ImportedExtraProperty.FromBoolean("collision", true)])
+                    ],
                     [GlbReferenceWorldFactory.CreateBoxMesh("Unit", Vector3.One, 0)],
                     [new MeshMaterial("Stone", 0.6f, 0.6f, 0.6f, 1f, 0f, 0.9f)]));
             }

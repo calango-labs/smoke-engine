@@ -76,6 +76,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             }
         }
         _skinnedBatches.Add(handle, batch);
+        IncludeShadowBounds(instances, batch.TransformedBounds);
         _shadowCascadeCache.InvalidateAll();
         return handle;
     }
@@ -118,6 +119,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             }
         }
         _skinnedBatches.Add(handle, batch);
+        IncludeShadowBounds(instances, batch.TransformedBounds);
         _shadowCascadeCache.InvalidateAll();
         return handle;
     }
@@ -161,6 +163,7 @@ public sealed unsafe partial class VulkanViewportRenderer
         for (var index = 0; index < instances.Length; index++)
             instances[index] = ValidateInstance(poses[index], nameof(poses));
         batch.Replace(instances, new BoundingBox3(boundsMin, boundsMax));
+        IncludeShadowBounds(instances, batch.TransformedBounds);
         _shadowCascadeCache.InvalidateAll();
         return true;
     }
@@ -182,6 +185,8 @@ public sealed unsafe partial class VulkanViewportRenderer
         if ((uint)index >= (uint)batch.Instances.Length)
             throw new ArgumentOutOfRangeException(nameof(index));
         SetPreparedInstance(in batch.Bounds, ref batch.Instances[index], ref batch.TransformedBounds[index], instance);
+        if (instance.Visible)
+            _shadowBounds.Include(in batch.TransformedBounds[index]);
         if (!instance.Visible || instance.Opacity == 0)
             batch.LastColorFrame[index] = 0;
         batch.SimdBounds?.Set(index, in batch.TransformedBounds[index]);

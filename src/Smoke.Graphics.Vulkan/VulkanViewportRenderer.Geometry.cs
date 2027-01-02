@@ -53,10 +53,13 @@ public sealed unsafe partial class VulkanViewportRenderer
     }
 
     private bool AreAllInFlightFencesSignaled() =>
-        _frameSync.AreAllInFlightFencesSignaled(_vk!, _device);
+        !_uploadedSinceLastFrame && _frameSync.AreAllInFlightFencesSignaled(_vk!, _device);
 
-    private void WaitAllInFlightFences(string operation = "vkWaitForFences(all)") =>
+    private void WaitAllInFlightFences(string operation = "vkWaitForFences(all)")
+    {
         _frameSync.WaitAllInFlightFences(_vk!, _device, operation);
+        WaitForUploadsSinceLastFrame();
+    }
 
     /// <summary>Releases geometry that no longer needs to be drawn, without waiting for frames in flight.</summary>
     /// <remarks>Frames submitted earlier may still read the geometry. When all in-flight fences are signalled nothing
@@ -231,6 +234,11 @@ public sealed unsafe partial class VulkanViewportRenderer
                 uploadCommand = default;
                 staging.Clear();
             }
+            else if (TrySubmitWithoutWaiting(uploadCommand, staging))
+            {
+                uploadCommand = default;
+                staging = [];
+            }
             else
             {
                 SubmitMeshUploads(&uploadCommand, 1, ref _uploadFence);
@@ -281,7 +289,11 @@ public sealed unsafe partial class VulkanViewportRenderer
         return new BoundingBox3(minimum - margin, maximum + margin);
     }
 
-    private void FitBounds(Vector3 minimum, Vector3 maximum) => _previewCamera.FitBounds(minimum, maximum);
+    private void FitBounds(Vector3 minimum, Vector3 maximum)
+    {
+        _previewCamera.FitBounds(minimum, maximum);
+        _shadowBounds = new(minimum, maximum);
+    }
 
     private void CreateBuffer(ulong size, BufferUsageFlags usage, MemoryPropertyFlags memoryProperties, ref GpuBuffer buffer,
         bool suballocate = false) =>

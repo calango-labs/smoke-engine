@@ -128,8 +128,6 @@ public sealed partial class VisualVulkanCaptureTests
             var reused = name switch
             {
                 "occluder" => 0,
-                // The scene lies behind the camera, which leaves no cascade to select for.
-                "turn camera" => 1,
                 _ => 1 + SelectionReuseApplication.Cascades
             };
             foreach (var later in frames[1..])

@@ -6,41 +6,48 @@ using Smoke.Hosting;
 using Smoke.Physics;
 using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
-using System.Text.Json;
 
 namespace Smoke;
 
-/// <summary>A cooked GLB world held in memory, ready to fill one <see cref="GameScene"/>. Not thread-safe.</summary>
-/// <remarks>Load it in <c>LoadAsync</c>, away from the game loop. Populating a scene that is already drawn uploads every model on the next draw.</remarks>
+/// <summary>The objects of a cooked GLB world, or of one of its regions, held in memory to fill a <see cref="GameScene"/>. Not thread-safe.</summary>
+/// <remarks>
+/// Load it in <c>LoadAsync</c>, away from the game loop. Populating a scene that is already drawn uploads every new model on the next draws.
+/// <see cref="AuthoredWorldRegions"/> loads the regions of a large world one by one.
+/// </remarks>
 public sealed class AuthoredWorld
 {
     private const string VisibleKey = "visible";
     private const string CastsShadowKey = "castsShadow";
     private const string LodDistanceKey = "lodDistance";
 
-    private readonly record struct WorldObject(CookedRegionEntity Data, bool Visible, bool CastsShadow, float[] LodDistances);
+    internal readonly record struct WorldObject(CookedRegionEntity Data, bool Visible, bool CastsShadow, float[] LodDistances);
+
+    /// <summary>What an object added to the scene and the physics world.</summary>
+    private record struct Placement(Entity Entity, PhysicsStaticId? Collider);
 
     private readonly string _indexPath;
     private readonly List<WorldObject> _objects;
-    private readonly Dictionary<string, CookedRegionEntity> _byId;
+    private readonly Dictionary<string, int> _indexById;
     private readonly Dictionary<string, MeshVisual> _visuals;
-    private readonly Dictionary<string, Entity> _entities = new(StringComparer.Ordinal);
     private bool _populating;
-    private bool _populated;
+    // One per object while populated.
+    private Placement[]? _placements;
+    private GameScene? _scene;
+    private PhysicsWorld? _physics;
 
-    private AuthoredWorld(
+    internal AuthoredWorld(
         string indexPath,
         List<WorldObject> objects,
-        Dictionary<string, CookedRegionEntity> byId,
+        Dictionary<string, int> indexById,
         Dictionary<string, MeshVisual> visuals)
     {
         _indexPath = indexPath;
         _objects = objects;
-        _byId = byId;
+        _indexById = indexById;
         _visuals = visuals;
     }
 
-    /// <summary>Reads the world index, every region and every shared asset on a worker thread.</summary>
+    /// <summary>Reads the world index, every region and the assets they use on a worker thread.</summary>
     /// <param name="indexPath">Path of the cooked <c>world.smworld.json</c>.</param>
     /// <param name="cancellationToken">Checked between files.</param>
     /// <exception cref="FileNotFoundException">A cooked file is missing.</exception>
@@ -49,7 +56,7 @@ public sealed class AuthoredWorld
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(indexPath);
         var fullPath = Path.GetFullPath(indexPath);
-        return Task.Run(() => Load(fullPath, cancellationToken), cancellationToken);
+        return Task.Run(() => AuthoredWorldRegions.Open(fullPath, cancellationToken).LoadAll(cancellationToken), cancellationToken);
     }
 
     /// <summary>Returns the object with this semantic ID, from any region.</summary>
@@ -62,14 +69,16 @@ public sealed class AuthoredWorld
     public bool TryGetObject(string semanticId, [NotNullWhen(true)] out CookedRegionEntity? obj)
     {
         ArgumentNullException.ThrowIfNull(semanticId);
-        return _byId.TryGetValue(semanticId, out obj);
+        obj = _indexById.TryGetValue(semanticId, out var index) ? _objects[index].Data : null;
+        return obj is not null;
     }
 
-    /// <summary>Finds the scene entity of an object with a mesh and a semantic ID. False before <see cref="Populate"/>.</summary>
+    /// <summary>Finds the scene entity of an object with a mesh and a semantic ID. False before <see cref="Populate"/> and once the object was removed.</summary>
     public bool TryGetEntity(string semanticId, out Entity entity)
     {
         ArgumentNullException.ThrowIfNull(semanticId);
-        return _entities.TryGetValue(semanticId, out entity);
+        entity = _placements is { } placements && _indexById.TryGetValue(semanticId, out var index) ? placements[index].Entity : default;
+        return entity.IsValid;
     }
 
     /// <summary>Adds every mesh object to <paramref name="scene"/> and its cooked colliders to <paramref name="physics"/>.</summary>
@@ -99,25 +108,26 @@ public sealed class AuthoredWorld
     /// Returns the <see cref="MeshVisual.MaxDrawDistance"/> of an object with a mesh, or zero to draw it at any distance. Null draws
     /// every object at any distance.
     /// </param>
-    /// <exception cref="InvalidOperationException">Already populated, or a rejected collider.</exception>
+    /// <exception cref="InvalidOperationException">Already populated without an <see cref="Unpopulate"/> since, or a rejected collider.</exception>
     public void Populate(GameScene scene, PhysicsWorld? physics = null, Predicate<CookedRegionEntity>? hasStaticCollider = null,
         Func<CookedRegionEntity, float>? maxDrawDistance = null)
     {
         ArgumentNullException.ThrowIfNull(scene);
-        if (_populated || _populating)
-            throw new InvalidOperationException("An AuthoredWorld can only be populated once.");
+        if (_placements is not null || _populating)
+            throw new InvalidOperationException("The AuthoredWorld already fills a scene. Call Unpopulate first.");
 
         _populating = true;
         try
         {
-            List<CookedRegionEntity>? solids = null;
+            List<int>? solids = null;
             if (physics is not null)
             {
                 solids = [];
-                foreach (var item in _objects)
+                for (var i = 0; i < _objects.Count; i++)
                 {
-                    if ((item.Data.Collider is not null || item.Data.HasMeshCollider) && (hasStaticCollider is null || hasStaticCollider(item.Data)))
-                        solids.Add(item.Data);
+                    var data = _objects[i].Data;
+                    if ((data.Collider is not null || data.HasMeshCollider) && (hasStaticCollider is null || hasStaticCollider(data)))
+                        solids.Add(i);
                 }
             }
 
@@ -134,12 +144,12 @@ public sealed class AuthoredWorld
                 }
             }
 
-
+            var placements = new Placement[_objects.Count];
             if (solids is not null)
-                AddColliders(physics!, solids, _visuals);
+                AddColliders(physics!, solids, placements);
 
-            _populated = true;
-            AddVisuals(scene, drawDistances);
+            (_scene, _physics, _placements) = (scene, physics, placements);
+            AddVisuals(scene, drawDistances, placements);
         }
         finally
         {
@@ -147,8 +157,41 @@ public sealed class AuthoredWorld
         }
     }
 
-    private static void AddColliders(PhysicsWorld physics, List<CookedRegionEntity> solids,
-        Dictionary<string, MeshVisual> visuals)
+    /// <summary>
+    /// Takes one object out of the scene and its collider out of the physics world, such as a crate that breaks.
+    /// </summary>
+    /// <returns>False if no populated object has the ID, or it was already removed.</returns>
+    public bool Remove(string semanticId)
+    {
+        ArgumentNullException.ThrowIfNull(semanticId);
+        return _placements is not null && _indexById.TryGetValue(semanticId, out var index) && Remove(index);
+    }
+
+    /// <summary>
+    /// Takes every remaining object and collider out of the scene and physics world given to <see cref="Populate"/>, which can then be called again.
+    /// Call it before disposing the physics world. Does nothing when not populated.
+    /// </summary>
+    /// <remarks>The models stay uploaded for later use. <see cref="GameScene.RemoveUnusedVisuals"/> releases them.</remarks>
+    public void Unpopulate()
+    {
+        if (_placements is not { } placements)
+            return;
+        for (var i = 0; i < placements.Length; i++)
+            Remove(i);
+        (_scene, _physics, _placements) = (null, null, null);
+    }
+
+    private bool Remove(int index)
+    {
+        var (entity, collider) = _placements![index];
+        if (collider is { } id)
+            _physics!.RemoveStatic(id);
+        _placements[index] = default;
+        // The game may have taken the entity out of the scene itself.
+        return entity.IsValid && _scene!.Remove(entity) || collider is not null;
+    }
+
+    private void AddColliders(PhysicsWorld physics, List<int> solids, Placement[] placements)
     {
         // Throws ObjectDisposedException for a disposed world, even with nothing to add.
         physics.RemoveStatics([]);
@@ -159,10 +202,10 @@ public sealed class AuthoredWorld
         {
             for (; count < added.Length; count++)
             {
-                var data = solids[count];
+                var data = _objects[solids[count]].Data;
                 if (data.HasMeshCollider)
                 {
-                    added[count] = AddMeshCollider(physics, data, visuals[data.AssetHash!].Mesh);
+                    added[count] = AddMeshCollider(physics, data, _visuals[data.AssetHash!].Mesh);
                 }
                 else
                 {
@@ -177,8 +220,10 @@ public sealed class AuthoredWorld
         {
             physics.RemoveStatics(added.AsSpan(0, count));
             throw new InvalidOperationException(
-                $"Could not add the collider of {Describe(solids[count])}; no colliders were kept.", ex);
+                $"Could not add the collider of {Describe(_objects[solids[count]].Data)}; no colliders were kept.", ex);
         }
+        for (var i = 0; i < added.Length; i++)
+            placements[solids[i]].Collider = added[i];
     }
 
     // Validate rejects reflected scales, so scaling the vertices keeps the winding.
@@ -193,7 +238,7 @@ public sealed class AuthoredWorld
             surfaceTag: data.SurfaceTag);
     }
 
-    private void AddVisuals(GameScene scene, float[]? drawDistances)
+    private void AddVisuals(GameScene scene, float[]? drawDistances, Placement[] placements)
     {
         for (var i = 0; i < _objects.Count; i++)
         {
@@ -208,59 +253,12 @@ public sealed class AuthoredWorld
             entity.Orientation = data.WorldRotation.Value;
             entity.Scale = data.WorldScale;
             entity.Visible = visible;
-            if (!string.IsNullOrWhiteSpace(data.SemanticId))
-                _entities.Add(data.SemanticId, entity);
+            placements[i].Entity = entity;
         }
-    }
-
-    private static AuthoredWorld Load(string indexPath, CancellationToken ct)
-    {
-        ct.ThrowIfCancellationRequested();
-        var index = Read(indexPath, "index", CookedWorldIndex.Load);
-        var root = Path.GetDirectoryName(indexPath)!;
-
-        var visuals = new Dictionary<string, MeshVisual>(StringComparer.Ordinal);
-        var textures = new Dictionary<string, RgbaTextureImage>(StringComparer.Ordinal);
-        foreach (var shared in index.SharedAssets)
-        {
-            ct.ThrowIfCancellationRequested();
-            var path = index.ResolveSafePath(root, shared.AssetRelativePath);
-            var asset = Read(path, "asset", file => StaticModelAsset.LoadCooked(file, textures));
-            visuals.Add(shared.AssetHash, asset.ToVisual());
-        }
-
-        var objects = new List<WorldObject>();
-        var byId = new Dictionary<string, CookedRegionEntity>(StringComparer.Ordinal);
-        var regionById = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var entry in index.Regions)
-        {
-            ct.ThrowIfCancellationRequested();
-            var path = index.ResolveSafePath(root, entry.PayloadRelativePath);
-            var region = Read(path, "region", CookedWorldRegion.Load);
-            if (!string.Equals(region.RegionId, entry.RegionId, StringComparison.Ordinal))
-                throw new InvalidDataException(
-                    $"Cooked region '{path}' has id '{region.RegionId}' but the index expects '{entry.RegionId}'.");
-
-            foreach (var data in region.Entities)
-            {
-                objects.Add(Validate(data, path, visuals));
-
-                if (string.IsNullOrWhiteSpace(data.SemanticId))
-                    continue;
-                if (!byId.TryAdd(data.SemanticId, data))
-                    throw new InvalidDataException(
-                        $"Semantic ID '{data.SemanticId}' is duplicated in regions '{regionById[data.SemanticId]}' " +
-                        $"and '{region.RegionId}' ('{path}').");
-                regionById.Add(data.SemanticId, region.RegionId);
-            }
-        }
-
-        ct.ThrowIfCancellationRequested();
-        return new AuthoredWorld(indexPath, objects, byId, visuals);
     }
 
     /// <summary>Checks everything the scene and physics will reject later, and returns the object with its authored properties.</summary>
-    private static WorldObject Validate(CookedRegionEntity data, string path, Dictionary<string, MeshVisual> visuals)
+    internal static WorldObject Validate(CookedRegionEntity data, string path, Dictionary<string, MeshVisual> visuals)
     {
         var rotation = data.WorldRotation.Value;
         Vector3 position = data.WorldPosition, scale = data.WorldScale;
@@ -316,21 +314,6 @@ public sealed class AuthoredWorld
         }
 
         InvalidDataException Invalid(string problem) => new($"Cooked region '{path}': {Describe(data)} {problem}.");
-    }
-
-    private static T Read<T>(string path, string kind, Func<string, T> load)
-    {
-        if (!File.Exists(path))
-            throw new FileNotFoundException($"Cooked world {kind} file '{path}' was not found.", path);
-        try
-        {
-            return load(path);
-        }
-        catch (Exception ex) when (ex is InvalidDataException or JsonException or EndOfStreamException
-            or ArgumentException or NotSupportedException)
-        {
-            throw new InvalidDataException($"Cooked world {kind} file '{path}' is invalid: {ex.Message}", ex);
-        }
     }
 
     private static string Describe(CookedRegionEntity data) => $"object '{data.EffectiveId}'";

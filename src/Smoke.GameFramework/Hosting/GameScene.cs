@@ -111,7 +111,7 @@ public readonly record struct EntityPart(
 
 /// <summary>Scene that batches entities by shared mesh for instanced rendering. Entities can come and go at any time.</summary>
 /// <remarks>
-/// <see cref="Add"/>, <see cref="Attach"/> and <see cref="Remove"/> also work while the game runs, and show on the next draw.
+/// <see cref="Add"/>, <see cref="Attach"/> and <see cref="Remove"/> also work while the game runs, and show on the next draw. New visuals can take a few more, see <see cref="UploadBudget"/>.
 /// Use the scene from its owning thread. The first entity with a new mesh or texture uploads it, which can take longer than a frame:
 /// add one during loading, or call <see cref="Preload(in MeshVisual, int)"/>.
 /// </remarks>
@@ -229,8 +229,12 @@ public sealed partial class GameScene
         protected virtual bool TryReplaceInstances(IViewportRenderer renderer) =>
             renderer.ReplaceMeshBatchInstances(Handle, CollectionsMarshal.AsSpan(Instances));
 
-        public virtual void SetInstance(IViewportRenderer renderer, int index, in ViewportMeshInstance instance) =>
-            renderer.SetMeshBatchInstance(Handle, index, instance);
+        /// <summary>Does nothing while the batch waits for its upload, which sends every instance.</summary>
+        public virtual void SetInstance(IViewportRenderer renderer, int index, in ViewportMeshInstance instance)
+        {
+            if (Handle.IsValid)
+                renderer.SetMeshBatchInstance(Handle, index, instance);
+        }
 
         /// <summary>Forgets the handle, then removes the batch. Returns whether the renderer had it.</summary>
         public virtual bool Remove(IViewportRenderer renderer)
@@ -314,6 +318,8 @@ public sealed partial class GameScene
 
         public override void SetInstance(IViewportRenderer renderer, int index, in ViewportMeshInstance instance)
         {
+            if (!Handle.IsValid)
+                return;
             renderer.SetMeshBatchInstance(Handle, index, AtLevel(in instance, 0));
             for (int i = 0; i < _handles.Length; i++)
                 renderer.SetMeshBatchInstance(_handles[i], index, AtLevel(in instance, i + 1));
@@ -469,8 +475,11 @@ public sealed partial class GameScene
             _palettesChanged = false;
         }
 
-        public override void SetInstance(IViewportRenderer renderer, int index, in ViewportMeshInstance instance) =>
-            renderer.SetSkinnedMeshInstance(_handle, index, instance);
+        public override void SetInstance(IViewportRenderer renderer, int index, in ViewportMeshInstance instance)
+        {
+            if (_handle.IsValid)
+                renderer.SetSkinnedMeshInstance(_handle, index, instance);
+        }
 
         public override bool Remove(IViewportRenderer renderer)
         {
@@ -789,8 +798,6 @@ public sealed partial class GameScene
         }
         _firstPart[root] = index;
         _structureChanged = true;
-        if (_ownsBounds)
-            (_boundsToInclude ??= []).Add(index);
         MarkDirty(root);
     }
 
@@ -1090,9 +1097,6 @@ public sealed partial class GameScene
                 IncludeInstanceBounds(in instance, batch, ref min, ref max);
         }
 
-        _ownsBounds = configurePreview;
-        _boundsToInclude?.Clear();
-        (_boundsMin, _boundsMax) = (min, max);
         // An empty scene can receive entities later, so it also takes over from the renderer's own mesh.
         if (configurePreview)
             renderer.SetBatchPreview("Scene", min.X > max.X ? Vector3.Zero : min, min.X > max.X ? Vector3.Zero : max);
@@ -1267,7 +1271,8 @@ public sealed partial class GameScene
                 var batch = _batches[part.BatchIndex];
                 var instance = Resolve(in part, batch.Instances[part.InstanceIndex], GetPosition(root));
                 batch.Instances[part.InstanceIndex] = instance;
-                renderer.SetMeshBatchInstance(batch.Handle, part.InstanceIndex, instance);
+                if (batch.Handle.IsValid)
+                    renderer.SetMeshBatchInstance(batch.Handle, part.InstanceIndex, instance);
             }
             _queued![root] = false;
         }

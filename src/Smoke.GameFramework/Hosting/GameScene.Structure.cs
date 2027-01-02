@@ -1,4 +1,5 @@
 using Smoke.Graphics.Abstractions;
+using System.Diagnostics;
 using System.Numerics;
 
 namespace Smoke.Hosting;
@@ -12,12 +13,13 @@ public sealed partial class GameScene
     // The first free part, linked through Part.Next.
     private int _freePart = -1;
     private bool _structureChanged;
-    // Parts added since the last draw, whose bounds the renderer does not know yet.
-    private List<int>? _boundsToInclude;
-    private Vector3 _boundsMin;
-    private Vector3 _boundsMax;
-    // False for an additive scene, which leaves the renderer's bounds alone.
-    private bool _ownsBounds;
+
+    /// <summary>
+    /// How long a draw may spend uploading meshes and textures that appeared while the game runs, 2 ms by default. At least one visual is
+    /// uploaded per draw and the others follow on the next ones, where their entities appear. Use <see cref="TimeSpan.MaxValue"/> to
+    /// upload everything at once, such as behind a fade. Visuals added during loading are not affected.
+    /// </summary>
+    public TimeSpan UploadBudget { get; set; } = TimeSpan.FromMilliseconds(2);
 
     /// <summary>
     /// Takes an entity and its attached parts out of the scene, during loading or while the game runs. It is not drawn from the next draw on.
@@ -62,7 +64,7 @@ public sealed partial class GameScene
 
     /// <summary>
     /// Prepares a visual for entities that appear later, so the first one does not wait for the upload of its mesh and textures.
-    /// Call it during loading. While the game runs it uploads on the next draw.
+    /// Call it during loading. While the game runs it uploads on the next draws, within <see cref="UploadBudget"/>.
     /// </summary>
     /// <param name="visual">The visual that <see cref="Add"/> or <see cref="Attach"/> will receive. Its scale can differ.</param>
     /// <param name="count">How many entities or parts to reserve room for. More can be added later.</param>
@@ -148,12 +150,21 @@ public sealed partial class GameScene
     {
         if (!IsAttachedToRenderer)
             return;
+        long start = 0;
+        bool waiting = false;
         // Indexed, because enumerating this list would add its enumerator to every game.
         for (int i = 0; i < _batches.Count; i++)
         {
             var batch = _batches[i];
             if (batch.SubmittedCount == 0)
             {
+                if (start == 0)
+                    start = Stopwatch.GetTimestamp();
+                else if (waiting || Stopwatch.GetElapsedTime(start) >= UploadBudget)
+                {
+                    waiting = true;
+                    continue;
+                }
                 batch.Upload(renderer);
             }
             else if (batch.IsStale)
@@ -173,29 +184,6 @@ public sealed partial class GameScene
             }
             hidden.Clear();
         }
-        if (_boundsToInclude is { Count: > 0 } added)
-        {
-            IncludeBounds(renderer, added);
-            added.Clear();
-        }
-        _structureChanged = false;
-    }
-
-    /// <summary>Tells the renderer when new parts reach beyond the scene, or they would cast no directional shadow. Removal never shrinks the bounds.</summary>
-    private void IncludeBounds(IViewportRenderer renderer, List<int> added)
-    {
-        var (min, max) = (_boundsMin, _boundsMax);
-        for (int i = 0; i < added.Count; i++)
-        {
-            var part = _parts[added[i]];
-            if (part.Root < 0)
-                continue;
-            var instance = ResolveCurrent(added[i]);
-            IncludeInstanceBounds(in instance, _batches[part.BatchIndex], ref min, ref max);
-        }
-        if (min == _boundsMin && max == _boundsMax)
-            return;
-        (_boundsMin, _boundsMax) = (min, max);
-        renderer.SetSceneBounds(min, max);
+        _structureChanged = waiting;
     }
 }

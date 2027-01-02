@@ -154,6 +154,8 @@ public sealed unsafe partial class VulkanViewportRenderer
         var previous = instances[index];
         SetPreparedInstance(in _meshBounds, ref instances[index], ref _primaryInstanceBounds[index], instance);
         _primarySimdBounds?.Set(index, in _primaryInstanceBounds[index]);
+        if (instances[index].Visible)
+            _shadowBounds.Include(in _primaryInstanceBounds[index]);
         _computePost.Motion.Track(instances, index, previous);
     }
 
@@ -200,6 +202,15 @@ public sealed unsafe partial class VulkanViewportRenderer
     {
         for (var i = 0; i < instances.Length; i++)
             prepared[i] = TransformInstanceBounds(in bounds, in instances[i]);
+    }
+
+    private void IncludeShadowBounds(ReadOnlySpan<ViewportMeshInstance> instances, ReadOnlySpan<ViewFrustum.TransformedBox> prepared)
+    {
+        for (var i = 0; i < instances.Length; i++)
+        {
+            if (instances[i].Visible)
+                _shadowBounds.Include(in prepared[i]);
+        }
     }
 
     private static void SetPreparedInstance(

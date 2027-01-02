@@ -13,7 +13,7 @@ namespace Smoke.Platform.Tests;
 public sealed partial class VisualVulkanCaptureTests
 {
     /// <summary>Reaches the same scene by loading it, or by adding and removing entities between frames.</summary>
-    private sealed class RuntimeEntitiesGame(bool duringPlay, bool characters) : Game
+    private sealed class RuntimeEntitiesGame(bool duringPlay, bool characters, bool spread) : Game
     {
         private CharacterAnimationSet _set = null!;
         public GameScene World => Scene;
@@ -42,6 +42,7 @@ public sealed partial class VisualVulkanCaptureTests
         {
             if (!duringPlay)
                 return;
+            Scene.UploadBudget = spread ? TimeSpan.Zero : TimeSpan.MaxValue;
             Scene.Remove(_extra);
             AddAll();
         }
@@ -57,18 +58,31 @@ public sealed partial class VisualVulkanCaptureTests
                     body.Attach(Scene.Add(Primitives.Box(new(0.2f, 0.2f, 0.7f))), _set.Model.GetSocket("Hand_R"), Transform3.Identity);
                     continue;
                 }
-                var box = Scene.Add(Primitives.Box(new(0.6f, 1f + i * 0.1f, 0.6f)), new(i % 6 - 2.5f, 0f, i / 6 * -2f), new(0.9f, i / 12f, 0.1f));
+                var box = Scene.Add(Textured(Primitives.Box(new(0.6f, 1f + i * 0.1f, 0.6f)), i), new(i % 6 - 2.5f, 0f, i / 6 * -2f), new(0.9f, i / 12f, 0.1f));
                 Scene.Attach(box, Primitives.Sphere(0.25f), new(0f, 1.2f, 0f), new(0.1f, 0.4f, 0.9f));
                 box.Orientation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, i * 0.3f);
             }
         }
     }
 
+    // An uncompressed image without mips always goes through staging memory, also where the GPU shares memory with the CPU.
+    private static MeshVisual Textured(MeshVisual visual, int seed)
+    {
+        var pixels = new byte[256 * 256 * 4];
+        for (int i = 0; i < pixels.Length; i++)
+            pixels[i] = (byte)(i % 4 == 3 ? 255 : 128 + (i / 4 / 32 + i / 4 / 256 / 32 + seed) % 2 * 100);
+        var source = visual.Mesh;
+        var mesh = new MeshData(source.Name, source.Vertices.ToArray(), source.Indices.ToArray(), source.Primitives.ToArray(),
+            [new("Checker", 1f, 1f, 1f, 1f, 0f, 0.9f) { BaseColorTextureIndex = 0 }]);
+        return new(mesh, null, new RgbaTextureImage[] { new(256, 256, pixels) }, new MeshTexture[] { new(0, default) });
+    }
+
     [Theory]
     [Trait("Category", "VisualVulkan")]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task EntitiesAddedDuringPlayMatchLoadedOnes(bool characters)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task EntitiesAddedDuringPlayMatchLoadedOnes(bool characters, bool spread)
     {
         EnsureVulkanOrSkipOrFail();
         var root = Directory.CreateTempSubdirectory("smoke-visual-runtime-entities-").FullName;
@@ -85,7 +99,7 @@ public sealed partial class VisualVulkanCaptureTests
         {
             var camera = new Camera3D(new(3f, 4f, 8f), Vector3.Zero, Vector3.UnitY, MathF.PI / 3f, 0.1f, 100f);
             var result = await VisualCaptureHost.CaptureAsync(
-                ct => GameTestSession<RuntimeEntitiesGame>.CreateAsync(() => new RuntimeEntitiesGame(duringPlay, characters), cancellationToken: ct),
+                ct => GameTestSession<RuntimeEntitiesGame>.CreateAsync(() => new RuntimeEntitiesGame(duringPlay, characters, spread), cancellationToken: ct),
                 static g => g.World,
                 [
                     new("before", "front", camera, Path.Combine(root, $"{duringPlay}-before.png")),
@@ -93,7 +107,7 @@ public sealed partial class VisualVulkanCaptureTests
                 ],
                 width: 480,
                 height: 270,
-                warmupFrames: 4,
+                warmupFrames: spread ? 20 : 4,
                 configureRenderer: static (renderer, preset) => VisualDeterministicRenderer.Configure(renderer, preset),
                 vulkanValidation: Environment.GetEnvironmentVariable("SMOKE_VULKAN_VALIDATION") == "1",
                 cancellationToken: TestContext.Current.CancellationToken);
