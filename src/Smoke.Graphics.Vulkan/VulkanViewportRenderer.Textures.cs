@@ -554,7 +554,7 @@ public sealed unsafe partial class VulkanViewportRenderer
             ref readonly var mat = ref materials[(int)primitive.MaterialIndex];
             if (mat.UsesTranslucentPass)
                 continue;
-            if (mat.AlphaMode != MaterialAlphaMode.Opaque || mat.ShaderPreset != MaterialShaderPreset.StandardPbr ||
+            if (mat.ShaderPreset != MaterialShaderPreset.StandardPbr ||
                 mat.CustomShader.IsValid ||
                 mat.TerrainSplat || mat.FoliageCard || mat.SoftVolume ||
                 mat.HasExtendedPbrProfile ||

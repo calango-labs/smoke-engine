@@ -625,6 +625,8 @@ void main() {
     }
 #else
     const bool isAlphaBlend = false;
+    if (matEmissiveAlpha.w >= 0.0 && baseAlpha < matEmissiveAlpha.w)
+        discard;
 #endif
     if (!isAlphaBlend && color.a < 0.999) {
         if (color.a <= stochasticFadeThreshold(ivec2(gl_FragCoord.xy), shadow.jitter.x, shadow.waveTime.z))

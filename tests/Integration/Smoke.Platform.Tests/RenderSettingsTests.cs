@@ -59,7 +59,7 @@ public sealed class RenderSettingsTests
         Assert.Equal(OpaqueShader.Lean, Classify(pbr with { AlphaMode = MaterialAlphaMode.Blend }));
         Assert.Equal(OpaqueShader.LeanWithoutSSR, Classify(pbr with { MetallicRoughnessTextureIndex = 4 }));
         Assert.Equal(OpaqueShader.LeanWithoutSSR, Classify(pbr with { Roughness = 0.2f }));
-        Assert.Equal(OpaqueShader.Full, Classify(pbr with { AlphaMode = MaterialAlphaMode.Mask }));
+        Assert.Equal(OpaqueShader.Lean, Classify(pbr with { AlphaMode = MaterialAlphaMode.Mask }));
         Assert.Equal(OpaqueShader.Full, Classify(pbr with { ShaderPreset = MaterialShaderPreset.Water }));
         Assert.Equal(OpaqueShader.Full, Classify(pbr with { FoliageCard = true }));
         Assert.Equal(OpaqueShader.Full, Classify(pbr with { TerrainSplat = true }));
