@@ -149,7 +149,7 @@ public sealed class RagdollRig : IDisposable
                 _bodies[i] = bone.Radius == 0f
                     ? world.AddDynamicBox(bone.HalfExtents * 2f, state.Position, state.Orientation, bone.Mass, filter, continuousCollision: useCcd)
                     : bone.FootLength > bone.Radius
-                    ? world.AddDynamicCapsuleWithBox(bone.Radius, bone.CylinderLength, bone.Foot.Size, bone.Foot.Offset, state.Position, state.Orientation, bone.Mass, filter)
+                    ? world.AddDynamicCapsuleWithBox(bone.Radius, bone.CylinderLength, bone.Foot.Size, bone.Foot.Offset, state.Position, state.Orientation, bone.Mass, filter with { SeparatesGently = !initialPose.IsEmpty })
                     : world.AddDynamicCapsule(bone.Radius, bone.CylinderLength, state.Position, state.Orientation,
                         bone.Mass, filter, continuousCollision: useCcd);
                 world.SetBodyVelocity(_bodies[i], state.LinearVelocity, state.AngularVelocity);
@@ -407,7 +407,10 @@ public sealed class RagdollRig : IDisposable
             ApplyServoTargets(_lastTargetRotations, in _lastProfile);
         }
 
-        // A limb can rock on its round side for minutes, so its turning counts by how fast its ends move.
+        if (_deathStrengthMultiplier == 0f)
+            AbsorbSlowMotion(deltaSeconds);
+
+        // A limb can rock on its round side, so its turning counts by how fast its ends move.
         const float slow = 0.15f;
         var allBonesSlow = true;
         for (var i = 0; i < BoneCount; i++)
@@ -439,6 +442,26 @@ public sealed class RagdollRig : IDisposable
             _settledTimer = 0f;
             IsSettled = false;
             LyingOrientation = RagdollLyingOrientation.None;
+        }
+    }
+
+    /// <summary>Limp joints have no friction. Flesh stops the last swings of a limb, which would otherwise go on for minutes.</summary>
+    private void AbsorbSlowMotion(float deltaSeconds)
+    {
+        // A body that still stands tips over slowly at first. Nothing may hold that back.
+        var lowest = float.MaxValue;
+        for (var i = 0; i < BoneCount; i++)
+            if (_bodies[i] != default)
+                lowest = MathF.Min(lowest, _cachedStates[i].Position.Y);
+        if (CenterOfMass.Y - lowest > 0.15f * _shape.Height)
+            return;
+        var keep = MathF.Exp(-4f * deltaSeconds);
+        for (var i = 0; i < BoneCount; i++)
+        {
+            ref readonly var state = ref _cachedStates[i];
+            if (_bodies[i] != default && _world.IsBodyAwake(_bodies[i]) &&
+                state.LinearVelocity.LengthSquared() < 0.3f * 0.3f && state.AngularVelocity.LengthSquared() < 2f * 2f)
+                _world.SetBodyVelocity(_bodies[i], state.LinearVelocity * keep, state.AngularVelocity * keep);
         }
     }
 

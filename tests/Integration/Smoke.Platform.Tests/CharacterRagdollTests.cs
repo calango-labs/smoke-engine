@@ -118,6 +118,12 @@ public sealed class CharacterRagdollTests
                 AssertIntact(rig, ragdoll.Shape, $"{height} m, girth {girth}, push {push}, step {step}");
             }
             Assert.True(rig.IsSettled, $"{height} m, girth {girth}, push {push}: still moving");
+            for (var step = 0; step < 300 && rig.IsAwake; step++)
+            {
+                world.Step(Step);
+                rig.StepReflexes(Step);
+            }
+            Assert.False(rig.IsAwake, "A body at rest must sleep.");
             Assert.True(rig.CenterOfMass.Y < 0.3f * height, $"The body did not fall. Its center is at {rig.CenterOfMass.Y} m.");
             AssertIntact(rig, ragdoll.Shape, $"{height} m, girth {girth}, push {push}, at rest", 0.005f);
             // The mesh may sink a little where it is not as round as the body: the nose, the fingertips and the heels.
@@ -160,6 +166,31 @@ public sealed class CharacterRagdollTests
         {
             Matrix4x4.Invert(shape.GetBoneFrame((RagdollBone)bone), out var toBone);
             return state.Position + Vector3.Transform(Vector3.Transform(point, toBone), state.Orientation);
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(Bodies))]
+    public void TheFloorDoesNotThrowTheBodyUp(float height, float girth)
+    {
+        foreach (var phase in (ReadOnlySpan<int>)[1, 10, 20, 30, 40, 50])
+        {
+            using var world = CreateWorld();
+            using var rig = new RagdollRig(world, 1);
+            var (character, ragdoll) = Create(new GameScene(), height, girth);
+            for (var i = 0; i < phase; i++)
+                character.Advance(Step, new(default, new(0f, 0f, 1.3f), true, Vector3.UnitY), Vector3.UnitZ);
+            ragdoll.Activate(rig, character, default);
+            rig.BeginStumbleToDeath();
+            var start = rig.CenterOfMass.Y;
+            var highest = start;
+            for (var step = 0; step < 60; step++)
+            {
+                world.Step(Step);
+                rig.StepReflexes(Step);
+                highest = MathF.Max(highest, rig.CenterOfMass.Y);
+            }
+            Assert.True(highest - start < 0.01f * height, $"The body rises {highest - start} m from phase {phase}.");
         }
     }
 
