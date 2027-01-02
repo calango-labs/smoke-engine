@@ -101,7 +101,7 @@ internal static class ModelCommand
             WriteOutput(JsonSerializer.Serialize(summary, ModelJsonContext.Default.AnimationCookReport), result.GetValue(report));
             return ExitCodes.Success;
         });
-        return new("animation", "Cook GLB animations") { cook };
+        return new("animation", "Cook and check GLB or cooked animations") { cook, AnimationCheckCommand.Create() };
     }
 
     private static Option<string> CookedFile(string extension) => new("--out") { Description = $"Cooked {extension} file", Required = true };
