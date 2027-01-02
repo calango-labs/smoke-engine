@@ -237,7 +237,7 @@ public sealed partial class GameScene
         : BatchGroup(visual.Mesh.Mesh, visual.Images, visual.Textures, visual.BoundsMin, visual.BoundsMax)
     {
         private readonly SkinnedMeshData _mesh = visual.Mesh;
-        private readonly List<Matrix4x4> _palettes = [];
+        private List<Matrix4x4> _palettes = [];
         private SkinnedBatchHandle _handle;
         private bool _palettesChanged;
         private PaletteHistory? _history;
@@ -252,6 +252,14 @@ public sealed partial class GameScene
         {
             BoundsMin = Vector3.Min(BoundsMin, visual.BoundsMin);
             BoundsMax = Vector3.Max(BoundsMax, visual.BoundsMax);
+        }
+
+        /// <summary>Creates a batch with the same instances and poses that draws another mesh with the same joints.</summary>
+        public SkinnedBatchGroup WithVisual(in SkinnedVisual visual)
+        {
+            var batch = new SkinnedBatchGroup(in visual) { _palettes = _palettes, _history = _history };
+            batch.Instances.AddRange(Instances);
+            return batch;
         }
 
         /// <summary>Reserves the palette of the next instance in its bind pose.</summary>
@@ -443,11 +451,7 @@ public sealed partial class GameScene
     public Entity AddSkinned(in SkinnedVisual visual, Vector3 position = default, Vector3? color = null)
     {
         EnsureLoading();
-        ArgumentNullException.ThrowIfNull(visual.Mesh, nameof(visual));
-        ArgumentOutOfRangeException.ThrowIfNotFinite(visual.BoundsMin);
-        ArgumentOutOfRangeException.ThrowIfNotFinite(visual.BoundsMax);
-        if (Vector3.Min(visual.BoundsMin, visual.BoundsMax) != visual.BoundsMin)
-            throw new ArgumentException("BoundsMin must not exceed BoundsMax.", nameof(visual));
+        Validate(in visual);
         ArgumentOutOfRangeException.ThrowIfNotFinite(position);
         var tint = ValidateColor(color);
 
@@ -458,6 +462,15 @@ public sealed partial class GameScene
         int index = AddRoot(position);
         AddPart(index, batchIndex, position, Vector3.Zero, Vector3.One, tint);
         return new Entity(this, index);
+    }
+
+    private static void Validate(in SkinnedVisual visual)
+    {
+        ArgumentNullException.ThrowIfNull(visual.Mesh, nameof(visual));
+        ArgumentOutOfRangeException.ThrowIfNotFinite(visual.BoundsMin);
+        ArgumentOutOfRangeException.ThrowIfNotFinite(visual.BoundsMax);
+        if (Vector3.Min(visual.BoundsMin, visual.BoundsMax) != visual.BoundsMin)
+            throw new ArgumentException("BoundsMin must not exceed BoundsMax.", nameof(visual));
     }
 
     private int GetOrCreateSkinnedBatch(in SkinnedVisual visual)
@@ -575,8 +588,7 @@ public sealed partial class GameScene
 
     private int GetOrCreateBatch(in MeshVisual visual)
     {
-        var lodBatchFactory = visual.LodBatchFactory;
-        bool isDefault = lodBatchFactory is null && visual.Images.IsEmpty && visual.Textures.IsEmpty;
+        bool isDefault = IsDefault(in visual);
         if (isDefault && _defaultBatchByMesh.TryGetValue(visual.Mesh, out int existingDefault))
             return existingDefault;
         if (!isDefault)
@@ -589,13 +601,22 @@ public sealed partial class GameScene
             }
         }
 
-        var (boundsMin, boundsMax) = ComputeLocalBounds(visual.Mesh);
         int batchIndex = _batches.Count;
-        _batches.Add(lodBatchFactory?.Invoke(this, in visual, boundsMin, boundsMax) ??
-            new BatchGroup(visual.Mesh, visual.Images, visual.Textures, boundsMin, boundsMax));
+        _batches.Add(CreateBatch(in visual));
         if (isDefault)
             _defaultBatchByMesh.Add(visual.Mesh, batchIndex);
         return batchIndex;
+    }
+
+    /// <summary>Whether <see cref="_defaultBatchByMesh"/> finds the batch of this visual.</summary>
+    private static bool IsDefault(in MeshVisual visual) =>
+        visual.LodBatchFactory is null && visual.Images.IsEmpty && visual.Textures.IsEmpty;
+
+    private BatchGroup CreateBatch(in MeshVisual visual)
+    {
+        var (boundsMin, boundsMax) = ComputeLocalBounds(visual.Mesh);
+        return visual.LodBatchFactory?.Invoke(this, in visual, boundsMin, boundsMax) ??
+            new BatchGroup(visual.Mesh, visual.Images, visual.Textures, boundsMin, boundsMax);
     }
 
     private static (Vector3 Min, Vector3 Max) ComputeLocalBounds(MeshData mesh)
