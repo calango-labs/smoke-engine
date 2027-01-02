@@ -423,7 +423,7 @@ public sealed partial class VulkanViewportRenderer : IViewportRenderer, IVulkanP
     public Version? ApiVersion { get; private set; }
     public uint Width => _extent.Width;
     public uint Height => _extent.Height;
-    public Format SurfaceFormat => _surfaceFormat;
+    public string? SurfaceFormat => _surfaceFormat == Format.Undefined ? null : _surfaceFormat.ToString();
     public ulong PresentedFrameCount => _presentedFrameCount;
     public string MeshName { get; private set; } = "Rotating Cube (renderer sample)";
     public VulkanPresentedMesh LastPresentedMesh { get; private set; }

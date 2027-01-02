@@ -756,6 +756,8 @@ public interface IViewportRenderer : IRenderSettings, ISceneRenderQueue, IUIRend
     string DeviceName { get; }
     /// <summary>Resolve the rendering adapter on the renderer thread, even before the first frame.</summary>
     GraphicsDeviceInfo? GetSelectedDevice() => null;
+    /// <summary>The name that the backend gives to the format of the window surface, for reports. Null until the surface exists.</summary>
+    string? SurfaceFormat => null;
     /// <summary>The width of the render output in pixels.</summary>
     uint Width { get; }
     /// <summary>The height of the render output in pixels.</summary>
