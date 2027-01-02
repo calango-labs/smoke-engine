@@ -12,7 +12,7 @@
     <SmokeGpuParticles>false</SmokeGpuParticles>
   </PropertyGroup>
   <ItemGroup>
-    <InternalsVisibleTo Include="SmokeGame.Tests" />
+<!-- tests -->    <InternalsVisibleTo Include="__GAME_NAME__.Tests" />
     <PackageReference Include="Calango.Smoke" />
   </ItemGroup>
 </Project>

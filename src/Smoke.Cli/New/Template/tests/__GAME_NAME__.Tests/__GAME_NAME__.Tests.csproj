@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+<!-- tests -->    <PackageReference Include="Calango.Smoke.Testing" />
+<!-- tests -->    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+<!-- tests -->    <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
+<!-- tests -->    <PackageReference Include="xunit.v3.mtp-off" />
+    <ProjectReference Include="../../src/__GAME_NAME__/__GAME_NAME__.csproj" />
+  </ItemGroup>
+</Project>

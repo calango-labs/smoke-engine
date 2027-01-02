@@ -2,6 +2,8 @@ using System.Numerics;
 using Smoke;
 using Smoke.Hosting;
 
+await Game.RunAsync<MainGame>();
+
 /// <summary>A cube that moves over the ground with WASD, and down and up with Q and E.</summary>
 internal sealed class MainGame : Game
 {

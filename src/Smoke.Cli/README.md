@@ -32,6 +32,10 @@ dotnet run --project src/MyGame
 dotnet test
 ```
 
+The game starts in `src/MyGame/Program.cs`. By default it includes a moving cube and a headless movement test.
+Use `--empty` to start with an empty update loop and a startup test. Add `--no-test` to either variant to omit the test project and test dependencies.
+For example, `smoke new MyGame --empty --no-test --out .` creates a minimal game in the current directory.
+
 Games load the cooked files with `StaticModelAsset.LoadCooked`, `SkinnedModelAsset.LoadCooked` and `AnimationPack.Load`. Textures in source GLBs must be PNG.
 
 `world cook` stores the textures that its models share once, in `textures` next to `assets`. Keep both folders together.

@@ -1,14 +1,13 @@
 <Project>
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
-    <!-- The testing package needs the engine of exactly the same version. -->
-    <SmokeVersion>SMOKE_VERSION</SmokeVersion>
+    <SmokeVersion>__SMOKE_VERSION__</SmokeVersion>
   </PropertyGroup>
   <ItemGroup>
     <PackageVersion Include="Calango.Smoke" Version="$(SmokeVersion)" />
-    <PackageVersion Include="Calango.Smoke.Testing" Version="$(SmokeVersion)" />
-    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
-    <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.2" />
-    <PackageVersion Include="xunit.v3.mtp-off" Version="4.0.4" />
+<!-- tests -->    <PackageVersion Include="Calango.Smoke.Testing" Version="$(SmokeVersion)" />
+<!-- tests -->    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
+<!-- tests -->    <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.2" />
+<!-- tests -->    <PackageVersion Include="xunit.v3.mtp-off" Version="4.0.4" />
   </ItemGroup>
 </Project>
