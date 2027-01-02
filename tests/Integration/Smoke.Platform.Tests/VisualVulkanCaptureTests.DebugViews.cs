@@ -81,7 +81,7 @@ public sealed partial class VisualVulkanCaptureTests
                 Views.AddLabel(new(8f, 1.6f, 3f), "ball", DebugViews.ColorOf(3));
             }
             _hud.Begin();
-            Views.DrawLabels(new UICanvas(_hud, _fonts), camera, 960f, 600f, 18f);
+            Views.DrawLabels(_hud, _fonts, camera, 960f, 600f, 18f);
             renderer.SetUIDrawList(_hud);
             Views.Submit(renderer);
         }
