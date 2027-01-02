@@ -6,7 +6,7 @@ using Smoke.Perception;
 using Smoke.Physics;
 using System.Numerics;
 
-namespace Smoke.Presentation;
+namespace Smoke.Debugging;
 
 /// <summary>What <see cref="DebugViews"/> draws. Combine any.</summary>
 [Flags]

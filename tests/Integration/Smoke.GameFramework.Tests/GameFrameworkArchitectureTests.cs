@@ -12,6 +12,8 @@ public sealed partial class GameFrameworkArchitectureTests
         ["Simulation"] = ["Hosting"],
         ["Localization"] = [],
         ["Presentation"] = [],
+        // Draws what the other domains simulate. No domain may depend on it.
+        ["Debugging"] = ["Perception"],
         ["Characters"] = [],
         ["Perception"] = [],
         ["Narrative"] = [],
@@ -160,8 +162,8 @@ public sealed partial class GameFrameworkArchitectureTests
                 var suffix = match.Groups[1].Value;
                 var full = $"Smoke.{suffix}";
 
-                if (IsNamespaceMatch(full, "Smoke.Navigation") && !string.Equals(domain, "AI", StringComparison.Ordinal))
-                    violations.Add($"{relative}: Smoke.Navigation is only allowed in AI (found in {domain})");
+                if (IsNamespaceMatch(full, "Smoke.Navigation") && domain is not ("AI" or "Debugging"))
+                    violations.Add($"{relative}: Smoke.Navigation is only allowed in AI and Debugging (found in {domain})");
 
                 if (IsNamespaceMatch(full, "Smoke.Physics") && PhysicsForbiddenDomains.Contains(domain))
                     violations.Add($"{relative}: Smoke.Physics is forbidden in {domain}");
