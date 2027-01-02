@@ -48,6 +48,14 @@ public sealed class PngImageDecoder : IImageDecoder
         return result;
     }
 
+    /// <summary>Whether the engine can load a texture of this size. Cooks refuse the others.</summary>
+    internal static bool IsSupportedSize(int width, int height) =>
+        width is > 0 and <= MaximumStripLength && height is > 0 and <= MaximumStripLength &&
+        (long)width * height <= (long)MaximumDimension * MaximumDimension;
+
+    internal static NotSupportedException CreateSizeException(string subject, int width, int height) =>
+        new($"{subject} has {width} by {height} pixels. Resize it to at most {MaximumDimension} by {MaximumDimension} pixels, or the same area with sides up to {MaximumStripLength}.");
+
     public static RgbaTextureImage Decode(ReadOnlySpan<byte> pngBytes, string name = "PNG",
         TextureColorSpace colorSpace = TextureColorSpace.Srgb)
     {
@@ -89,9 +97,8 @@ public sealed class PngImageDecoder : IImageDecoder
                     interlace = data[12];
                     // The pixel budget is what bounds memory: a 4096 × 4096 image, or a tall strip of terrain layer tiles
                     // (for example 1024 × 8192) with the same number of pixels.
-                    if (width is <= 0 or > MaximumStripLength || height is <= 0 or > MaximumStripLength ||
-                        (long)width * height > (long)MaximumDimension * MaximumDimension)
-                        throw new NotSupportedException($"PNG '{name}' exceeds {MaximumDimension}×{MaximumDimension} pixels.");
+                    if (!IsSupportedSize(width, height))
+                        throw CreateSizeException($"PNG '{name}'", width, height);
                     if (bitDepth != 8)
                         throw new NotSupportedException($"PNG '{name}' uses {bitDepth}-bit channels; only 8-bit PNG is supported.");
                     if (interlace != 0)

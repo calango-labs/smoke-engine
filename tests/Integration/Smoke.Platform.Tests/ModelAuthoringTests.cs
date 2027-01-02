@@ -176,9 +176,41 @@ public sealed class ModelAuthoringTests
             AnisotropyStrength = -0.55f,
         };
 
-    private static GlbSceneSpec CreateTexturedScene(MeshMaterial material)
+    [Fact]
+    public void ImagesCanFillALargeFileButNotOverlapToOutgrowIt()
     {
-        var png = GlbReferenceWorldFactory.CreateTinyPng(4, 4, (180, 190, 200, 255), (120, 130, 145, 255));
+        static byte[] FakePng(int length)
+        {
+            var bytes = new byte[length];
+            ((ReadOnlySpan<byte>)[137, 80, 78, 71, 13, 10, 26, 10]).CopyTo(bytes);
+            return bytes;
+        }
+
+        var material = CreateFullMaterial(MaterialShaderPreset.StandardPbr);
+        const int large = 28 * 1024 * 1024;
+        var imported = GlbMeshImporter.LoadScene(GlbSceneWriter.Encode(CreateTexturedScene(material, FakePng(large))));
+        Assert.Equal(5, imported.Images.Length);
+        Assert.All(imported.Images.ToArray(), static image => Assert.Equal(large, image.Bytes.Length));
+
+        var error = Assert.Throws<NotSupportedException>(() =>
+            GlbMeshImporter.LoadScene(GlbSceneWriter.Encode(CreateTexturedScene(material, FakePng(33 * 1024 * 1024)))));
+        Assert.Contains("Image 0", error.Message, StringComparison.Ordinal);
+
+        // Each view now reaches over the images after it.
+        var file = Encoding.Latin1.GetString(GlbSceneWriter.Encode(CreateTexturedScene(material, FakePng(1000))));
+        for (var length = 5000; length > 1000; length -= 1000)
+        {
+            var at = file.IndexOf("\"byteLength\":1000", StringComparison.Ordinal);
+            Assert.True(at > 0);
+            file = file[..at] + $"\"byteLength\":{length}" + file[(at + 17)..];
+        }
+        var overlap = Assert.Throws<InvalidDataException>(() => GlbMeshImporter.LoadScene(Encoding.Latin1.GetBytes(file)));
+        Assert.Contains("overlap", overlap.Message, StringComparison.Ordinal);
+    }
+
+    private static GlbSceneSpec CreateTexturedScene(MeshMaterial material, byte[]? png = null)
+    {
+        png ??= GlbReferenceWorldFactory.CreateTinyPng(4, 4, (180, 190, 200, 255), (120, 130, 145, 255));
         return new GlbSceneSpec("Scene",
             [new GlbSceneNodeSpec("Panel", MeshIndex: 0, Extras: [ImportedExtraProperty.FromString("semanticId", "panel")])],
             [new GlbSceneMeshSpec("Panel",

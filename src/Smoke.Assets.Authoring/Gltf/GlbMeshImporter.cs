@@ -44,11 +44,16 @@ public static partial class GlbMeshImporter
     public static ImportedScene LoadScene(ReadOnlyMemory<byte> file, string name, bool allowEmptyMeshes) =>
         LoadSceneCore(file, name, requestedSceneIndex: null, allowEmptyMeshes);
 
+    /// <summary>Imports a GLB for its clips. A file without meshes keeps its skeleton, which other imports ignore.</summary>
+    internal static ImportedScene LoadAnimationScene(string path) =>
+        LoadSceneCore(ReadFile(path), Path.GetFileNameWithoutExtension(path), requestedSceneIndex: null, allowEmptyMeshes: true, readsSkeleton: true);
+
     internal static ImportedScene LoadSceneCore(
         ReadOnlyMemory<byte> file,
         string name,
         int? requestedSceneIndex,
-        bool allowEmptyMeshes)
+        bool allowEmptyMeshes,
+        bool readsSkeleton = false)
     {
         var (jsonChunk, binaryChunk) = ReadChunks(file, allowMissingBinaryChunk: allowEmptyMeshes);
         using var document = JsonDocument.Parse(jsonChunk);
@@ -79,7 +84,11 @@ public static partial class GlbMeshImporter
 
         if (sourceMeshIndices.Count == 0)
         {
-            return new ImportedScene(sceneName, nodes.ToArray(), [], [MeshMaterial.PreviewDefault], [], [], [], []);
+            ImportedSkin[] skeletons = [];
+            ImportedAnimation[] clips = [];
+            if (readsSkeleton && nodes.Count != 0 && root.TryGetProperty("animations", out _))
+                (skeletons, clips) = ReadSkeletonWithoutMeshes(root, nodes, sourceNodeIndices, ReadEmbeddedBuffer(root, binaryChunk).Span);
+            return new ImportedScene(sceneName, nodes.ToArray(), [], [MeshMaterial.PreviewDefault], [], [], skeletons, clips);
         }
 
         var buffer = ReadEmbeddedBuffer(root, binaryChunk);

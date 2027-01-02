@@ -79,6 +79,8 @@ public sealed partial class CookedTexture
             throw new ArgumentException("CookedTexture only stores single-layer images.", nameof(image));
         if (image.Width <= 0 || image.Height <= 0 || image.MipCount <= 0 || image.MipCount > 16)
             throw new ArgumentException("Invalid GPU image dimensions or mip count.", nameof(image));
+        if (!PngImageDecoder.IsSupportedSize(image.Width, image.Height))
+            throw PngImageDecoder.CreateSizeException("The texture", image.Width, image.Height);
 
         var offsets = new int[image.MipCount];
         var sizes = new int[image.MipCount];
@@ -114,8 +116,10 @@ public sealed partial class CookedTexture
     public static CookedTexture CookFromRgba(RgbaTextureImage source, bool generateMipmaps = true,
         TexturePixelFormat format = TexturePixelFormat.Rgba8, float? alphaCoverageCutoff = null)
     {
-        if (source.Width <= 0 || source.Height <= 0 || source.Pixels.Length != source.Width * source.Height * 4)
+        if (source.Width <= 0 || source.Height <= 0 || source.Pixels.Length != (long)source.Width * source.Height * 4)
             throw new ArgumentException("Source image must contain tightly packed RGBA8 pixels.", nameof(source));
+        if (!PngImageDecoder.IsSupportedSize(source.Width, source.Height))
+            throw PngImageDecoder.CreateSizeException("The texture", source.Width, source.Height);
         if (format is not (TexturePixelFormat.Rgba8 or TexturePixelFormat.Bc1Rgba or TexturePixelFormat.Bc3Rgba or TexturePixelFormat.Bc4R or TexturePixelFormat.Bc5Rg or TexturePixelFormat.Bc7Rgba))
             throw new NotSupportedException($"Built-in CPU cooking supports Rgba8, Bc1Rgba, Bc3Rgba, Bc4R, Bc5Rg, and Bc7Rgba; got {format}.");
 
@@ -261,10 +265,7 @@ public sealed partial class CookedTexture
         var width = BinaryPrimitives.ReadInt32LittleEndian(bytes[8..]);
         var height = BinaryPrimitives.ReadInt32LittleEndian(bytes[12..]);
         var mipCount = BinaryPrimitives.ReadInt32LittleEndian(bytes[16..]);
-        if (width is <= 0 or > PngImageDecoder.MaximumStripLength ||
-            height is <= 0 or > PngImageDecoder.MaximumStripLength ||
-            (long)width * height > (long)PngImageDecoder.MaximumDimension * PngImageDecoder.MaximumDimension ||
-            mipCount <= 0 || mipCount > 16)
+        if (!PngImageDecoder.IsSupportedSize(width, height) || mipCount is <= 0 or > 16)
             throw new InvalidDataException("Cooked texture dimensions or mip count are invalid.");
 
         var offsets = new int[mipCount];

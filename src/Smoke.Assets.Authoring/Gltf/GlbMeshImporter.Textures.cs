@@ -9,7 +9,7 @@ public static partial class GlbMeshImporter
     {
         private const int MaximumTextures = 256;
         private const int MaximumImageBytes = 32 * 1024 * 1024;
-        private const int MaximumTotalImageBytes = 128 * 1024 * 1024;
+
         private static readonly byte[] PngSignature = [137, 80, 78, 71, 13, 10, 26, 10];
         private static readonly byte[] JpegSignature = [255, 216, 255];
         private readonly Dictionary<(int SourceIndex, TextureColorSpace ColorSpace), int> _imageIndices = [];
@@ -17,7 +17,8 @@ public static partial class GlbMeshImporter
         private JsonElement[]? _textures;
         private JsonElement[]? _samplers;
         private JsonElement[]? _images;
-        private int _totalImageBytes;
+        private readonly Dictionary<int, byte[]> _viewBytes = [];
+        private long _totalImageBytes;
 
         public List<ImportedImage> Images { get; } = [];
         public List<MeshTexture> Textures { get; } = [];
@@ -74,20 +75,28 @@ public static partial class GlbMeshImporter
             var length = RequiredInt32(view, "byteLength");
             if (offset < 0 || length <= 0 || (long)offset + length > buffer.Length)
                 throw new InvalidDataException($"Image {sourceIndex} lies outside the embedded GLB buffer.");
-            if (length > MaximumImageBytes || _totalImageBytes + length > MaximumTotalImageBytes)
-                throw new NotSupportedException("Embedded images exceed the preview limit of 32 MiB per image and 128 MiB in total.");
-            var pixels = buffer.Slice(offset, length);
-            var signature = format == ImportedImageFormat.Png ? PngSignature : JpegSignature;
-            if (!pixels.Span.StartsWith(signature))
+            if (length > MaximumImageBytes)
+                throw new NotSupportedException(
+                    $"Image '{ReadName(image, $"Image {sourceIndex}")}' has {length:N0} bytes. Embedded images can have up to {MaximumImageBytes / (1024 * 1024)} MiB each.");
+            var source = buffer.Span.Slice(offset, length);
+            if (!source.StartsWith(format == ImportedImageFormat.Png ? PngSignature : JpegSignature))
                 throw new InvalidDataException($"Image {sourceIndex} does not match its declared MIME type.");
+            if (!_viewBytes.TryGetValue(viewIndex, out var bytes))
+            {
+                // The file size limits the total, unless views overlap to multiply what a small file makes the importer copy.
+                _totalImageBytes += length;
+                if (_totalImageBytes > buffer.Length)
+                    throw new InvalidDataException("The embedded images overlap. Together they are larger than the GLB buffer.");
+                bytes = source.ToArray();
+                _viewBytes.Add(viewIndex, bytes);
+            }
 
             imageIndex = Images.Count;
-            Images.Add(new ImportedImage(ReadName(image, $"Image {sourceIndex}"), format, pixels.ToArray())
+            Images.Add(new ImportedImage(ReadName(image, $"Image {sourceIndex}"), format, bytes)
             {
                 ColorSpace = colorSpace
             });
             _imageIndices.Add((sourceIndex, colorSpace), imageIndex);
-            _totalImageBytes += length;
             return imageIndex;
         }
 
