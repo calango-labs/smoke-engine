@@ -6,7 +6,7 @@ namespace Smoke.UI;
 
 /// <summary>
 /// Reusable top-right FPS and frame-time HUD widget backed by <see cref="FpsMetricsSubsystem"/>.
-/// Remains visible over active overlays and draws without managed allocations.
+/// Draws without managed allocations.
 /// </summary>
 public sealed class FpsOverlayWidget : IHudWidget
 {
@@ -19,7 +19,6 @@ public sealed class FpsOverlayWidget : IHudWidget
     }
 
     public int Order => 1000;
-    public bool VisibleInOverlays => true;
     public bool Enabled { get; set; }
 
     public void Draw(ref UICanvas canvas, GameContext context, float width, float height)

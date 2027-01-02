@@ -370,8 +370,11 @@ public sealed class ApplicationWindowTests
         public void SetSkinnedMeshPalettes(SkinnedBatchHandle batch, ReadOnlySpan<Matrix4x4> palettes) { }
         public void SetSkinnedMeshInstance(SkinnedBatchHandle batch, int index, ViewportMeshInstance instance) { }
         public bool RemoveSkinnedMeshBatch(SkinnedBatchHandle batch) => false;
-        public void SetUIFontAtlases(MsdfFontAtlasSet atlases) { }
-        public void SetUIDrawList(UIDrawList? drawList) { }
+        public MsdfFontAtlasSet? UIFonts { get; private set; }
+        public void SetUIFontAtlases(MsdfFontAtlasSet atlases) => UIFonts = atlases;
+        public UIDrawList? SubmittedUI { get; private set; }
+        public int UISubmissions { get; private set; }
+        public void SetUIDrawList(UIDrawList? drawList) => (SubmittedUI, UISubmissions) = (drawList, UISubmissions + 1);
         public void RenderFrame(uint width, uint height) => PresentedFrameCount++;
         public void Dispose() { }
     }

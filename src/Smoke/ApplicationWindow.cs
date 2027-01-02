@@ -105,10 +105,10 @@ public sealed class ApplicationWindow
         _nativeWindow?.SetGamepadVibration(leftMotor, rightMotor);
     }
 
-    /// <summary>Current logical window width in window units/points (cached).</summary>
+    /// <summary>Width of the window content in the units of <see cref="Resize"/>. These are points on macOS and pixels on Windows. Use <see cref="FramebufferWidth"/> for UI.</summary>
     public int Width { get; private set; }
 
-    /// <summary>Current logical window height in window units/points (cached).</summary>
+    /// <summary>Height of the window content in the units of <see cref="Resize"/>. These are points on macOS and pixels on Windows. Use <see cref="FramebufferHeight"/> for UI.</summary>
     public int Height { get; private set; }
 
     /// <summary>Most recently requested logical window width.</summary>
@@ -117,10 +117,10 @@ public sealed class ApplicationWindow
     /// <summary>Most recently requested logical window height.</summary>
     public int RequestedHeight { get; private set; }
 
-    /// <summary>Current drawable framebuffer width in physical pixels (cached).</summary>
+    /// <summary>Width of the drawn image in pixels. Lay out and scale UI with the framebuffer size. Pointer positions in <see cref="InputEvent"/> use the same pixels.</summary>
     public int FramebufferWidth { get; private set; }
 
-    /// <summary>Current drawable framebuffer height in physical pixels (cached).</summary>
+    /// <summary>Height of the drawn image in pixels. Lay out and scale UI with the framebuffer size. Pointer positions in <see cref="InputEvent"/> use the same pixels.</summary>
     public int FramebufferHeight { get; private set; }
 
     /// <summary>Whether the user can resize the window. Set through <see cref="WindowOptions.Resizable"/>.</summary>
