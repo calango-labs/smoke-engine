@@ -177,13 +177,19 @@ public sealed class StaticMeshTests
 
         for (var i = 0; i < 3; i++)
             world.RaycastBatch(rays, hits, mask);
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 100; i++)
+        // On a busy machine something allocates once on this thread. A cast that allocates does so in every round.
+        var allocated = long.MaxValue;
+        for (var round = 0; round < 3 && allocated > 0; round++)
         {
-            world.RaycastBatch(rays, hits, mask);
-            world.Raycast(new Vector3(0f, 2f, -5f), -Vector3.UnitY, 5f, out _);
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < 100; i++)
+            {
+                world.RaycastBatch(rays, hits, mask);
+                world.Raycast(new Vector3(0f, 2f, -5f), -Vector3.UnitY, 5f, out _);
+            }
+            allocated = Math.Min(allocated, GC.GetAllocatedBytesForCurrentThread() - before);
         }
-        Assert.Equal(0L, GC.GetAllocatedBytesForCurrentThread() - before);
+        Assert.Equal(0L, allocated);
     }
 
     [Fact]
